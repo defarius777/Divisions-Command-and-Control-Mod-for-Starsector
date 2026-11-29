@@ -982,9 +982,12 @@ public final class ShipSystemCoordinator {
             for (int sIdx = 0; sIdx < alive.size(); sIdx++) {
                 ShipAPI ship = alive.get(sIdx);
                 if (ship == null || OtcAI.isPlayerManuallyPiloting(engine, ship)) continue;
+                if (ship.getId() != null && div.directOrderShipIds != null && div.directOrderShipIds.contains(ship.getId())) {
+                    continue;
+                }
 
                 ShipwideAIFlags flags = ship.getAIFlags();
-                if (directObjectiveMarch) {
+                if (directObjectiveMarch && !ShipCaptainAI.didCaptainConnRunThisFrame(ship, now)) {
                     applyDirectObjectiveMarchHelm(engine, div, ship, sIdx, alive, myGroup, flags);
                 }
 

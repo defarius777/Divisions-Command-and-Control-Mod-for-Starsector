@@ -105,9 +105,10 @@ public class OtcBattlePlanner {
         List<DivisionState> active = new ArrayList<>();
         for (DivisionState d : myGroup.divisions) {
             if (!d.isAbleCombatEffective()) continue;
-            // Absolute C2 hierarchy: Player outranks OTC. Any division executing a player objective order
-            // (underDirectObjectiveOrder) is reserved for the player's command and must never be retasked by OTC.
-            if (d.underDirectObjectiveOrder && d.targetObjective != null) {
+            // Absolute C2 hierarchy: Player outranks OTC. Any division executing a player objective or waypoint order
+            // (underDirectObjectiveOrder / underDirectWaypointOrder) is reserved for the player's command and must never be retasked by OTC.
+            if ((d.underDirectObjectiveOrder && d.targetObjective != null)
+                    || (d.underDirectWaypointOrder && d.activeWaypoint != null)) {
                 d.otcOrder.clear();
                 d.appliedOtcOrderVersion = d.otcOrder.version;
                 if (myGroup.strikePlan != null) {
@@ -477,7 +478,9 @@ public class OtcBattlePlanner {
             DivisionState cand = active.get(i);
             if (cand == null || !cand.isAbleCombatEffective() || tasked.contains(cand)) continue;
             if (plan.participants.contains(cand)) continue;
-            if (cand.currentIntent.isWithdrawalOrBreakout() || cand.underDirectObjectiveOrder) continue;
+            if (cand.currentIntent.isWithdrawalOrBreakout()
+                    || cand.underDirectObjectiveOrder
+                    || cand.underDirectWaypointOrder) continue;
             if (cand.archetype == null
                     || cand.archetype.isCarrierArchetype()
                     || cand.archetype == DivisionArchetype.SERVICE_GROUP

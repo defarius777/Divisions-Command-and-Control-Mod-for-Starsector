@@ -163,14 +163,15 @@ public class DivisionAutoFormer {
             }
         });
 
-        // Inherit campaign Permanent Divisions ONLY; if none exist at all (e.g. standalone Missions without a
-        // campaign fleet), auto-form divisions so the player's fleet still deploys in formation.
+        // Inherit campaign Permanent Divisions ONLY; if none exist at all in a standalone non-campaign Mission
+        // (without an active campaign player fleet), auto-form divisions so standalone mission fleets deploy in formation.
         playerGroup.nomenclatureCategory = DivisionNomenclature.getPlayerNomenclatureCategory();
         PermanentDivisionManager.applyPermanentDivisionsInCombat(
                 playerGroup,
                 unassigned,
                 newlyCreated);
-        if (playerGroup.divisions.isEmpty() && PermanentDivisionManager.getPermanentDivisions().isEmpty()) {
+        boolean inLiveCampaignBattle = (engine != null && engine.isInCampaign());
+        if (!inLiveCampaignBattle && playerGroup.divisions.isEmpty()) {
             return syncDivisionsForSide(engine, playerGroup, playerShips);
         }
         for (int i = 0, n = unassigned.size(); i < n; i++) {
@@ -1083,9 +1084,10 @@ public class DivisionAutoFormer {
     }
 
     /**
-     * Returns {@code div.stationSpacing} unchanged in vanilla physics ({@code inflation <= 1.35f}), or expands slot
-     * spacing when a combat mod inflates {@link ShipAPI#getCollisionRadius()} (e.g. {@code 3x}), because vanilla
-     * {@code BasicShipAI} flocking repulsion refuses to settle two friendly ships closer than {@code ~2.0 * collisionRadius}.
+     * Returns {@code div.stationSpacing} floored by actual member physical hull clearance (preventing oversized modded
+     * dreadnoughts or mixed capital/cruiser pairs from parking inside each other's hulls at {@code 1.0x} physics), and
+     * expands slot spacing when a combat mod inflates {@link ShipAPI#getCollisionRadius()} (e.g. {@code 3x}), because
+     * vanilla {@code BasicShipAI} flocking repulsion refuses to settle two friendly ships closer than {@code ~2.0 * collisionRadius}.
      */
     public static float resolvePhysicsAwareStationSpacing(DivisionState div) {
         if (div == null) return 300f;
@@ -1094,20 +1096,67 @@ public class DivisionAutoFormer {
         if (members == null || members.size() < 2) return base;
         float colSum = 0f;
         float maxInf = 1.0f;
+        float top1Phys = 0f;
+        float top2Phys = 0f;
         int n = 0;
         for (int i = 0; i < members.size(); i++) {
             ShipAPI s = members.get(i);
             if (s == null || !s.isAlive() || s.isFighter()) continue;
             float inf = CombatPhysicsProfile.resolveCollisionRadiusInflation(s);
             if (inf > maxInf) maxInf = inf;
-            colSum += Math.max(40f, s.getCollisionRadius());
+            float liveCol = Math.max(40f, s.getCollisionRadius());
+            colSum += liveCol;
+            float physR = Math.max(35f, CombatPhysicsProfile.resolvePhysicalHullRadius(s));
+            if (physR >= top1Phys) {
+                top2Phys = top1Phys;
+                top1Phys = physR;
+            } else if (physR > top2Phys) {
+                top2Phys = physR;
+            }
             n++;
         }
-        if (n < 2 || maxInf <= 1.35f) {
+        if (n < 2) {
             return base;
         }
+        float pairSafeFloor = (top1Phys > 285f)
+                ? (top1Phys * 1.05f + top2Phys * 0.95f)
+                : ((top1Phys + top2Phys) * 0.88f);
+        float hullSafeBase = Math.max(base, pairSafeFloor);
+        if (maxInf <= 1.35f) {
+            return hullSafeBase;
+        }
         float avgLiveCol = colSum / n;
-        return Math.max(base, avgLiveCol * 2.08f);
+        return Math.max(hullSafeBase, avgLiveCol * 2.08f);
+    }
+
+    /**
+     * Computes the minimum center-to-center slot spacing floor (su) that keeps the two largest alive hulls in
+     * {@code div} from physically overlapping during tight maneuvers ({@code CLOSE_UP} or {@code TAKE_AND_HOLD}).
+     */
+    public static float computeMinHullSafePairSpacing(DivisionState div) {
+        if (div == null) return 145f;
+        List<ShipAPI> members = div.getAliveMembers();
+        if (members == null || members.size() < 2) return 145f;
+        float top1Phys = 0f;
+        float top2Phys = 0f;
+        int n = 0;
+        for (int i = 0; i < members.size(); i++) {
+            ShipAPI s = members.get(i);
+            if (s == null || !s.isAlive() || s.isFighter()) continue;
+            float physR = Math.max(35f, CombatPhysicsProfile.resolvePhysicalHullRadius(s));
+            if (physR >= top1Phys) {
+                top2Phys = top1Phys;
+                top1Phys = physR;
+            } else if (physR > top2Phys) {
+                top2Phys = physR;
+            }
+            n++;
+        }
+        if (n < 2) return 145f;
+        float floor = (top1Phys > 285f)
+                ? ((top1Phys + top2Phys) * 1.12f)
+                : ((top1Phys + top2Phys) * 1.10f);
+        return Math.max(145f, floor);
     }
 
     /**

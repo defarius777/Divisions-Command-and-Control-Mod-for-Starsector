@@ -54,7 +54,8 @@ public class DivisionFormationNavigator {
                 && div.targetObjective != null
                 && div.targetObjective.getOwner() != div.side);
         float baseSpacing = Math.max(150f, DivisionAutoFormer.resolvePhysicsAwareStationSpacing(div));
-        float effectiveSlotSpacing = closingUp ? Math.max(140f, baseSpacing * 0.72f) : baseSpacing;
+        float minHullPairSpacing = DivisionAutoFormer.computeMinHullSafePairSpacing(div);
+        float effectiveSlotSpacing = closingUp ? Math.max(minHullPairSpacing, baseSpacing * 0.72f) : baseSpacing;
 
         Vector2f rawCenter;
         if (closingUp) {
@@ -91,7 +92,8 @@ public class DivisionFormationNavigator {
             }
         }
         if (uncapturedObjectiveMarch && marchDist <= 950f && !div.hasRouteWaypoint) {
-            effectiveSlotSpacing = Math.max(115f, Math.min(effectiveSlotSpacing, 175f));
+            float objPadCap = Math.max(175f, minHullPairSpacing);
+            effectiveSlotSpacing = Math.max(minHullPairSpacing, Math.min(effectiveSlotSpacing, objPadCap));
         }
         if (!closingUp
                 && !div.hasRouteWaypoint
@@ -111,10 +113,12 @@ public class DivisionFormationNavigator {
             // stall inside vanilla BasicShipAI's < 450u CAMP_LOCATION braking zone!
             boolean cautiousObjectiveStep = (div.currentIntent == DivisionIntentType.TAKE_AND_HOLD)
                     && !div.underDirectObjectiveOrder
+                    && !div.underDirectWaypointOrder
                     && DivisionCommanderAI.shouldAdvanceCautiouslyOnObjective(engine, div, myGroup, null);
             boolean enteringEnemyContact = div.targetEnemyDivision != null
                     && div.targetEnemyDivision.isCombatEffective()
                     && !div.underDirectObjectiveOrder
+                    && !div.underDirectWaypointOrder
                     && (div.localEnemyStrength >= 4f || marchDist <= 1450f);
             float maxCarriageLead = cautiousObjectiveStep
                     ? Math.max(850f, effectiveSlotSpacing * 2.10f)
@@ -258,7 +262,7 @@ public class DivisionFormationNavigator {
                 || div.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE
                 || div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX)) {
             Vector2f dressed = computeMarchingRankDressedSlot(
-                    div, formation, ship, alive, n, leadIdx, assignedSlotIdx,
+                    engine, div, formation, ship, alive, n, leadIdx, assignedSlotIdx,
                     curCenterX, curCenterY, fwdX, fwdY, latX, latY,
                     slotLx, slotLy, meanSlotLx, meanSlotLy, currentCentroidSlots,
                     marchDist, outOfCombatMarch, uncapturedObjectiveMarch, slotX, slotY);
@@ -690,6 +694,7 @@ public class DivisionFormationNavigator {
     }
 
     private static Vector2f computeMarchingRankDressedSlot(
+            CombatEngineAPI engine,
             DivisionState div,
             DivisionFormation formation,
             ShipAPI ship,
@@ -713,8 +718,13 @@ public class DivisionFormationNavigator {
             boolean uncapturedObjectiveMarch,
             float slotX,
             float slotY) {
+        boolean divUnderPlayerSpatialOrder = div.underDirectObjectiveOrder || div.underDirectWaypointOrder;
+        boolean flagshipDetachedOrPilotedAway = div.flagship != null
+                && ((div.detachedStragglerIds != null && div.detachedStragglerIds.contains(div.flagship.getId()))
+                || (div.directOrderShipIds != null && div.directOrderShipIds.contains(div.flagship.getId()) && !divUnderPlayerSpatialOrder)
+                || (divUnderPlayerSpatialOrder && OtcAI.isPlayerManuallyPiloting(engine, div.flagship)));
         ShipAPI refShip = (div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk()
-                && !div.detachedStragglerIds.contains(div.flagship.getId()))
+                && !flagshipDetachedOrPilotedAway)
                 ? div.flagship : null;
         float refX = (refShip != null)
                 ? (refShip.getLocation().x * 0.55f + curCenterX * 0.45f)
@@ -733,6 +743,7 @@ public class DivisionFormationNavigator {
         float maxSpd = computeDivisionMaxMemberSpeed(div, alive);
         boolean mixedSpeedOutOfCombat = outOfCombatMarch
                 && !(div.underDirectObjectiveOrder && uncapturedObjectiveMarch)
+                && !div.underDirectWaypointOrder
                 && (maxSpd - minSpd) > 16f
                 && maxSpd > minSpd * 1.18f
                 && (minSpd < 105f || maxSpd > minSpd * 1.38f);
@@ -910,27 +921,26 @@ public class DivisionFormationNavigator {
                     float ovx = (other.getVelocity() != null) ? other.getVelocity().x : 0f;
                     float ovy = (other.getVelocity() != null) ? other.getVelocity().y : 0f;
 
-                    // 1. Direct inter-division hull clearance & slot de-confliction
-                    if (!sameDiv) {
-                        float dsx = sx - ox;
-                        float dsy = sy - oy;
-                        float curDist = (float) Math.sqrt(dsx * dsx + dsy * dsy);
-                        float hullSafeDist = combinedR * 1.22f + 45f;
-                        if (curDist > 1f && curDist < hullSafeDist) {
-                            float push = (hullSafeDist - curDist) * 0.80f;
-                            slotX += (dsx / curDist) * push;
-                            slotY += (dsy / curDist) * push;
-                        }
+                    // 1. Direct intra-division & inter-division physical hull clearance & slot de-confliction:
+                    //    Prevents same-division wingmen from hugging oversized dreadnoughts or piling onto overlapping slots!
+                    float dsx = sx - ox;
+                    float dsy = sy - oy;
+                    float curDist = (float) Math.sqrt(dsx * dsx + dsy * dsy);
+                    float hullSafeDist = sameDiv ? (combinedR * 0.84f + 20f) : (combinedR * 1.22f + 45f);
+                    if (curDist > 1f && curDist < hullSafeDist) {
+                        float push = (hullSafeDist - curDist) * (sameDiv ? 0.68f : 0.80f);
+                        slotX += (dsx / curDist) * push;
+                        slotY += (dsy / curDist) * push;
+                    }
 
-                        float slotDx = slotX - ox;
-                        float slotDy = slotY - oy;
-                        float slotDist = (float) Math.sqrt(slotDx * slotDx + slotDy * slotDy);
-                        float minSlotClearance = combinedR * 1.18f + 45f;
-                        if (slotDist > 1f && slotDist < minSlotClearance) {
-                            float push = (minSlotClearance - slotDist) * 0.80f;
-                            slotX += (slotDx / slotDist) * push;
-                            slotY += (slotDy / slotDist) * push;
-                        }
+                    float slotDx = slotX - ox;
+                    float slotDy = slotY - oy;
+                    float slotDist = (float) Math.sqrt(slotDx * slotDx + slotDy * slotDy);
+                    float minSlotClearance = sameDiv ? (combinedR * 0.82f + 20f) : (combinedR * 1.18f + 45f);
+                    if (slotDist > 1f && slotDist < minSlotClearance) {
+                        float push = (minSlotClearance - slotDist) * (sameDiv ? 0.68f : 0.80f);
+                        slotX += (slotDx / slotDist) * push;
+                        slotY += (slotDy / slotDist) * push;
                     }
 
                     // 2. True Velocity-Vector Closest-Point-of-Approach (CPA) Helmsmanship Avoidance:

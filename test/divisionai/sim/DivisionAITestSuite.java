@@ -116,6 +116,7 @@ public class DivisionAITestSuite {
         testSddPropertyFuzzMusicAnd60HzPerfSpecs();
         testLinearWarfareBattleLineOtcPrecedenceAndMainBodyCarriers();
         testDeploymentSoftLockHardeningAndRc9Compatibility();
+        testWarroomOrderObedienceSpacingAndCaptainSeamSuite();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -12732,6 +12733,472 @@ public class DivisionAITestSuite {
         } finally {
             divisionai.DivisionDeploymentPlanner.resetForNewBattle();
         }
+    }
+
+    private static void testWarroomOrderObedienceSpacingAndCaptainSeamSuite() {
+        System.out.println("\n--- Scenario 46: Warroom Waypoint/Capture Obedience, Hull-Radius Spacing & ShipCaptainAI 60Hz Seam ---");
+        CommanderProfile cmdr = new CommanderProfile(null, "steady");
+        try {
+            divisionai.ShipCaptainAI.resetForNewBattle();
+            List<divisionai.PermanentDivisionManager.PermanentDivisionSpec> savedSpecs =
+                    new ArrayList<>(divisionai.PermanentDivisionManager.getPermanentDivisions());
+            divisionai.PermanentDivisionManager.getPermanentDivisions().clear();
+
+            // 1. Bug #1: Campaign fleet with 0 Permanent Divisions leaves player ships unassigned/autonomous,
+            //    whereas standalone non-campaign Mission/Sim battles still auto-form divisions!
+            BattleGroupState campPlayerGrp = new BattleGroupState(0, cmdr);
+            BattleGroupState dummyEnemyGrp = new BattleGroupState(1, cmdr);
+            SimArena campArena = new SimArena("CampaignZeroDiv", "Campaign 0-Division Unassigned Autonomy", campPlayerGrp, dummyEnemyGrp);
+            DivisionState tempHolder = new DivisionState("tmp", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Tmp", cmdr);
+            SimShipState u1 = campArena.addShip(tempHolder, "u_cru_1", "ISS Eagle", "eagle", HullSize.CRUISER, -400f, -1200f, 120f, 1200f, 2, 0);
+            SimShipState u2 = campArena.addShip(tempHolder, "u_cru_2", "ISS Falcon", "falcon", HullSize.CRUISER, 0f, -1200f, 130f, 1100f, 2, 0);
+            SimShipState u3 = campArena.addShip(tempHolder, "u_cru_3", "ISS Eagle II", "eagle", HullSize.CRUISER, 400f, -1200f, 120f, 1200f, 2, 0);
+            List<com.fs.starfarer.api.combat.ShipAPI> rawPlayerShips = java.util.Arrays.asList(u1.proxy, u2.proxy, u3.proxy);
+            campPlayerGrp.factionId = "player";
+            com.fs.starfarer.api.combat.CombatEngineAPI campaignEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (p, m, a) -> {
+                                if ("isInCampaign".equals(m.getName())) return Boolean.TRUE;
+                                return m.invoke(campArena.engineProxy, a);
+                            });
+            divisionai.DivisionAutoFormer.syncPlayerPermanentDivisionsOnly(campaignEngine, campPlayerGrp, rawPlayerShips);
+            boolean campaignZeroPermStaysUnassigned = campPlayerGrp.divisions.isEmpty();
+
+            BattleGroupState standalonePlayerGrp = new BattleGroupState(0, cmdr);
+            standalonePlayerGrp.factionId = "player";
+            divisionai.DivisionAutoFormer.syncPlayerPermanentDivisionsOnly(campArena.engineProxy, standalonePlayerGrp, rawPlayerShips);
+            boolean standaloneMissionAutoForms = !standalonePlayerGrp.divisions.isEmpty();
+
+            divisionai.PermanentDivisionManager.getPermanentDivisions().clear();
+            divisionai.PermanentDivisionManager.getPermanentDivisions().addAll(savedSpecs);
+
+            // 2. Bug #2 & #5: Pooled Warroom Spatial Waypoints (`RECON` / `RALLY_TASK_FORCE`) + Manually Piloted Dreadnought Decoupling
+            BattleGroupState pWpGrp = new BattleGroupState(0, cmdr);
+            pWpGrp.authority = OtcAuthority.POSITIVE_CONTROL;
+            BattleGroupState eWpGrp = new BattleGroupState(1, cmdr); // 0 enemy divisions (Asteroid Mining / salvage scenario!)
+            SimArena wpArena = new SimArena("AsteroidMiningWaypoint", "Pooled East RECON Waypoint vs West Player Dreadnought", pWpGrp, eWpGrp);
+            wpArena.mapWidth = 24000f;
+            wpArena.mapHeight = 24000f;
+
+            DivisionState mixedDiv = new DivisionState("p_mixed_1", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Force 1", cmdr);
+            mixedDiv.stationSpacing = 400f;
+            mixedDiv.activeFormation = divisionai.PermanentDivisionManager.DivisionFormation.LINE_ABREAST;
+            SimShipState playerDread = wpArena.addShip(
+                    mixedDiv, "p_dread", "ISS Leviathan", "dreadnought", HullSize.CAPITAL_SHIP,
+                    -3800f, 0f, 45f, 1800f, 4, 0);
+            playerDread.collisionRadius = 560f;
+            playerDread.shieldRadiusEvenIfNoShield = 560f;
+            playerDread.velocity.set(-40f, 0f); // Player manually flying West!
+            SimShipState wingCru1 = wpArena.addShip(
+                    mixedDiv, "p_wing_1", "ISS Eagle", "eagle", HullSize.CRUISER,
+                    -400f, 220f, 120f, 1200f, 2, 0);
+            wingCru1.collisionRadius = 185f;
+            wingCru1.shieldRadiusEvenIfNoShield = 185f;
+            SimShipState wingCru2 = wpArena.addShip(
+                    mixedDiv, "p_wing_2", "ISS Falcon", "falcon", HullSize.CRUISER,
+                    -400f, -220f, 130f, 1150f, 2, 0);
+            wingCru2.collisionRadius = 175f;
+            wingCru2.shieldRadiusEvenIfNoShield = 175f;
+            mixedDiv.flagship = playerDread.proxy;
+            pWpGrp.divisions.add(mixedDiv);
+            pWpGrp.shipIdToDivision.put(playerDread.id, mixedDiv);
+            pWpGrp.shipIdToDivision.put(wingCru1.id, mixedDiv);
+            pWpGrp.shipIdToDivision.put(wingCru2.id, mixedDiv);
+            wpArena.playerShip = playerDread.proxy;
+            wpArena.uiAutopilotOn = false;
+
+            // Bug #5 check: Dreadnought (`560u` hull radius) + Cruiser (`185u`) at 1.0x physics floors stationSpacing well above 700u!
+            float dreadSafeSpacing = divisionai.DivisionAutoFormer.resolvePhysicsAwareStationSpacing(mixedDiv);
+            boolean dreadSpacingFloorOk = dreadSafeSpacing >= 720f;
+
+            final Vector2f eastSalvageLoc = new Vector2f(6200f, 800f);
+            final com.fs.starfarer.api.combat.AssignmentTargetAPI eastWaypoint =
+                    (com.fs.starfarer.api.combat.AssignmentTargetAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.AssignmentTargetAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.AssignmentTargetAPI.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("equals".equals(n)) return p == (a != null && a.length > 0 ? a[0] : null);
+                                if ("hashCode".equals(n)) return System.identityHashCode(p);
+                                if ("getLocation".equals(n)) return eastSalvageLoc;
+                                if ("getOwner".equals(n)) return 0;
+                                return null;
+                            });
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo reconInfo =
+                    (com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getType".equals(n)) return com.fs.starfarer.api.combat.CombatAssignmentType.RECON;
+                                if ("getTarget".equals(n)) return eastWaypoint;
+                                return null;
+                            });
+            wpArena.playerAssignments.add(reconInfo);
+            final com.fs.starfarer.api.combat.CombatTaskManagerAPI wpTm =
+                    (com.fs.starfarer.api.combat.CombatTaskManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatTaskManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatTaskManagerAPI.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getAllAssignments".equals(n)) return wpArena.playerAssignments;
+                                if ("getAssignmentFor".equals(n)) return reconInfo;
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0f;
+                                return null;
+                            });
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI wpFm =
+                    (com.fs.starfarer.api.combat.CombatFleetManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatFleetManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.class},
+                            (p, m, a) -> {
+                                if ("getTaskManager".equals(m.getName())) return wpTm;
+                                return null;
+                            });
+            com.fs.starfarer.api.combat.CombatEngineAPI wpEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (p, m, a) -> {
+                                if ("getFleetManager".equals(m.getName())) {
+                                    int side = (a != null && a.length > 0 && a[0] instanceof Integer) ? (Integer) a[0] : 0;
+                                    return (side == 0) ? wpFm : null;
+                                }
+                                return m.invoke(wpArena.engineProxy, a);
+                            });
+
+            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(wpEngine, pWpGrp);
+            divisionai.OtcAI.updateTelemetry(wpEngine, pWpGrp);
+            divisionai.OtcAI.evaluateOtcStrategy(wpEngine, pWpGrp, eWpGrp, 5.0f);
+            DivisionCommanderAI.evaluateAndExecuteDivisions(wpEngine, pWpGrp, eWpGrp, 5.0f);
+
+            boolean wpClaimedAndHeld = mixedDiv.underDirectWaypointOrder
+                    && mixedDiv.activeWaypoint == eastWaypoint
+                    && mixedDiv.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                    && dist(mixedDiv.stationPoint, eastSalvageLoc) < 5f;
+            boolean manualFlagshipDecoupled = mixedDiv.detachedStragglerIds.contains(playerDread.id)
+                    && mixedDiv.centroid.x > -600f;
+            Vector2f wing1Camp = (Vector2f) wingCru1.aiFlags.getCustom(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION);
+            Vector2f wing2Camp = (Vector2f) wingCru2.aiFlags.getCustom(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION);
+            boolean firstFrameEastwardFlags = wing1Camp != null && wing2Camp != null
+                    && wing1Camp.x > 100f && wing2Camp.x > 100f
+                    && wingCru1.aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.RUN_QUICKLY);
+            for (int step = 1; step <= 40; step++) {
+                float simT = 5.0f + step * 0.25f;
+                playerDread.location.x -= 11f; // Player continues flying West manually
+                wpArena.stepPhysics(0.25f);
+                DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(wpEngine, pWpGrp);
+                divisionai.OtcAI.updateTelemetry(wpEngine, pWpGrp);
+                divisionai.OtcAI.evaluateOtcStrategy(wpEngine, pWpGrp, eWpGrp, simT);
+                DivisionCommanderAI.evaluateAndExecuteDivisions(wpEngine, pWpGrp, eWpGrp, simT);
+            }
+            // Wingmen started at x = -400 while manual flagship flew West past x = -4200:
+            // over 10s of closed-loop simulation, both AI wingmen march hundreds of su East (x > +450)!
+            boolean wingmenMarchEastNotWest = firstFrameEastwardFlags
+                    && wingCru1.location.x > 450f
+                    && wingCru2.location.x > 450f;
+
+            // 3. Bug #3: Whole-division direct `CAPTURE` promotion, explicit Carrier `CAPTURE` obedience,
+            //    and Battleship immunity from side pooled `CAPTURE` buoys in live combat!
+            BattleGroupState pCapRuleGrp = new BattleGroupState(0, cmdr);
+            BattleGroupState eCapRuleGrp = new BattleGroupState(1, cmdr);
+            SimArena capRuleArena = new SimArena("CaptureRoutingRules", "Capture Routing & Atomic Division Promotion", pCapRuleGrp, eCapRuleGrp);
+            DivisionState enemyCombatDiv = new DivisionState("e_live", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy Line", cmdr);
+            SimShipState liveEnemyCru = capRuleArena.addShip(enemyCombatDiv, "e_cru_live", "HSS Eagle", "eagle", HullSize.CRUISER, 0f, 3200f, 120f, 1200f, 2, 0);
+            enemyCombatDiv.flagship = liveEnemyCru.proxy;
+            eCapRuleGrp.divisions.add(enemyCombatDiv);
+
+            DivisionState frigDiv = new DivisionState("p_ff", 0, 1, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 1", cmdr);
+            SimShipState ff1 = capRuleArena.addShip(frigDiv, "ff_1", "ISS Wolf", "wolf", HullSize.FRIGATE, -1200f, -800f, 180f, 800f, 2, 0);
+            SimShipState ff2 = capRuleArena.addShip(frigDiv, "ff_2", "ISS Lasher", "lasher", HullSize.FRIGATE, -1000f, -800f, 160f, 800f, 2, 0);
+            frigDiv.flagship = ff1.proxy;
+            DivisionState bbDiv = new DivisionState("p_bb", 0, 2, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", cmdr);
+            SimShipState bb1 = capRuleArena.addShip(bbDiv, "bb_1", "ISS Onslaught", "onslaught", HullSize.CAPITAL_SHIP, 0f, -1200f, 60f, 1500f, 4, 0);
+            bbDiv.flagship = bb1.proxy;
+            DivisionState cvDiv = new DivisionState("p_cv", 0, 3, DivisionArchetype.FLEET_CARRIER_DIVISION, "Carrier Div 1", cmdr);
+            SimShipState cv1 = capRuleArena.addShip(cvDiv, "cv_1", "ISS Heron", "heron", HullSize.CRUISER, 800f, -1800f, 95f, 4000f, 0, 3);
+            cvDiv.flagship = cv1.proxy;
+            pCapRuleGrp.divisions.add(frigDiv);
+            pCapRuleGrp.divisions.add(bbDiv);
+            pCapRuleGrp.divisions.add(cvDiv);
+
+            final Vector2f obj1Loc = new Vector2f(-2200f, 400f);
+            final Vector2f obj2Loc = new Vector2f(2200f, 400f);
+            final Vector2f obj3Loc = new Vector2f(1400f, -600f);
+            final com.fs.starfarer.api.combat.BattleObjectiveAPI obj1 = createSimpleObjectiveMock("Comm Relay West", obj1Loc, 100);
+            final com.fs.starfarer.api.combat.BattleObjectiveAPI obj2 = createSimpleObjectiveMock("Nav Buoy East", obj2Loc, 100);
+            final com.fs.starfarer.api.combat.BattleObjectiveAPI obj3 = createSimpleObjectiveMock("Sensor Array South", obj3Loc, 100);
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo directFfObj1 = createSimpleAssignmentMock(
+                    com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, obj1);
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo pooledObj2 = createSimpleAssignmentMock(
+                    com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, obj2);
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo directCvObj3 = createSimpleAssignmentMock(
+                    com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, obj3);
+            final List<com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo> capRuleAll =
+                    java.util.Arrays.asList(directFfObj1, pooledObj2, directCvObj3);
+            final com.fs.starfarer.api.combat.CombatTaskManagerAPI capRuleTm =
+                    (com.fs.starfarer.api.combat.CombatTaskManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatTaskManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatTaskManagerAPI.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getAllAssignments".equals(n)) return capRuleAll;
+                                if ("getAssignmentFor".equals(n) && a != null && a.length > 0) {
+                                    if (a[0] == ff1.proxy) return directFfObj1; // Only 1 frigate ordered -> whole division promotes!
+                                    if (a[0] == cv1.proxy) return directCvObj3; // Explicit direct order on Carrier -> obeyed!
+                                }
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                return null;
+                            });
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI capRuleFm =
+                    (com.fs.starfarer.api.combat.CombatFleetManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatFleetManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.class},
+                            (p, m, a) -> ("getTaskManager".equals(m.getName()) ? capRuleTm : null));
+            com.fs.starfarer.api.combat.CombatEngineAPI capRuleEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (p, m, a) -> {
+                                if ("getFleetManager".equals(m.getName())) {
+                                    int side = (a != null && a.length > 0 && a[0] instanceof Integer) ? (Integer) a[0] : 0;
+                                    return (side == 0) ? capRuleFm : null;
+                                }
+                                return m.invoke(capRuleArena.engineProxy, a);
+                            });
+            capRuleArena.runSimulation(0.20f);
+            DivisionCommanderAI.evaluateAndExecuteDivisions(capRuleEngine, pCapRuleGrp, eCapRuleGrp, 4.0f);
+            boolean wholeDivPromotedOnSingleShipCapture = frigDiv.underDirectObjectiveOrder
+                    && frigDiv.targetObjective == obj1
+                    && frigDiv.currentIntent == DivisionIntentType.TAKE_AND_HOLD;
+            boolean explicitCarrierCaptureObeyed = cvDiv.underDirectObjectiveOrder
+                    && cvDiv.targetObjective == obj3
+                    && cvDiv.currentIntent == DivisionIntentType.TAKE_AND_HOLD;
+            boolean battleshipNotPulledToPooledSideBuoy = !bbDiv.underDirectObjectiveOrder
+                    && bbDiv.targetObjective != obj2;
+
+            // 4. Bug #6 & #7: Objective-Pad Hull-Safe Slot Floor (>175u for Cruisers) & Intra-Division Slot De-Confliction
+            DivisionState cruObjDiv = new DivisionState("p_cru_pad", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Cruiser Div 1", cmdr);
+            cruObjDiv.stationSpacing = 450f;
+            cruObjDiv.activeFormation = divisionai.PermanentDivisionManager.DivisionFormation.LINE_ABREAST;
+            cruObjDiv.currentIntent = DivisionIntentType.TAKE_AND_HOLD;
+            cruObjDiv.targetObjective = obj1;
+            cruObjDiv.underDirectObjectiveOrder = true;
+            cruObjDiv.stationPoint.set(obj1Loc);
+            SimShipState padCru1 = capRuleArena.addShip(cruObjDiv, "pad_c1", "ISS Eagle", "eagle", HullSize.CRUISER, -2080f, 120f, 120f, 1200f, 2, 0);
+            SimShipState padCru2 = capRuleArena.addShip(cruObjDiv, "pad_c2", "ISS Eagle II", "eagle", HullSize.CRUISER, -2080f, -120f, 120f, 1200f, 2, 0);
+            padCru1.detailedCombatModel = true;
+            padCru2.detailedCombatModel = true;
+            cruObjDiv.flagship = padCru1.proxy;
+            cruObjDiv.centroid.set(-2080f, 0f);
+            pCapRuleGrp.divisions.add(cruObjDiv);
+            pCapRuleGrp.shipIdToDivision.put(padCru1.id, cruObjDiv);
+            pCapRuleGrp.shipIdToDivision.put(padCru2.id, cruObjDiv);
+
+            List<com.fs.starfarer.api.combat.ShipAPI> padAlive = cruObjDiv.getAliveMembers();
+            Vector2f slotC1 = DivisionFormationNavigator.computeShipFormationSlot(capRuleEngine, padCru1.proxy, 0, padAlive, cruObjDiv, pCapRuleGrp);
+            Vector2f slotC2 = DivisionFormationNavigator.computeShipFormationSlot(capRuleEngine, padCru2.proxy, 1, padAlive, cruObjDiv, pCapRuleGrp);
+            float padCruiserSlotDist = dist(slotC1, slotC2);
+            // Eagle hullSpec radius = 110u (sum = 220u) -> minHullPairSpacing = 220 * 1.10 = 242u (zero hull overlap vs old 175u crush!)
+            boolean objectivePadNotCrushedTo175 = padCruiserSlotDist >= 238f;
+
+            // 5. Bugs #4, #8, #9, #10, #11, #12: ShipCaptainAI <-> ShipSystemCoordinator <-> BasicShipAI 60 Hz Seam
+            final int[] cancelManeuverCalls = {0};
+            final com.fs.starfarer.api.combat.ShipAIConfig seamCfg = new com.fs.starfarer.api.combat.ShipAIConfig();
+            seamCfg.backingOffWhileNotVentingAllowed = false;
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo[] activeShipOrder = {null};
+            final com.fs.starfarer.api.combat.ShipAIPlugin seamDelegate =
+                    (com.fs.starfarer.api.combat.ShipAIPlugin) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.ShipAIPlugin.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.ShipAIPlugin.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("equals".equals(n)) return p == (a != null && a.length > 0 ? a[0] : null);
+                                if ("hashCode".equals(n)) return System.identityHashCode(p);
+                                if ("cancelCurrentManeuver".equals(n)) {
+                                    cancelManeuverCalls[0]++;
+                                    return null;
+                                }
+                                if ("getConfig".equals(n)) return seamCfg;
+                                if ("getAIFlags".equals(n)) return padCru1.aiFlags;
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == float.class) return 0f;
+                                if (rt == int.class) return 0;
+                                return null;
+                            });
+            final com.fs.starfarer.api.combat.CombatTaskManagerAPI seamTm =
+                    (com.fs.starfarer.api.combat.CombatTaskManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatTaskManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatTaskManagerAPI.class},
+                            (p, m, a) -> {
+                                if ("getAssignmentFor".equals(m.getName())) return activeShipOrder[0];
+                                return null;
+                            });
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI seamFm =
+                    (com.fs.starfarer.api.combat.CombatFleetManagerAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatFleetManagerAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.class},
+                            (p, m, a) -> ("getTaskManager".equals(m.getName()) ? seamTm : null));
+            com.fs.starfarer.api.combat.CombatEngineAPI seamEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (p, m, a) -> {
+                                if ("getFleetManager".equals(m.getName())) return seamFm;
+                                return m.invoke(capRuleArena.engineProxy, a);
+                            });
+
+            padCru1.shipAI = seamDelegate;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(seamEngine, pCapRuleGrp, null, eCapRuleGrp);
+            com.fs.starfarer.api.combat.ShipAIPlugin wrappedAi = padCru1.proxy.getShipAI();
+
+            // Bug #4: Changing Warroom assignment on a wrapped ship invokes delegate.cancelCurrentManeuver()!
+            wrappedAi.advance(0.016f);
+            activeShipOrder[0] = directFfObj1;
+            wrappedAi.advance(0.016f);
+            boolean maneuverCancelledOnOrderChange = cancelManeuverCalls[0] >= 1;
+
+            // Bug #12: `backingOffWhileNotVentingAllowed` restores original `false` baseline when PRESS_HOME or directOrder activates
+            cruObjDiv.currentIntent = DivisionIntentType.PRESS_HOME;
+            wrappedAi.advance(0.016f);
+            boolean cfgBaselineRestored = !seamCfg.backingOffWhileNotVentingAllowed;
+
+            // Bug #8: `hasDirectShipOrder` leaves `MOVEMENT_DEST` & helm untouched by division captain hooks
+            cruObjDiv.currentIntent = DivisionIntentType.TAKE_AND_HOLD;
+            cruObjDiv.directOrderShipIds.add(padCru1.id);
+            padCru1.location.set(obj1Loc.x, obj1Loc.y - 600f);
+            padCru1.velocity.set(0f, 120f);
+            padCru1.givenCommands.clear();
+            padCru1.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS, 1f, Float.valueOf(45f));
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(seamEngine, padCru1.proxy, cruObjDiv, eCapRuleGrp);
+            boolean directOrderNotHijacked = !padCru1.aiFlags.hasFlag(
+                    com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS)
+                    && !padCru1.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE);
+            cruObjDiv.directOrderShipIds.clear();
+
+            // Bug #10: Non-mobility combat system (`damper`) is NOT blocked on capture pad, while `burn_drive` IS blocked!
+            padCru1.location.set(obj1Loc.x + 20f, obj1Loc.y - 20f);
+            padCru1.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION, 1f, new Vector2f(obj1Loc));
+            padCru1.systemId = "damper";
+            padCru1.blockedCommands.clear();
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(seamEngine, padCru1.proxy, cruObjDiv, eCapRuleGrp);
+            boolean damperAllowedOnPad = !padCru1.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.USE_SYSTEM);
+
+            padCru2.location.set(obj1Loc.x - 20f, obj1Loc.y - 20f);
+            padCru2.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION, 1f, new Vector2f(obj1Loc));
+            padCru2.systemId = "burndrive";
+            padCru2.blockedCommands.clear();
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(seamEngine, padCru2.proxy, cruObjDiv, eCapRuleGrp);
+            boolean burnBlockedOnPad = padCru2.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.USE_SYSTEM);
+
+            // Bug #9: Friendly ship directly ahead in bow corridor prevents rear-end ramming during capture approach
+            padCru1.location.set(obj1Loc.x, obj1Loc.y - 650f);
+            padCru1.facing = 90f;
+            padCru1.velocity.set(0f, 110f);
+            padCru2.location.set(obj1Loc.x, obj1Loc.y - 430f); // Directly in padCru1's +Y bow corridor!
+            padCru2.velocity.set(0f, 0f);
+            padCru1.givenCommands.clear();
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(seamEngine, padCru1.proxy, cruObjDiv, eCapRuleGrp);
+            boolean noRearEndAccelerateIntoFriendly = !padCru1.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.ACCELERATE);
+
+            // Bug #11: At 1.0x vanilla weapon scale, `MOVEMENT_DEST` is preserved (not stripped) during combat bearing
+            cruObjDiv.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            cruObjDiv.targetEnemyDivision = enemyCombatDiv;
+            padCru1.location.set(0f, 900f); // >2200u from liveEnemyCru at (0, 3200) -> 2300u!
+            Vector2f lateralSlot = new Vector2f(420f, 700f);
+            padCru1.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION, 1f, lateralSlot);
+            padCru1.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.MOVEMENT_DEST, 1f, lateralSlot);
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(seamEngine, padCru1.proxy, cruObjDiv, eCapRuleGrp);
+            boolean movementDestPreservedAt1x = padCru1.aiFlags.hasFlag(
+                    com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.MOVEMENT_DEST);
+
+            boolean all13Fixed = campaignZeroPermStaysUnassigned
+                    && standaloneMissionAutoForms
+                    && dreadSpacingFloorOk
+                    && wpClaimedAndHeld
+                    && manualFlagshipDecoupled
+                    && wingmenMarchEastNotWest
+                    && wholeDivPromotedOnSingleShipCapture
+                    && explicitCarrierCaptureObeyed
+                    && battleshipNotPulledToPooledSideBuoy
+                    && objectivePadNotCrushedTo175
+                    && maneuverCancelledOnOrderChange
+                    && cfgBaselineRestored
+                    && directOrderNotHijacked
+                    && damperAllowedOnPad
+                    && burnBlockedOnPad
+                    && noRearEndAccelerateIntoFriendly
+                    && movementDestPreservedAt1x;
+
+            check(all13Fixed,
+                    "Warroom Waypoint/Capture Obedience, Dreadnought/Pad Spacing & ShipCaptainAI 60Hz Seam (13-Bug Suite)",
+                    String.format(Locale.ROOT,
+                            "camp0=%b/simAuto=%b, dreadSp=%.0f, wp=[claim=%b,decouple=%b,east=%b(x1=%.0f,x2=%.0f)], cap=[promo=%b,cv=%b,bbSafe=%b], padDist=%.0f, seam=[cancel=%d,cfg=%b,direct=%b,damper=%b,burnBlk=%b,noRearEnd=%b,keepDest=%b]",
+                            campaignZeroPermStaysUnassigned,
+                            standaloneMissionAutoForms,
+                            dreadSafeSpacing,
+                            wpClaimedAndHeld,
+                            manualFlagshipDecoupled,
+                            wingmenMarchEastNotWest,
+                            wingCru1.location.x,
+                            wingCru2.location.x,
+                            wholeDivPromotedOnSingleShipCapture,
+                            explicitCarrierCaptureObeyed,
+                            battleshipNotPulledToPooledSideBuoy,
+                            padCruiserSlotDist,
+                            cancelManeuverCalls[0],
+                            cfgBaselineRestored,
+                            directOrderNotHijacked,
+                            damperAllowedOnPad,
+                            burnBlockedOnPad,
+                            noRearEndAccelerateIntoFriendly,
+                            movementDestPreservedAt1x));
+        } finally {
+            divisionai.ShipCaptainAI.resetForNewBattle();
+        }
+    }
+
+    private static com.fs.starfarer.api.combat.BattleObjectiveAPI createSimpleObjectiveMock(
+            final String displayName, final Vector2f loc, final int owner) {
+        return (com.fs.starfarer.api.combat.BattleObjectiveAPI) Proxy.newProxyInstance(
+                com.fs.starfarer.api.combat.BattleObjectiveAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.BattleObjectiveAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("equals".equals(n)) return p == (a != null && a.length > 0 ? a[0] : null);
+                    if ("hashCode".equals(n)) return System.identityHashCode(p);
+                    if ("getLocation".equals(n)) return loc;
+                    if ("getOwner".equals(n)) return owner;
+                    if ("getType".equals(n)) return "comm_relay";
+                    if ("getDisplayName".equals(n)) return displayName;
+                    Class<?> rt = m.getReturnType();
+                    if (rt == boolean.class) return false;
+                    if (rt == int.class) return 0;
+                    if (rt == float.class) return 0f;
+                    return null;
+                });
+    }
+
+    private static com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo createSimpleAssignmentMock(
+            final com.fs.starfarer.api.combat.CombatAssignmentType type,
+            final com.fs.starfarer.api.combat.AssignmentTargetAPI target) {
+        return (com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo) Proxy.newProxyInstance(
+                com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("equals".equals(n)) return p == (a != null && a.length > 0 ? a[0] : null);
+                    if ("hashCode".equals(n)) return System.identityHashCode(p);
+                    if ("getType".equals(n)) return type;
+                    if ("getTarget".equals(n)) return target;
+                    return null;
+                });
     }
 
     private static com.fs.starfarer.api.combat.WeaponGroupAPI createAutofirePerfGroupMock(final com.fs.starfarer.api.combat.WeaponAPI w) {

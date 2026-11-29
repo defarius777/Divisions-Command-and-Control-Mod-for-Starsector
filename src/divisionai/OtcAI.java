@@ -263,13 +263,34 @@ public class OtcAI {
         boolean needsHelp = false;
         ShipAPI helpShip = null;
 
+        boolean divUnderPlayerSpatialOrder = div.underDirectObjectiveOrder || div.underDirectWaypointOrder;
+        int aiControlledInDiv = 0;
+        for (int i = 0; i < alive.size(); i++) {
+            ShipAPI s = alive.get(i);
+            if (s != null && !isPlayerManuallyPiloting(engine, s)) {
+                aiControlledInDiv++;
+            }
+        }
+
         float[] weights = new float[alive.size()];
         for (int i = 0; i < alive.size(); i++) {
             ShipAPI s = alive.get(i);
             float baseW = ShipCapabilityProfile.resolveShipFpStrength(s);
-            float w = (shipUnable[i] && ableCount > 0) ? (baseW * 0.12f) : baseW;
+            boolean decoupledManualFlagship = divUnderPlayerSpatialOrder
+                    && aiControlledInDiv >= 1
+                    && isPlayerManuallyPiloting(engine, s);
+            boolean decoupledIndivDirectOrder = !divUnderPlayerSpatialOrder
+                    && alive.size() >= 2
+                    && div.directOrderShipIds != null
+                    && s.getId() != null
+                    && div.directOrderShipIds.contains(s.getId())
+                    && div.directOrderShipIds.size() < alive.size();
+            boolean lowWeightOutlier = (shipUnable[i] && ableCount > 0)
+                    || decoupledManualFlagship
+                    || decoupledIndivDirectOrder;
+            float w = lowWeightOutlier ? (baseW * 0.05f) : baseW;
             weights[i] = w;
-            if (shipUnable[i] && ableCount > 0) {
+            if (lowWeightOutlier) {
                 div.detachedStragglerIds.add(s.getId());
             }
             sumX += s.getLocation().x * w;
@@ -379,7 +400,8 @@ public class OtcAI {
             float bestClusterScore = -1f;
             for (int i = 0; i < alive.size(); i++) {
                 ShipAPI si = alive.get(i);
-                float score = weights[i] * (si == div.flagship ? 1.30f : 1.0f);
+                boolean alreadyDetached = si.getId() != null && div.detachedStragglerIds.contains(si.getId());
+                float score = weights[i] * ((si == div.flagship && !alreadyDetached) ? 1.30f : 1.0f);
                 for (int j = 0; j < alive.size(); j++) {
                     if (i == j) continue;
                     ShipAPI sj = alive.get(j);
@@ -1178,7 +1200,8 @@ public class OtcAI {
         if (isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
                 && myGroup.mainEffortDivision != null
                 && myGroup.mainEffortDivision.isAbleCombatEffective()
-                && !myGroup.mainEffortDivision.underDirectObjectiveOrder) {
+                && !myGroup.mainEffortDivision.underDirectObjectiveOrder
+                && !myGroup.mainEffortDivision.underDirectWaypointOrder) {
             strongestLineDiv = myGroup.mainEffortDivision;
         }
         myGroup.mainEffortDivision = strongestLineDiv;
@@ -1451,7 +1474,7 @@ public class OtcAI {
         if (engine == null || ship == null || ship != engine.getPlayerShip()) {
             return false;
         }
-        return ship.getShipAI() == null;
+        return ship.getShipAI() == null || !engine.isUIAutopilotOn();
     }
 
     public static void applyFleetIndependentCommands(
@@ -2041,7 +2064,8 @@ public class OtcAI {
         if (oaActive
                 && myGroup.mainEffortDivision != null
                 && myGroup.mainEffortDivision.isAbleCombatEffective()
-                && !myGroup.mainEffortDivision.underDirectObjectiveOrder) {
+                && !myGroup.mainEffortDivision.underDirectObjectiveOrder
+                && !myGroup.mainEffortDivision.underDirectWaypointOrder) {
             strongestLineDiv = myGroup.mainEffortDivision;
         }
         myGroup.mainEffortDivision = strongestLineDiv;
@@ -2114,7 +2138,7 @@ public class OtcAI {
         if (div == myGroup.mainEffortDivision) {
             mainScore *= 1.15f;
         }
-        if (div.underDirectObjectiveOrder) {
+        if (div.underDirectObjectiveOrder || div.underDirectWaypointOrder) {
             mainScore *= 0.15f;
         }
         return mainScore;

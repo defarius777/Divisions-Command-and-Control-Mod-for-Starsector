@@ -79,11 +79,17 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     // Tracks the last MutableShipStats maxSpeed multiplier applied by the Engine Order Telegraph per ship.
     public static final String TELEGRAPH_STAT_ID = "divisionai_engine_telegraph";
     private static final WeakHashMap<ShipAPI, float[]> TELEGRAPH_APPLIED_MULT = new WeakHashMap<>();
+    private static final WeakHashMap<ShipAIConfig, Boolean> ORIG_BACKING_OFF_ALLOWED = new WeakHashMap<>();
 
     private final ShipAPI ship;
     private ShipAIPlugin delegate;
     private ShipAIPlugin installedOuterWrapper;
     private boolean inAdvance = false;
+    private float preAdvanceGovernedCap = -1f;
+    private boolean orderStateInitialized = false;
+    private Object lastObservedOrderTarget = null;
+    private com.fs.starfarer.api.combat.CombatAssignmentType lastObservedOrderType = null;
+    private boolean lastObservedDirectShipOrder = false;
 
     public ShipCaptainAI(ShipAPI ship, ShipAIPlugin delegate) {
         this.ship = ship;
@@ -114,6 +120,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         INSTALLED_CAPTAINS.clear();
         LAST_CONN_FRAME_BY_SHIP.clear();
         TELEGRAPH_APPLIED_MULT.clear();
+        ORIG_BACKING_OFF_ALLOWED.clear();
     }
 
     /**
@@ -215,10 +222,20 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             BattleGroupState enemyGroup = resolveOpposingBattleGroup(ship);
 
             // 1. Pre-AI Captaincy Posture, Combat Bearing & Engine Order Telegraph (before BasicShipAI runs)
+            preAdvanceGovernedCap = -1f;
+            boolean hasDirectShipOrder = div != null
+                    && ship.getId() != null
+                    && div.directOrderShipIds != null
+                    && div.directOrderShipIds.contains(ship.getId());
+            cancelDelegateManeuverOnOrderTransition(engine, hasDirectShipOrder);
             if (div != null) {
-                applyEngineTelegraphToShip(engine, ship, div);
-                applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div);
-                applyCombatBearingDiscipline(engine, ship, div, delegate.getAIFlags());
+                preAdvanceGovernedCap = applyEngineTelegraphToShip(engine, ship, div);
+                applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div, hasDirectShipOrder);
+                if (!hasDirectShipOrder) {
+                    applyCombatBearingDiscipline(engine, ship, div, delegate.getAIFlags());
+                } else if (delegate.getAIFlags() != null) {
+                    delegate.getAIFlags().unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
+                }
             } else {
                 clearEngineTelegraphStats(ship);
             }
@@ -299,8 +316,57 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         return stamp != null && now > 0f && Math.abs(stamp.floatValue() - now) < 1e-4f;
     }
 
-    private static void applyPreAdvanceCaptainConfig(ShipAPI ship, ShipAIConfig cfg, DivisionState div) {
+    /**
+     * Compensates for vanilla {@code CombatTaskManager.cancelManeuver(o0)} checking
+     * {@code ship.getAI() instanceof BasicShipAI} (which returns {@code false} when wrapped by {@link ShipCaptainAI}),
+     * explicitly breaking stale {@code BasicShipAI} maneuvers whenever a Warroom assignment or direct-order state changes.
+     */
+    private void cancelDelegateManeuverOnOrderTransition(CombatEngineAPI engine, boolean hasDirectShipOrder) {
+        if (engine == null || ship == null || delegate == null) {
+            return;
+        }
+        com.fs.starfarer.api.combat.CombatAssignmentType curType = null;
+        Object curTarget = null;
+        com.fs.starfarer.api.combat.CombatFleetManagerAPI fm = engine.getFleetManager(ship.getOriginalOwner());
+        if (fm != null) {
+            com.fs.starfarer.api.combat.CombatTaskManagerAPI tm = fm.getTaskManager(ship.isAlly());
+            if (tm != null) {
+                com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo info = tm.getAssignmentFor(ship);
+                if (info != null) {
+                    curType = info.getType();
+                    curTarget = info.getTarget();
+                }
+            }
+        }
+        if (orderStateInitialized
+                && (curType != lastObservedOrderType
+                || curTarget != lastObservedOrderTarget
+                || hasDirectShipOrder != lastObservedDirectShipOrder)) {
+            delegate.cancelCurrentManeuver();
+            delegate.forceCircumstanceEvaluation();
+        }
+        orderStateInitialized = true;
+        lastObservedOrderType = curType;
+        lastObservedOrderTarget = curTarget;
+        lastObservedDirectShipOrder = hasDirectShipOrder;
+    }
+
+    private static void applyPreAdvanceCaptainConfig(
+            ShipAPI ship,
+            ShipAIConfig cfg,
+            DivisionState div,
+            boolean hasDirectShipOrder) {
         if (cfg == null || div == null) {
+            return;
+        }
+        Boolean origBackOff = ORIG_BACKING_OFF_ALLOWED.get(cfg);
+        if (origBackOff == null) {
+            origBackOff = Boolean.valueOf(cfg.backingOffWhileNotVentingAllowed);
+            ORIG_BACKING_OFF_ALLOWED.put(cfg, origBackOff);
+        }
+        if (hasDirectShipOrder) {
+            cfg.burnDriveIgnoreEnemies = false;
+            cfg.backingOffWhileNotVentingAllowed = origBackOff.booleanValue();
             return;
         }
         boolean allOutCharge = div.currentIntent == DivisionIntentType.PRESS_HOME
@@ -310,6 +376,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (!allOutCharge && (CombatPhysicsProfile.getWeaponRangeScale(activeEngine) > 1.30f
                 || CombatPhysicsProfile.hasExtremeInertia(ship))) {
             cfg.backingOffWhileNotVentingAllowed = true;
+        } else {
+            cfg.backingOffWhileNotVentingAllowed = origBackOff.booleanValue();
         }
     }
 
@@ -333,25 +401,40 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         DivisionRammingMode ramMode = (div.rammingMode != null) ? div.rammingMode : DivisionRammingMode.OFF;
 
         // 0. Naval Engine Order Telegraph (Better Combat default ON; Vanilla default OFF unless opted-in;
-        //    ships executing explicit player Warroom orders run uncapped FLANK)
+        //    ships executing explicit player Warroom orders run uncapped FLANK with 100% helm autonomy!)
         boolean hasDirectShipOrder = ship.getId() != null
                 && div.directOrderShipIds != null
                 && div.directOrderShipIds.contains(ship.getId());
-        if (div.speedGovernorEnabled && !hasDirectShipOrder) {
-            float governedSpeedCap = applyEngineTelegraphToShip(engine, ship, div);
+        ShipCaptainAI installed = INSTALLED_CAPTAINS.get(ship);
+        boolean ranPreAdvanceThisStep = installed != null && installed.inAdvance;
+        if (hasDirectShipOrder) {
+            clearEngineTelegraphStats(ship);
+            if (flags != null) {
+                flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
+            }
+            boolean doNotUseFluxDirect = flags != null && flags.hasFlag(AIFlags.DO_NOT_USE_FLUX);
+            CombatPhysicsProfile.applyAutofireBoundsAndBeamAssist(engine, ship, doNotUseFluxDirect);
+            return;
+        }
+
+        if (div.speedGovernorEnabled) {
+            float governedSpeedCap = (ranPreAdvanceThisStep && installed.preAdvanceGovernedCap > 0f)
+                    ? installed.preAdvanceGovernedCap
+                    : applyEngineTelegraphToShip(engine, ship, div);
             applyEngineTelegraphPostAdvanceTrim(ship, div, governedSpeedCap, skillProf, ramMode);
-        } else {
+        } else if (!ranPreAdvanceThisStep) {
             clearEngineTelegraphStats(ship);
         }
 
-        // 0.5. Combat Bearing & Anti-Stern-Turn Discipline (populates FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS
-        //      inside live direct-fire envelopes so vanilla `ooOo` never spins ships >2,200u away from the enemy!)
-        applyCombatBearingDiscipline(engine, ship, div, flags);
+        // 0.5. Combat Bearing & Anti-Stern-Turn Discipline (when invoked standalone in unit tests outside advance())
+        if (!ranPreAdvanceThisStep) {
+            applyCombatBearingDiscipline(engine, ship, div, flags);
+        }
 
         // 1. Objective Capture & Waypoint Newtonian Braking Discipline
         boolean handledByObjectiveHelm = tryApplyObjectiveCaptureConn(engine, ship, div, flags);
         if (!handledByObjectiveHelm) {
-            applyStationSlotNewtonianBraking(ship, div, flags, skillProf, ramMode);
+            applyStationSlotNewtonianBraking(engine, ship, div, flags, skillProf, ramMode);
         }
 
         // 2. Mobility System Overshoot Veto & Post-Burn Overspeed Damping
@@ -627,7 +710,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || flags.hasFlag(AIFlags.BACK_OFF);
         // Inside <= 1,950u in 1.0x Vanilla, `ooOo` (`2,200u` threat scan) already tracks bow-on gun lead natively;
         // apply explicit FACING_OVERRIDE in the >1,950u modded dead zone, on broadside hulls, or when backing out!
-        if (threatDist <= 1950f && !isBroadsideHull && !isBackingWithdrawal && ship.isFrigate()) {
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        if (threatDist <= 1950f && wScale <= 1.15f && !isBroadsideHull && !isBackingWithdrawal) {
             flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             return;
         }
@@ -636,15 +720,18 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         flags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
                 Math.max(0.75f, DivisionCommanderAI.FLAG_TTL), Float.valueOf(desiredFacing));
-        if (hasCamp && flags.hasFlag(AIFlags.MOVEMENT_DEST) && !flags.hasFlag(AIFlags.RUN_QUICKLY)) {
+        if (wScale > 1.25f && hasCamp && flags.hasFlag(AIFlags.MOVEMENT_DEST) && !flags.hasFlag(AIFlags.RUN_QUICKLY)) {
             Object campObj = flags.getCustom(AIFlags.CAMP_LOCATION);
             if (campObj instanceof Vector2f && ship.getLocation() != null) {
                 Vector2f cPt = (Vector2f) campObj;
-                float slotAng = CombatPhysicsProfile.fastAtan2Deg(
-                        cPt.y - ship.getLocation().y, cPt.x - ship.getLocation().x);
-                float slotVsCombat = Math.abs(shortestAngleDiffDeg(desiredFacing, slotAng));
-                if (slotVsCombat > 95f) {
-                    flags.unsetFlag(AIFlags.MOVEMENT_DEST);
+                float sdx = cPt.x - ship.getLocation().x;
+                float sdy = cPt.y - ship.getLocation().y;
+                if ((sdx * sdx + sdy * sdy) <= 420f * 420f) {
+                    float slotAng = CombatPhysicsProfile.fastAtan2Deg(sdy, sdx);
+                    float slotVsCombat = Math.abs(shortestAngleDiffDeg(desiredFacing, slotAng));
+                    if (slotVsCombat > 95f) {
+                        flags.unsetFlag(AIFlags.MOVEMENT_DEST);
+                    }
                 }
             }
         }
@@ -685,6 +772,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float engageCaptureRadius = Math.max(1450f, stopDist * 1.45f + 420f);
         if (!div.underDirectObjectiveOrder && distToObj > engageCaptureRadius) {
             return false;
+        }
+        if (distToObj > 240f) {
+            ShipAPI blockingFriendly = ShipSystemCoordinator.findImminentFriendlyInForwardPath(
+                    engine, ship, div.getAliveMembers(), resolveFriendlyBattleGroup(ship), 360f);
+            if (blockingFriendly != null) {
+                return false;
+            }
         }
 
         Vector2f campGoal = (flags != null && flags.getCustom(AIFlags.CAMP_LOCATION) instanceof Vector2f)
@@ -752,9 +846,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float decel = Math.max(20f, ship.getDeceleration());
 
         // Phase A: Parked inside the Control Point capture pad (<= 340u of objective center and <= 220u of slot).
-        // Kill residual velocity so the ship holds station on the pad while leaving facing free for turrets/shields!
+        // Kill residual velocity so the ship holds station on the pad while leaving facing and combat systems free!
         if (distToObj <= 340f && distToGoal <= 220f) {
-            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+            if (hasForwardBurstMobilitySystem(ship)) {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+            }
             float dx = helmGoal.x - sLoc.x;
             float dy = helmGoal.y - sLoc.y;
             float outVel = (distToGoal > 1f) ? (-(dx * vx + dy * vy) / distToGoal) : 0f;
@@ -880,6 +976,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     }
 
     private static void applyStationSlotNewtonianBraking(
+            CombatEngineAPI engine,
             ShipAPI ship,
             DivisionState div,
             ShipwideAIFlags flags,
@@ -935,7 +1032,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 refAnchor = div.targetFriendlyDivision.flagship;
             } else if (div.flagship != null && div.flagship != ship && div.flagship.isAlive()
                     && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
-                    && div.currentIntent != DivisionIntentType.HOLD_IN_RESERVE) {
+                    && div.currentIntent != DivisionIntentType.HOLD_IN_RESERVE
+                    && !(div.detachedStragglerIds != null && div.detachedStragglerIds.contains(div.flagship.getId()))
+                    && !((div.underDirectObjectiveOrder || div.underDirectWaypointOrder)
+                            && OtcAI.isPlayerManuallyPiloting(engine, div.flagship))) {
                 refAnchor = div.flagship;
             }
             if (refAnchor != null && refAnchor.getVelocity() != null) {
@@ -1239,6 +1339,14 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                     : null;
         }
         return null;
+    }
+
+    private static BattleGroupState resolveFriendlyBattleGroup(ShipAPI s) {
+        if (s == null) return null;
+        if (s.getOwner() == 0) {
+            return s.isAlly() ? activeAlliedGroup : activePlayerGroup;
+        }
+        return (s.getOwner() == 1) ? activeEnemyGroup : null;
     }
 
     private static BattleGroupState resolveOpposingBattleGroup(ShipAPI s) {

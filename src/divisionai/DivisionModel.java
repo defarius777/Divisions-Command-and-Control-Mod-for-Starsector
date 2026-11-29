@@ -748,6 +748,8 @@ public class DivisionModel {
         public boolean isDesignatedReserve = false;
         /** True while the division is executing a player Command Window objective order (outranks OTC tasking). */
         public boolean underDirectObjectiveOrder = false;
+        /** True while the division is executing a player Command Window spatial waypoint / rally / recon order. */
+        public boolean underDirectWaypointOrder = false;
         public boolean isDesignatedMainEffort = false;
 
         // Battle Group orchestration & intent commitment
