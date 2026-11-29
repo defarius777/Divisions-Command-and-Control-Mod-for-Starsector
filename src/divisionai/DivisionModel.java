@@ -3,6 +3,7 @@ package divisionai;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.AssignmentTargetAPI;
 import com.fs.starfarer.api.combat.BattleObjectiveAPI;
+import com.fs.starfarer.api.combat.CombatAssignmentType;
 import com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.impl.campaign.ids.Personalities;
@@ -748,9 +749,17 @@ public class DivisionModel {
         public boolean isDesignatedReserve = false;
         /** True while the division is executing a player Command Window objective order (outranks OTC tasking). */
         public boolean underDirectObjectiveOrder = false;
+        /** Specific Command Window objective assignment type (`CAPTURE`, `ASSAULT`, `CONTROL`, `DEFEND`, `RECON`). */
+        public CombatAssignmentType directObjectiveOrderType = null;
+        /** Single ship ID designated to step inside the `< 700 su` capture ring while wingmen hold combat formation. */
+        public String designatedCapperShipId = null;
         /** True while the division is executing a player Command Window spatial waypoint / rally / recon order. */
         public boolean underDirectWaypointOrder = false;
         public boolean isDesignatedMainEffort = false;
+
+        public boolean isAssaultObjectiveOrder() {
+            return underDirectObjectiveOrder && directObjectiveOrderType == CombatAssignmentType.ASSAULT;
+        }
 
         // Battle Group orchestration & intent commitment
         public final OtcOrder otcOrder = new OtcOrder();
@@ -1059,6 +1068,11 @@ public class DivisionModel {
         public DivisionState mainEffortDivision;
         public DivisionState reserveDivision;
         public DivisionState primaryThreatEnemyDivision;
+        public float otcCommandedStrength = 0f;
+        public float otcTheaterFriendlyStrength = 0f;
+        public float otcTheaterForceRatio = 1.0f;
+        public int otcCommandedDivisionCount = 0;
+        public final Vector2f otcTaskGroupCentroid = new Vector2f(0f, 0f);
         public boolean useConvergence = false;
         public Boolean forceConvergenceOverride = null;
         public ShipAPI activeFleetFlagship = null;

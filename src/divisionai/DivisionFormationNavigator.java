@@ -91,10 +91,6 @@ public class DivisionFormationNavigator {
                 marchDirY = gdy / marchDist;
             }
         }
-        if (uncapturedObjectiveMarch && marchDist <= 950f && !div.hasRouteWaypoint) {
-            float objPadCap = Math.max(175f, minHullPairSpacing);
-            effectiveSlotSpacing = Math.max(minHullPairSpacing, Math.min(effectiveSlotSpacing, objPadCap));
-        }
         if (!closingUp
                 && !div.hasRouteWaypoint
                 && formation != DivisionFormation.NONE
@@ -112,12 +108,12 @@ public class DivisionFormationNavigator {
             // carriage >= 1950u ahead so rear Wedge/Column ranks never fall at/behind div.centroid and ships never
             // stall inside vanilla BasicShipAI's < 450u CAMP_LOCATION braking zone!
             boolean cautiousObjectiveStep = (div.currentIntent == DivisionIntentType.TAKE_AND_HOLD)
-                    && !div.underDirectObjectiveOrder
+                    && !div.isAssaultObjectiveOrder()
                     && !div.underDirectWaypointOrder
                     && DivisionCommanderAI.shouldAdvanceCautiouslyOnObjective(engine, div, myGroup, null);
             boolean enteringEnemyContact = div.targetEnemyDivision != null
                     && div.targetEnemyDivision.isCombatEffective()
-                    && !div.underDirectObjectiveOrder
+                    && !div.isAssaultObjectiveOrder()
                     && !div.underDirectWaypointOrder
                     && (div.localEnemyStrength >= 4f || marchDist <= 1450f);
             float maxCarriageLead = cautiousObjectiveStep

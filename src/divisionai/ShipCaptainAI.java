@@ -766,6 +766,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
             return false;
         }
+        if (!DivisionCommanderAI.isDesignatedObjectiveCapper(engine, div, ship)) {
+            return false;
+        }
         Vector2f objLoc = obj.getLocation();
         float distToObj = DivisionCommanderAI.distance(ship.getLocation(), objLoc);
         float stopDist = CombatPhysicsProfile.computeShipMaxStoppingDistance(ship);
@@ -781,43 +784,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             }
         }
 
-        Vector2f campGoal = (flags != null && flags.getCustom(AIFlags.CAMP_LOCATION) instanceof Vector2f)
-                ? (Vector2f) flags.getCustom(AIFlags.CAMP_LOCATION)
-                : null;
-        Vector2f helmGoal = resolveObjectiveHelmGoal(ship, div, objLoc, campGoal, distToObj);
+        Vector2f helmGoal = (div.hasRouteWaypoint && distToObj > 1250f && div.routeWaypoint != null)
+                ? div.routeWaypoint
+                : objLoc;
         float distToGoal = DivisionCommanderAI.distance(ship.getLocation(), helmGoal);
 
         if (flags != null) {
             flags.unsetFlag(AIFlags.BACK_OFF);
-            flags.setFlag(AIFlags.DO_NOT_BACK_OFF, 0.50f);
+            if (div.isAssaultObjectiveOrder() || ship.getFluxLevel() < 0.56f) {
+                flags.setFlag(AIFlags.DO_NOT_BACK_OFF, 0.50f);
+            }
             flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.50f);
             flags.setFlag(AIFlags.CAMP_LOCATION, 0.50f, helmGoal);
             flags.setFlag(AIFlags.MOVEMENT_DEST, 0.50f, helmGoal);
         }
         steerShipHelmOntoObjectivePoint(ship, helmGoal, distToGoal, distToObj);
         return true;
-    }
-
-    private static Vector2f resolveObjectiveHelmGoal(
-            ShipAPI ship,
-            DivisionState div,
-            Vector2f objLoc,
-            Vector2f campGoal,
-            float distShipToObj) {
-        if (ship == div.flagship || campGoal == null) {
-            return (div.hasRouteWaypoint && distShipToObj > 1250f && div.routeWaypoint != null)
-                    ? div.routeWaypoint
-                    : objLoc;
-        }
-        if (!div.hasRouteWaypoint && distShipToObj <= 1500f) {
-            float sdx = campGoal.x - objLoc.x;
-            float sdy = campGoal.y - objLoc.y;
-            float sDist = (float) Math.sqrt(sdx * sdx + sdy * sdy);
-            if (sDist > 220f) {
-                return new Vector2f(objLoc.x + (sdx / sDist) * 220f, objLoc.y + (sdy / sDist) * 220f);
-            }
-        }
-        return campGoal;
     }
 
     /**
@@ -1147,8 +1129,25 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         // B. Pre-Activation Forward Burst Veto:
         // If the system is ready (not yet active) and the ship's bow is pointed into an enemy formation where
-        // post-burst momentum (`max(spd, maxSpd * 1.75)`) cannot stop before breaching safe standoff, veto USE_SYSTEM!
+        // post-burst momentum (`max(spd, maxSpd * 1.75)`) cannot stop before breaching safe standoff — OR the ship is
+        // already holding station near its TAKE_AND_HOLD slot/objective — veto USE_SYSTEM!
         if (!sys.isActive() && !sys.isChargeup() && !onObjectiveApproach) {
+            if (div.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                    && (flags == null || !flags.hasFlag(AIFlags.RUN_QUICKLY))) {
+                Vector2f holdAnchor = (flags != null && flags.getCustom(AIFlags.CAMP_LOCATION) instanceof Vector2f)
+                        ? (Vector2f) flags.getCustom(AIFlags.CAMP_LOCATION)
+                        : div.stationPoint;
+                if (holdAnchor != null && (holdAnchor.x != 0f || holdAnchor.y != 0f
+                        || div.targetObjective != null || div.activeWaypoint != null)) {
+                    float projectedBurstSpd = Math.max(spd + 160f, maxSpd * 1.70f);
+                    float projectedStop = (projectedBurstSpd * projectedBurstSpd) / (2f * decel);
+                    float distToHold = DivisionCommanderAI.distance(loc, holdAnchor);
+                    if (distToHold <= Math.max(820f, projectedStop * 1.15f + 320f)) {
+                        ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                        return;
+                    }
+                }
+            }
             boolean extracting = div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                     || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
                     || (flags != null && flags.hasFlag(AIFlags.BACK_OFF));

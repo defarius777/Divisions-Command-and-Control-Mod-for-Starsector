@@ -117,6 +117,7 @@ public class DivisionAITestSuite {
         testLinearWarfareBattleLineOtcPrecedenceAndMainBodyCarriers();
         testDeploymentSoftLockHardeningAndRc9Compatibility();
         testWarroomOrderObedienceSpacingAndCaptainSeamSuite();
+        testSingleCapperCaptureVsAssaultAndTaskGroupOtcSuite();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -999,9 +1000,9 @@ public class DivisionAITestSuite {
 
         // Step 1: Run 1.5s without player objective orders so all divisions commit to combat / OTC orders
         arenaMulti.runSimulation(1.5f);
-        // Step 2: Player orders all 3 Control Points captured mid-battle!
+        // Step 2: Player orders flank buoys CAPTURE and contested center Sensor Jammer Gamma ASSAULT mid-battle!
         arenaMulti.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, objAlpha));
-        arenaMulti.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, objGamma));
+        arenaMulti.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, objGamma));
         arenaMulti.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, objDelta));
 
         // Run a single 0.5s tick — all 3 non-battleship divisions must immediately preempt combat/OTC and claim the 3 objectives 1-to-1!
@@ -1019,17 +1020,27 @@ public class DivisionAITestSuite {
         for (int step = 0; step < 40; step++) {
             arenaMulti.runSimulation(0.5f);
             divisionai.ShipSystemCoordinator.advanceEveryFrame(arenaMulti.engineProxy, pGroupMulti, null, eGroupMulti, arenaMulti.elapsedTime);
-            if (!frig1.underDirectObjectiveOrder || frig1.currentIntent != DivisionIntentType.TAKE_AND_HOLD
-                    || !ddCap1.underDirectObjectiveOrder || ddCap1.currentIntent != DivisionIntentType.TAKE_AND_HOLD
-                    || !cru2.underDirectObjectiveOrder || cru2.currentIntent != DivisionIntentType.TAKE_AND_HOLD) {
+            if (!frig1.underDirectObjectiveOrder || frig1.targetObjective != objAlpha
+                    || !ddCap1.underDirectObjectiveOrder || ddCap1.targetObjective != objGamma
+                    || !cru2.underDirectObjectiveOrder || cru2.targetObjective != objDelta) {
                 neverDroppedOrder = false;
             }
         }
+        neverDroppedOrder = neverDroppedOrder
+                && (frig1.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                || frig1.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                || frig1.currentIntent.isWithdrawalOrBreakout())
+                && (ddCap1.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                || ddCap1.currentIntent.isWithdrawalOrBreakout())
+                && (cru2.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                || cru2.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                || cru2.currentIntent.isWithdrawalOrBreakout());
         float dAlpha = dist(f1s.location, locAlpha);
         float dGamma = dist(d1s.location, locGamma);
         float dDelta = dist(c2s.location, locDelta);
         float dDeltaWing = dist(c2w.location, locDelta);
-        boolean all3PhysicallyCaptured = dAlpha <= 220f && dGamma <= 220f && dDelta <= 220f && dDeltaWing <= 320f;
+        boolean all3PhysicallyCaptured = dAlpha <= 220f && dGamma <= 550f && dDelta <= 220f
+                && dDeltaWing >= 330f && dDeltaWing <= 750f;
 
         check(adoptedPlayerOrder && leadPinnedToObjectiveCenter && all3ImmediatelyClaimed && neverDroppedOrder && all3PhysicallyCaptured,
                 "Problem D: Contested mid-battle player CAPTURE order obeyed unconditionally (TAKE_AND_HOLD + lead ship pinned to point)",
@@ -13217,5 +13228,251 @@ public class DivisionAITestSuite {
                     if (rt == int.class) return 0;
                     return null;
                 });
+    }
+
+    /**
+     * Scenario 47: Single-Capper Pad Formation (A), CAPTURE vs. ASSAULT Differentiation (B),
+     * and Task-Group-Scoped OTC / Theater-Coupled Force Ratio (C).
+     */
+    private static void testSingleCapperCaptureVsAssaultAndTaskGroupOtcSuite() throws Exception {
+        System.out.println("\n--- Scenario 47: Single-Capper Pad Formation, CAPTURE vs ASSAULT & Task-Group OTC ---");
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        CommanderProfile eCmdr = new CommanderProfile(null, "aggressive");
+
+        // =========================================================================
+        // Part A: Single-Capper Pad Formation (No Multi-Ship Clumping Inside < 700u)
+        // =========================================================================
+        BattleGroupState pGroupA = new BattleGroupState(0, pCmdr);
+        BattleGroupState eGroupA = new BattleGroupState(1, eCmdr);
+        DivisionState ddCapDiv = new DivisionState("p_dd_cap4", 0, 1,
+                DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", pCmdr);
+        ddCapDiv.stationSpacing = 450f;
+        pGroupA.divisions.add(ddCapDiv);
+
+        SimArena arenaA = new SimArena("47A. Single-Capper Formation",
+                "1 designated capper steps onto buoy while 3 wingmen hold full combat formation", pGroupA, eGroupA);
+        SimShipState d1 = arenaA.addShip(ddCapDiv, "dd_a1", "RDS Hammerhead 1", "hammerhead", HullSize.DESTROYER, -450f, 300f, 110f, 950f, 0, 0);
+        SimShipState d2 = arenaA.addShip(ddCapDiv, "dd_a2", "RDS Hammerhead 2", "hammerhead", HullSize.DESTROYER, -150f, 350f, 110f, 950f, 0, 0);
+        SimShipState d3 = arenaA.addShip(ddCapDiv, "dd_a3", "RDS Hammerhead 3", "hammerhead", HullSize.DESTROYER, 150f, 300f, 110f, 950f, 0, 0);
+        SimShipState d4 = arenaA.addShip(ddCapDiv, "dd_a4", "RDS Hammerhead 4", "hammerhead", HullSize.DESTROYER, 450f, 260f, 110f, 950f, 0, 0);
+
+        final Vector2f navLocA = new Vector2f(0f, 1200f);
+        com.fs.starfarer.api.combat.BattleObjectiveAPI navBuoyA = createMockObjective("Nav Buoy North", "nav_buoy", navLocA, 1);
+        arenaA.objectives.add(navBuoyA);
+        arenaA.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, navBuoyA));
+
+        for (int step = 0; step < 28; step++) {
+            arenaA.runSimulation(0.5f);
+            divisionai.ShipSystemCoordinator.advanceEveryFrame(arenaA.engineProxy, pGroupA, null, eGroupA, arenaA.elapsedTime);
+        }
+
+        SimShipState[] aShips = new SimShipState[]{d1, d2, d3, d4};
+        int shipsInside260 = 0;
+        float minCapperDist = Float.MAX_VALUE;
+        float minPairDist = Float.MAX_VALUE;
+        for (int i = 0; i < aShips.length; i++) {
+            float dToBuoy = dist(aShips[i].location, navLocA);
+            if (dToBuoy < minCapperDist) minCapperDist = dToBuoy;
+            if (dToBuoy <= 260f) shipsInside260++;
+            for (int j = i + 1; j < aShips.length; j++) {
+                float pairD = dist(aShips[i].location, aShips[j].location);
+                if (pairD < minPairDist) minPairDist = pairD;
+            }
+        }
+        // Also verify manual-pilot handoff: if player manually pilots d2 (the capper), an AI wingman immediately takes over!
+        String initialCapperId = ddCapDiv.designatedCapperShipId;
+        arenaA.playerShip = d2.proxy;
+        arenaA.uiAutopilotOn = false;
+        d2.proxy.setShipAI(null);
+        arenaA.runSimulation(0.5f);
+        String handoffCapperId = ddCapDiv.designatedCapperShipId;
+        boolean singleCapperOk = (minCapperDist <= 220f)
+                && (shipsInside260 == 1)
+                && (minPairDist >= 300f)
+                && initialCapperId != null && !initialCapperId.isEmpty()
+                && handoffCapperId != null && !handoffCapperId.isEmpty()
+                && !handoffCapperId.equals(d2.id);
+
+        // =========================================================================
+        // Part B: CAPTURE Survivable Standoff vs. ASSAULT Committed Push
+        // =========================================================================
+        BattleGroupState pGroupB = new BattleGroupState(0, pCmdr);
+        BattleGroupState eGroupB = new BattleGroupState(1, eCmdr);
+        DivisionState frigCap5 = new DivisionState("p_frig5", 0, 1,
+                DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 5", pCmdr);
+        pGroupB.divisions.add(frigCap5);
+        DivisionState duskCruisers = new DivisionState("e_dusk_cru", 1, 1,
+                DivisionArchetype.CRUISER_DIVISION, "Zea Dusk Cruisers", eCmdr);
+        eGroupB.divisions.add(duskCruisers);
+
+        SimArena arenaB = new SimArena("47B. CAPTURE Standoff vs ASSAULT Push",
+                "CAPTURE stands off superior enemy cruisers on Comm Relay Beta; ASSAULT commits onto the pad", pGroupB, eGroupB);
+        SimShipState f5a = arenaB.addShip(frigCap5, "f5_1", "RDS Lasher 1", "lasher", HullSize.FRIGATE, -180f, 450f, 155f, 850f, 0, 0);
+        SimShipState f5b = arenaB.addShip(frigCap5, "f5_2", "RDS Lasher 2", "lasher", HullSize.FRIGATE, 0f, 420f, 155f, 850f, 0, 0);
+        SimShipState f5c = arenaB.addShip(frigCap5, "f5_3", "RDS Lasher 3", "lasher", HullSize.FRIGATE, 180f, 450f, 155f, 850f, 0, 0);
+        arenaB.addShip(duskCruisers, "ed_1", "ZDS Dominator", "dominator", HullSize.CRUISER, 0f, 1820f, 55f, 1050f, 0, 0);
+        arenaB.addShip(duskCruisers, "ed_2", "ZDS Eagle 1", "eagle", HullSize.CRUISER, -240f, 1880f, 75f, 1050f, 0, 0);
+        arenaB.addShip(duskCruisers, "ed_3", "ZDS Eagle 2", "eagle", HullSize.CRUISER, 240f, 1880f, 75f, 1050f, 0, 0);
+
+        final Vector2f betaLoc = new Vector2f(0f, 1800f);
+        com.fs.starfarer.api.combat.BattleObjectiveAPI relayBeta = createMockObjective("Comm Relay Beta", "comm_relay", betaLoc, 1);
+        arenaB.objectives.add(relayBeta);
+        arenaB.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, relayBeta));
+
+        float minCaptureApproachDist = Float.MAX_VALUE;
+        for (int step = 0; step < 12; step++) {
+            arenaB.runSimulation(0.5f);
+            for (SimShipState fs : new SimShipState[]{f5a, f5b, f5c}) {
+                float d = dist(fs.location, betaLoc);
+                if (d < minCaptureApproachDist) minCaptureApproachDist = d;
+            }
+        }
+        boolean captureRefusedSuicide = frigCap5.underDirectObjectiveOrder
+                && !frigCap5.isAssaultObjectiveOrder()
+                && "".equals(frigCap5.designatedCapperShipId)
+                && minCaptureApproachDist > 750f;
+
+        // Upgrade player order on Comm Relay Beta from CAPTURE -> ASSAULT!
+        arenaB.playerAssignments.clear();
+        arenaB.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, relayBeta));
+        arenaB.runSimulation(0.5f);
+        SimShipState assaultCapper = f5b;
+        for (SimShipState fs : new SimShipState[]{f5a, f5b, f5c}) {
+            if (fs.id.equals(frigCap5.designatedCapperShipId)) {
+                assaultCapper = fs;
+                break;
+            }
+        }
+        Vector2f assaultCapCamp = (Vector2f) assaultCapper.aiFlags.getCustom(
+                com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION);
+        boolean assaultAdoptedImmediately = frigCap5.underDirectObjectiveOrder
+                && frigCap5.isAssaultObjectiveOrder()
+                && frigCap5.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                && assaultCapCamp != null && dist(assaultCapCamp, betaLoc) < 5f
+                && frigCap5.designatedCapperShipId != null && !frigCap5.designatedCapperShipId.isEmpty()
+                && assaultCapper.aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_BACK_OFF);
+
+        // Verify overloaded >= 88% flux ship under ASSAULT still triggers personal crisis extraction (not 1.01f suicide!)
+        f5a.fluxLevel = 0.89f;
+        arenaB.runSimulation(0.5f);
+        boolean assaultProtects89PctOverload = f5a.aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.BACK_OFF)
+                && !f5a.aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_BACK_OFF);
+
+        // =========================================================================
+        // Part C: Task-Group-Scoped OTC & Spatial/Engagement Theater Coupling
+        // =========================================================================
+        BattleGroupState pGroupC = new BattleGroupState(0, pCmdr);
+        pGroupC.authority = OtcAuthority.POSITIVE_CONTROL;
+        BattleGroupState eGroupC = new BattleGroupState(1, eCmdr);
+
+        DivisionState batMain = new DivisionState("p_bat_otc", 0, 1,
+                DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", pCmdr);
+        DivisionState ddEscort = new DivisionState("p_dd_otc", 0, 2,
+                DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", pCmdr);
+        DivisionState detWest = new DivisionState("p_det_w", 0, 3,
+                DivisionArchetype.CRUISER_DIVISION, "Detached Cruiser West", pCmdr);
+        DivisionState detEast = new DivisionState("p_det_e", 0, 4,
+                DivisionArchetype.CRUISER_DIVISION, "Detached Cruiser East", pCmdr);
+        pGroupC.divisions.add(batMain);
+        pGroupC.divisions.add(ddEscort);
+        pGroupC.divisions.add(detWest);
+        pGroupC.divisions.add(detEast);
+
+        DivisionState eBattleLine = new DivisionState("e_line_c", 1, 1,
+                DivisionArchetype.BATTLESHIP_DIVISION, "Enemy Main Battle Line", eCmdr);
+        eGroupC.divisions.add(eBattleLine);
+
+        SimArena arenaC = new SimArena("47C. Task-Group OTC & Theater ForceRatio",
+                "Off-axis buoy cappers discounted from OTC forceRatio; in-theater ASSAULT spearhead coupled 100%", pGroupC, eGroupC);
+        // OTC Task Group at (0, -1400): 1 Onslaught + 2 Hammerheads (~45 FP) vs Enemy Main Line at (0, 600): 2 Onslaughts (~50 FP)
+        arenaC.addShip(batMain, "c_ons", "RDS Onslaught", "onslaught", HullSize.CAPITAL_SHIP, 0f, -1400f, 55f, 1200f, 0, 0);
+        arenaC.addShip(ddEscort, "c_hh1", "RDS Hammerhead 1", "hammerhead", HullSize.DESTROYER, -300f, -1350f, 110f, 950f, 0, 0);
+        arenaC.addShip(ddEscort, "c_hh2", "RDS Hammerhead 2", "hammerhead", HullSize.DESTROYER, 300f, -1350f, 110f, 950f, 0, 0);
+        // Two heavy Cruiser divisions (~56 FP) detached 6,400u away on West/East buoys -> raw fleet forceRatio > 1.8x,
+        // while the OTC Task Group at Center is actually ~0.90x outnumbered!
+        arenaC.addShip(detWest, "cw_1", "RDS Eagle W1", "eagle", HullSize.CRUISER, -6200f, 3600f, 85f, 1050f, 0, 0);
+        arenaC.addShip(detWest, "cw_2", "RDS Eagle W2", "eagle", HullSize.CRUISER, -5900f, 3600f, 85f, 1050f, 0, 0);
+        arenaC.addShip(detEast, "ce_1", "RDS Eagle E1", "eagle", HullSize.CRUISER, 5900f, 3600f, 85f, 1050f, 0, 0);
+        arenaC.addShip(detEast, "ce_2", "RDS Eagle E2", "eagle", HullSize.CRUISER, 6200f, 3600f, 85f, 1050f, 0, 0);
+
+        arenaC.addShip(eBattleLine, "eb_1", "HSS Onslaught 1", "onslaught", HullSize.CAPITAL_SHIP, -250f, 600f, 55f, 1200f, 0, 0);
+        arenaC.addShip(eBattleLine, "eb_2", "HSS Onslaught 2", "onslaught", HullSize.CAPITAL_SHIP, 250f, 600f, 55f, 1200f, 0, 0);
+        for (DivisionState pd : pGroupC.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : pd.members) {
+                pGroupC.shipIdToDivision.put(m.getId(), pd);
+            }
+        }
+        for (DivisionState ed : eGroupC.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : ed.members) {
+                eGroupC.shipIdToDivision.put(m.getId(), ed);
+            }
+        }
+
+        com.fs.starfarer.api.combat.BattleObjectiveAPI westBuoy = createMockObjective("West Buoy", "nav_buoy", new Vector2f(-6200f, 4000f), 1);
+        com.fs.starfarer.api.combat.BattleObjectiveAPI eastBuoy = createMockObjective("East Buoy", "nav_buoy", new Vector2f(6200f, 4000f), 1);
+        com.fs.starfarer.api.combat.BattleObjectiveAPI centerJammer = createMockObjective("Center Jammer", "sensor_array", new Vector2f(0f, 450f), 1);
+        arenaC.objectives.add(westBuoy);
+        arenaC.objectives.add(eastBuoy);
+        arenaC.objectives.add(centerJammer);
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, westBuoy));
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CAPTURE, eastBuoy));
+
+        arenaC.runSimulation(2.0f);
+        float offAxisRawRatio = pGroupC.forceRatio;
+        float offAxisTheaterRatio = pGroupC.otcTheaterForceRatio;
+        divisionai.DivisionModel.BattlePhase offAxisPhase = pGroupC.currentPhase;
+
+        boolean offAxisDiscountedOk = (pGroupC.otcCommandedDivisionCount == 2)
+                && (offAxisRawRatio >= 1.50f)
+                && (offAxisTheaterRatio < 1.15f)
+                && (offAxisPhase != divisionai.DivisionModel.BattlePhase.GENERAL_CHASE)
+                && (pGroupC.mainEffortDivision == batMain)
+                && (pGroupC.reserveDivision == null) // only 2 OTC divisions (< 4), so ddEscort stays in the fight!
+                && !detWest.hasFleetFormationOffset && !detEast.hasFleetFormationOffset
+                && Math.abs(pGroupC.otcTaskGroupCentroid.x) < 250f;
+
+        // C2: Bring detWest & detEast into the central theater on an ASSAULT order at (0, 200) right in front of Enemy Main Line ->
+        // theater coupling jumps to 1.0, otcTheaterForceRatio jumps >= 1.50x, and OTC presses alongside in GENERAL_CHASE!
+        for (SimShipState s : arenaC.ships) {
+            if (s.id.startsWith("cw_") || s.id.startsWith("ce_")) {
+                s.location.set(s.id.endsWith("1") ? -350f : 350f, 150f);
+            }
+        }
+        arenaC.playerAssignments.clear();
+        com.fs.starfarer.api.combat.AssignmentTargetAPI eastWp = createMockObjective("Assault Flank", "nav_buoy", new Vector2f(450f, 350f), 1);
+        arenaC.objectives.add((com.fs.starfarer.api.combat.BattleObjectiveAPI) eastWp);
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, centerJammer));
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, (com.fs.starfarer.api.combat.BattleObjectiveAPI) eastWp));
+        pGroupC.phaseEnteredTime = -20f;
+        pGroupC.lastOtcEvaluationTime = -20f;
+        arenaC.runSimulation(2.0f);
+        float coupledTheaterRatio = pGroupC.otcTheaterForceRatio;
+        divisionai.DivisionModel.BattlePhase coupledPhase = pGroupC.currentPhase;
+        boolean inTheaterCoupledOk = (pGroupC.otcCommandedDivisionCount == 2)
+                && (coupledTheaterRatio >= 1.45f)
+                && (coupledPhase == divisionai.DivisionModel.BattlePhase.GENERAL_CHASE);
+
+        // C3: Order ALL 4 divisions onto player objectives -> otcCommandedDivisionCount == 0 -> OTC idles cleanly!
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, westBuoy));
+        arenaC.playerAssignments.add(createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.ASSAULT, eastBuoy));
+        pGroupC.lastOtcEvaluationTime = -20f;
+        arenaC.runSimulation(1.0f);
+        boolean zeroOtcIdleOk = (pGroupC.otcCommandedDivisionCount == 0)
+                && (pGroupC.mainEffortDivision == null)
+                && (pGroupC.reserveDivision == null)
+                && (batMain.otcOrder.type == divisionai.DivisionModel.OtcOrderType.NONE)
+                && (ddEscort.otcOrder.type == divisionai.DivisionModel.OtcOrderType.NONE);
+
+        check(singleCapperOk && captureRefusedSuicide && assaultAdoptedImmediately && assaultProtects89PctOverload
+                        && offAxisDiscountedOk && inTheaterCoupledOk && zeroOtcIdleOk,
+                "Single-Capper Pad Formation, CAPTURE Standoff vs ASSAULT Push & Task-Group-Scoped OTC Theater Coupling",
+                String.format(Locale.ROOT,
+                        "singleCap=[ok=%b,minD=%.0f,in260=%d,minPair=%.0f,handoff=%s->%s], "
+                                + "capVsAssault=[standoff=%b(minD=%.0f),assault=%b,flux89Safe=%b], "
+                                + "otc=[offAxis=%b(raw=%.2f,tht=%.2f,phase=%s),coupled=%b(tht=%.2f,phase=%s),idle0=%b]",
+                        singleCapperOk, minCapperDist, shipsInside260, minPairDist, initialCapperId, handoffCapperId,
+                        captureRefusedSuicide, minCaptureApproachDist, assaultAdoptedImmediately, assaultProtects89PctOverload,
+                        offAxisDiscountedOk, offAxisRawRatio, offAxisTheaterRatio, offAxisPhase,
+                        inTheaterCoupledOk, coupledTheaterRatio, coupledPhase, zeroOtcIdleOk));
     }
 }

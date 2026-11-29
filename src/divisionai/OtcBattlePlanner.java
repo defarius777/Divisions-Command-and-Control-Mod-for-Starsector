@@ -99,16 +99,16 @@ public class OtcBattlePlanner {
             float now) {
 
         OtcAuthority auth = myGroup.authority;
-        if (myGroup.side == 0) {
+        if (myGroup.side == 0 && !myGroup.isAlliedAi) {
             DivisionCommanderAI.syncPlayerObjectiveAssignmentsForGroup(engine, myGroup);
+            DivisionCommanderAI.syncPlayerWaypointAssignmentsForGroup(engine, myGroup);
         }
         List<DivisionState> active = new ArrayList<>();
         for (DivisionState d : myGroup.divisions) {
             if (!d.isAbleCombatEffective()) continue;
             // Absolute C2 hierarchy: Player outranks OTC. Any division executing a player objective or waypoint order
             // (underDirectObjectiveOrder / underDirectWaypointOrder) is reserved for the player's command and must never be retasked by OTC.
-            if ((d.underDirectObjectiveOrder && d.targetObjective != null)
-                    || (d.underDirectWaypointOrder && d.activeWaypoint != null)) {
+            if (OtcAI.isDivisionUnderPlayerOverride(d)) {
                 d.otcOrder.clear();
                 d.appliedOtcOrderVersion = d.otcOrder.version;
                 if (myGroup.strikePlan != null) {
@@ -121,6 +121,14 @@ public class OtcBattlePlanner {
                 continue;
             }
             active.add(d);
+        }
+        if (active.isEmpty()) {
+            if (myGroup.strikePlan != null) {
+                endStrikePlan(myGroup, now);
+            }
+            myGroup.crisisDivision = null;
+            myGroup.reinforcingDivision = null;
+            return;
         }
         List<DivisionState> visibleEnemies = new ArrayList<>();
         boolean anyAbleVisibleEnemy = false;

@@ -1138,41 +1138,27 @@ public final class ShipSystemCoordinator {
             List<ShipAPI> alive,
             BattleGroupState myGroup,
             ShipwideAIFlags flags) {
+        if (!DivisionCommanderAI.isDesignatedObjectiveCapper(engine, div, ship)) return;
         if (ship.getFluxLevel() >= 0.80f) return;
         if (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) return;
         ShipAPI blockingFriendlyObjMarch = findImminentFriendlyInForwardPath(engine, ship, alive, myGroup, 380f);
         if (blockingFriendlyObjMarch != null) return;
 
         Vector2f objLoc = div.targetObjective.getLocation();
-        Vector2f campGoal = (flags != null && flags.getCustom(AIFlags.CAMP_LOCATION) instanceof Vector2f)
-                ? (Vector2f) flags.getCustom(AIFlags.CAMP_LOCATION)
-                : null;
-        Vector2f helmGoal;
         float distShipToObj = DivisionCommanderAI.distance(ship.getLocation(), objLoc);
-        if (sIdx == 0 || ship == div.flagship || campGoal == null) {
-            helmGoal = (div.hasRouteWaypoint && distShipToObj > 1250f && div.routeWaypoint != null)
-                    ? div.routeWaypoint
-                    : objLoc;
-        } else if (!div.hasRouteWaypoint
-                && (distShipToObj <= 1350f
-                || DivisionCommanderAI.distance(campGoal, objLoc) > distShipToObj - 240f)) {
-            float sdx = campGoal.x - objLoc.x;
-            float sdy = campGoal.y - objLoc.y;
-            float sDist = (float) Math.sqrt(sdx * sdx + sdy * sdy);
-            helmGoal = (sDist > 240f)
-                    ? new Vector2f(objLoc.x + (sdx / sDist) * 240f, objLoc.y + (sdy / sDist) * 240f)
-                    : campGoal;
-        } else {
-            helmGoal = campGoal;
-        }
+        Vector2f helmGoal = (div.hasRouteWaypoint && distShipToObj > 1250f && div.routeWaypoint != null)
+                ? div.routeWaypoint
+                : objLoc;
         float distShipToGoal = DivisionCommanderAI.distance(ship.getLocation(), helmGoal);
         if (flags != null) {
             flags.unsetFlag(AIFlags.BACK_OFF);
-            flags.setFlag(AIFlags.DO_NOT_BACK_OFF, 0.50f);
+            if (div.isAssaultObjectiveOrder() || ship.getFluxLevel() < 0.56f) {
+                flags.setFlag(AIFlags.DO_NOT_BACK_OFF, 0.50f);
+            }
             flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.50f);
             flags.setFlag(AIFlags.CAMP_LOCATION, 0.50f, helmGoal);
             flags.setFlag(AIFlags.MOVEMENT_DEST, 0.50f, helmGoal);
-            if (distShipToObj > 420f) {
+            if (distShipToObj > 420f && div.isAssaultObjectiveOrder()) {
                 flags.unsetFlag(AIFlags.MANEUVER_TARGET);
                 flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
                 flags.unsetFlag(AIFlags.PURSUING);
