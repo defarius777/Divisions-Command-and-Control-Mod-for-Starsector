@@ -4,6 +4,24 @@ All notable changes to **Divisions: Command and Control** are documented in this
 
 ---
 
+## [v1.26] — 2026-11-29 (Starsector `0.98.5a-RC9` & `0.98a-RC8`)
+
+### Added & Improved
+- **Single-Capper Objective Pad Formation & `CAPTURE` vs. `ASSAULT` Threat Discipline (`DivisionCommanderAI`, `DivisionFormationNavigator`, `ShipCaptainAI`, `ShipSystemCoordinator`):**
+  - **Single-Capper Pad Geometry:** On any objective capture/assault order, a single designated capper ship (`designatedCapperId`, dynamically relaying if damaged/venting) steps onto the pad inside the `700u` capture ring while remaining wingmen hold full combat formation outside the pad (`480u+` forward/lateral), keeping `75%+` of capping divisions screening and firing instead of clumping inside AoE/arc-blocking balls.
+  - **`CAPTURE` Standoff vs. `ASSAULT` Push:** Explicit Warroom `CAPTURE` orders now mirror vanilla `com.fs.starfarer.combat.ai.I` threat discipline — divisions stand off (`TRADE_SPACE_FOR_TIME`) from enemy-held objectives defended by locally superior forces while retaining their assigned objective (`underDirectObjectiveOrder`) to re-probe cleanly as friendly fire support arrives, whereas explicit `ASSAULT` orders push onto contested pads unconditionally.
+- **Task-Group-Scoped OTC & Player Warroom Detachment (`OtcAI`, `OtcBattlePlanner`, `DivisionCommanderAI`):**
+  - Divisions executing direct player Warroom waypoint (`CONTROL` / `DEFEND` / `RALLY`) or objective (`CAPTURE` / `ASSAULT`) orders cleanly detach from OTC macro-formation pulls, while non-detached divisions remain cohesively coupled under OTC Task-Group force-ratio calculation (`coupledTheaterRatio`) so off-axis skirmishes never trigger premature fleet-wide `GENERAL_CHASE`.
+  - Campaign battles with `0` player-created divisions leave unassigned player hulls under 100% native vanilla/Warroom control without auto-forming synthetic divisions.
+- **Hull-Safe Intra-Division Spacing & 60 Hz `ShipCaptainAI` Seam Hardening (`DivisionFormationNavigator`, `ShipCaptainAI`):**
+  - Floored intra-division slot spacing above pairwise physical hull collision radii (`1.35x` radius sum + `120u` margin) so oversized dreadnoughts and modded supercapitals never overlap or rear-end divisionmates.
+  - Preserved `BasicShipAI` maneuver state across routine C2 station updates (canceling delegate maneuvers only on genuine `AssignedOrderType` transitions) and suppressed offensive Burn Drive / travel system vetoes when blocked by friendly hulls ahead.
+- **Content-Agnostic `"Convergence OTC"` Terminology & Expanded `FleetDoctrineDialog` Tooltips (`DivisionOtcCommandManager`, `DivisionCombatLog`, `FleetCommandPanel`, `OtcSelectionModalDialog`, `DivisionUiWidgets`, `FleetDoctrineDialog`, `DivisionCodexSetup`):**
+  - Renamed all user-facing `"Alpha Core OTC"` HUD badges, selection cards, combat chatter, and command-blackout messages (`"final Convergence OTC"`) to `"Convergence OTC"` so modded AI/automated commanders integrate seamlessly alongside vanilla Alpha Cores while preserving custom AI captain names.
+  - Added full hover tooltip and `F2` Spacer's Manual jump coverage across recently added `FleetDoctrineDialog` controls and row labels (Conduct of Battle 5-axis custom rows & dropdowns, Speed Governor & Engine Telegraph, Hull-Group & 24 Division-Type accordions, Ship Spacing, Opening/Main Strike Craft dropdowns, Wing Split, Combat Freighters, and the Capability x Hull Division Creation matrix).
+
+---
+
 ## [v1.25a] — 2026-11-28 (Starsector `0.98.5a-RC9` & `0.98a-RC8`)
 
 ### Fixed

@@ -7858,7 +7858,7 @@ public class DivisionAITestSuite {
             // 6. Verify 100% binary API compatibility against 0.98a-RC8 starfarer.api.jar (if present on host)
             List<String> rc8MissingSymbols = verifyJarLinkageAgainstStarsectorApiJar(
                     new File("mod/jars/DivisionAI.jar"),
-                    new File("E:/Games/Starsector Testing 0.98a-RC8/starsector-core/starfarer.api.jar"));
+                    resolveOptionalRc8ApiJar());
             boolean rc8BinaryCompatOk = rc8MissingSymbols.isEmpty();
 
             check(boundsAndSpacingOk && beamAndAutofireOk && newtonianBrakeFiredEarly
@@ -8647,7 +8647,7 @@ public class DivisionAITestSuite {
                             "divisionai/DivisionDeploymentPlanner.class"));
             List<String> rc8Missing = verifyJarLinkageAgainstStarsectorApiJar(
                     new File("mod/jars/DivisionAI.jar"),
-                    new File("E:/Games/Starsector Testing 0.98a-RC8/starsector-core/starfarer.api.jar"));
+                    resolveOptionalRc8ApiJar());
             boolean c2AndLinkageOk = c2UnsafeMathRefs.isEmpty() && rc8Missing.isEmpty();
 
             boolean disciplineOk = vetoedSuicidalBurn
@@ -9310,6 +9310,20 @@ public class DivisionAITestSuite {
             hits.add("scan_err:" + t.getMessage());
         }
         return hits;
+    }
+
+    private static File resolveOptionalRc8ApiJar() {
+        try {
+            File rc8Cfg = new File("lib/starsector_rc8_core_path.txt");
+            if (rc8Cfg.isFile()) {
+                String rc8Path = java.nio.file.Files.readString(rc8Cfg.toPath(), StandardCharsets.UTF_8).trim();
+                if (!rc8Path.isEmpty()) {
+                    return new File(rc8Path, "starfarer.api.jar");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static List<String> verifyJarLinkageAgainstStarsectorApiJar(File modJar, File apiJar) {
