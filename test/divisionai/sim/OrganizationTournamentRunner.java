@@ -327,8 +327,8 @@ public class OrganizationTournamentRunner {
         Random rng = new Random(battleSeed * 6364136223846793005L + 1442695040888963407L);
         BattlefieldFirepowerEvaluator.resetForNewBattle();
 
-        CommanderProfile cmdr0 = new CommanderProfile(null, side0Convergence ? "Alpha Core OTC" : "Admiral Steady");
-        CommanderProfile cmdr1 = new CommanderProfile(null, side1Convergence ? "Alpha Core OTC" : "Admiral OpFor");
+        CommanderProfile cmdr0 = new CommanderProfile(null, side0Convergence ? "Convergence OTC" : "Admiral Steady");
+        CommanderProfile cmdr1 = new CommanderProfile(null, side1Convergence ? "Convergence OTC" : "Admiral OpFor");
         if (side0Convergence) {
             cmdr0.stationKeepingStrictness = 1.15f;
             cmdr0.aggressionBias = 1.18f;

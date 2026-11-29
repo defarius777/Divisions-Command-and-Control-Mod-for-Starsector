@@ -1379,6 +1379,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         TooltipMakerAPI cfUi = cfRow.createUIElement(rowWidth, 32f, false);
         LabelAPI cfLbl = cfUi.addPara("Combat Freighters:", 0f, cfWarships ? positive : baseColor);
         float cfLblBot = DivisionUiWidgets.wrapLabelInPlace(cfLbl, 264f, 4f, 6f);
+        DivisionUiWidgets.attachRowLabelTooltip(cfUi, (UIComponentAPI) cfLbl, "Combat Freighters:");
         String cfCmd = "SET_COMBAT_FREIGHTERS_WARSHIPS:" + (cfWarships ? "OFF" : "ON");
         ButtonAPI bCf = registerButton(
                 cfUi.addButton(
@@ -1399,6 +1400,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 : "Armed freighters group into Service Groups instead.";
         LabelAPI cfDescLbl = cfUi.addPara(cfDesc, 0f, cfWarships ? baseColor : gray);
         float cfDescBot = DivisionUiWidgets.wrapLabelInPlace(cfDescLbl, rowWidth - 480f, 472f, 6f);
+        DivisionUiWidgets.attachRowLabelTooltip(cfUi, (UIComponentAPI) cfDescLbl, "Combat Freighters:");
         DivisionUiWidgets.resizeRowToFit(cfRow, cfUi, rowWidth, Math.max(32f, Math.max(cfLblBot + 4f, cfDescBot + 4f)));
         cfRow.addUIElement(cfUi).inTL(0f, 0f);
         body.addCustom(cfRow, 6f);
@@ -1455,6 +1457,9 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         float titleBot = DivisionUiWidgets.wrapLabelInPlace(titleLbl, 264f, 4f, 3f);
         LabelAPI descLbl = ui.addPara(cap.summary, 0f, gray);
         float descBot = DivisionUiWidgets.wrapLabelInPlace(descLbl, 264f, 4f, titleBot + 1f);
+        String capTipBody = cap.summary + " Toggle individual hull-size cells on the right to control which division types are instantiated vs. folded into fallback divisions.";
+        DivisionUiWidgets.addTooltip(ui, (UIComponentAPI) titleLbl, "Combat Role: " + cap.displayName, capTipBody, null, null, DivisionCodexSetup.ENTRY_ORGANIZATION);
+        DivisionUiWidgets.addTooltip(ui, (UIComponentAPI) descLbl, "Combat Role: " + cap.displayName, capTipBody, null, null, DivisionCodexSetup.ENTRY_ORGANIZATION);
 
         ButtonAPI bMaster = registerButton(
                 ui.addButton(
@@ -1532,6 +1537,15 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         boolean hullOn = doctrine.isHullEnabled(hull);
         LabelAPI hullLbl = ui.addPara(hull.displayName + " Hulls:", 0f, hullOn ? positive : baseColor);
         float lblBot = DivisionUiWidgets.wrapLabelInPlace(hullLbl, 264f, 4f, 6f);
+        DivisionUiWidgets.addTooltip(
+                ui,
+                (UIComponentAPI) hullLbl,
+                hull.displayName + " Division Creation",
+                "Controls which combat roles instantiate dedicated " + hull.displayName
+                        + " divisions during Auto-Assign, Reset & Auto-Form, and Colony Fleet generation.",
+                null,
+                null,
+                DivisionCodexSetup.ENTRY_ORGANIZATION);
 
         ButtonAPI bMaster = registerButton(
                 ui.addButton(
@@ -1937,6 +1951,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         String label = String.format(Locale.ROOT, "Opening Duration: %ds", currentSeconds);
         LabelAPI durLbl = rowUi.addPara(label, 0f, activeValueColor, label);
         float lblBot = DivisionUiWidgets.wrapLabelInPlace(durLbl, CONTROL_COL_X - 14f, 6f, 5f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (UIComponentAPI) durLbl, label);
 
         float xCursor = CONTROL_COL_X;
         for (int sec : OPENING_DURATION_PRESETS) {
@@ -2773,6 +2788,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         LabelAPI curSumLbl = rowUi.addPara(curSum, 0f, expanded ? activeValueColor : gray);
         float curSumBot = DivisionUiWidgets.wrapLabelInPlace(
                 curSumLbl, rowWidth - (CONTROL_COL_X + 252f) - 8f, CONTROL_COL_X + 252f, 6f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (UIComponentAPI) curSumLbl, rowTitle);
 
         DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(30f, Math.max(lblBot, curSumBot) + 4f));
         rowPanel.addUIElement(rowUi).inTL(0f, 0f);

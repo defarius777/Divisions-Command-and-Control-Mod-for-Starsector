@@ -1312,7 +1312,8 @@ public class StarsectorUISimulator {
                     System.out.println("FAIL Feature B: redundant 'Personality:' prefix must be removed from commander cards: " + wTxt);
                     return false;
                 }
-                if ("Steady".equals(wTxt) || "Alpha Core".equals(wTxt) || "Aggressive".equals(wTxt) || "Reckless".equals(wTxt)) {
+                if ("Steady".equals(wTxt) || "Alpha Core".equals(wTxt) || "Convergence OTC".equals(wTxt)
+                        || "Aggressive".equals(wTxt) || "Reckless".equals(wTxt)) {
                     sawPersonalityLabel = true;
                 }
                 if (wTxt.contains("-75% Max CP")) {
@@ -1581,7 +1582,7 @@ public class StarsectorUISimulator {
         }
         if (expectAlphaCore && (alphaMasterLabel == null || alphaShipLineLabel == null
                 || alphaShipLineLabel.getPosition().getY() >= alphaMasterLabel.getPosition().getY() - 10f)) {
-            System.out.println("FAIL Alpha Core OTC is not typeset as a separate two-line title");
+            System.out.println("FAIL Convergence OTC is not typeset as a separate two-line title");
             return false;
         }
 

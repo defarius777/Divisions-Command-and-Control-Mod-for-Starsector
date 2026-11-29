@@ -555,8 +555,13 @@ public final class OtcSelectionModalDialog {
 
         float textBoxW = cardW - 6f;
         card.addComponent((UIComponentAPI) cmdrLbl).setSize(textBoxW, 13f).inTL(3f, 64f);
+        String cardCmdrTitle = cand.alphaCore
+                ? ((cand.commanderName != null && !cand.commanderName.trim().isEmpty() && !"Fleet Commander".equals(cand.commanderName))
+                ? cand.commanderName.toUpperCase(Locale.ROOT)
+                : "CONVERGENCE OTC")
+                : cand.commanderName;
         cmdrLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(
-                cand.alphaCore ? "ALPHA CORE" : cand.commanderName, cmdrLbl, textBoxW - 6f));
+                cardCmdrTitle, cmdrLbl, textBoxW - 6f));
 
         String persText = (cand.personalityDisplay != null && !cand.personalityDisplay.isEmpty())
                 ? cand.personalityDisplay
@@ -593,10 +598,10 @@ public final class OtcSelectionModalDialog {
         DivisionUiWidgets.addTooltip(
                 btnHolder,
                 selectBtn,
-                (cand.alphaCore ? "Alpha Core OTC: " : "Officer in Tactical Command: ") + cand.commanderName,
+                (cand.alphaCore ? "Convergence OTC: " : "Officer in Tactical Command: ") + cand.commanderName,
                 "Ship: " + cand.shipName + " | Personality: " + persText + " | Division: " + cand.divisionTitle
                         + ". Click to designate this commander as your battle group's Officer in Tactical Command (OTC).",
-                cand.alphaCore ? "+ Alpha Core OTC unlocks Time-Space-Firepower Convergence." : null,
+                cand.alphaCore ? "+ Convergence OTC unlocks Time-Space-Firepower Convergence." : null,
                 "- If this ship is not deployed into battle, your fleet suffers -75% Max CP and -50% CP regeneration.");
         btnHolder.setHeightSoFar(cardH);
         card.addUIElement(btnHolder).inTL(0f, 0f);

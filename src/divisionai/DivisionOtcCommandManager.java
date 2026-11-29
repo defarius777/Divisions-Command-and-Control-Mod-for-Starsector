@@ -116,15 +116,15 @@ public class DivisionOtcCommandManager {
                     ? member.getHullSpec().getHullNameWithDashClass()
                     : (ship != null && ship.getHullSpec() != null ? ship.getHullSpec().getHullNameWithDashClass() : "Command Hull");
             PersonAPI captain = resolveCandidatePerson(member, ship);
-            this.commanderName = (captain != null && captain.getNameString() != null && !captain.getNameString().trim().isEmpty())
-                    ? captain.getNameString().trim()
-                    : "Fleet Commander";
             this.alphaCore = alphaCoreOverride
                     || DivisionDeploymentDialogOrganizer.isFlagshipAlphaCoreEquipped(null, member, null)
                     || isAlphaCoreControlledShip(ship);
+            this.commanderName = (captain != null && captain.getNameString() != null && !captain.getNameString().trim().isEmpty())
+                    ? captain.getNameString().trim()
+                    : (this.alphaCore ? "Convergence OTC" : "Fleet Commander");
             if (this.alphaCore) {
                 this.personalityId = "fearless";
-                this.personalityDisplay = "Alpha Core";
+                this.personalityDisplay = "Convergence OTC";
             } else {
                 String pId = "steady";
                 String pDisp = "Steady";
@@ -666,7 +666,7 @@ public class DivisionOtcCommandManager {
                 // succession hierarchy, but are not listed as selectable options in the player's OTC panel.
                 if (hasOfficerOrPlayer) {
                     String label = isAlpha
-                            ? "Alpha Core Vessel"
+                            ? "Convergence OTC"
                             : (isDivLeader ? "Division Leader" : "Division Subordinate");
                     out.add(new OtcCandidate(
                             m, ship, label, isDivLeader, !isDivLeader, isAlpha,
@@ -689,7 +689,7 @@ public class DivisionOtcCommandManager {
 
             if (hasOfficerOrPlayer) {
                 String label = isAlpha
-                        ? "Alpha Core Vessel"
+                        ? "Convergence OTC"
                         : (isDivLeader ? "Division Leader" : "Independent Commander");
                 out.add(new OtcCandidate(
                         m, ship, label, isDivLeader, false, isAlpha,
@@ -713,7 +713,7 @@ public class DivisionOtcCommandManager {
             boolean preBattle) {
         if (targetMemberId == null || targetMemberId.isEmpty()) return false;
         if (isPlayerOtcLockedByAlphaCoreInBattle(engine, currentFlagshipMember, playerGroup, preBattle)) {
-            notifyPlayer(engine, "OTC cannot be changed during battle while an Alpha Core holds command.", false);
+            notifyPlayer(engine, "OTC cannot be changed during battle while a Convergence OTC holds command.", false);
             return false;
         }
         float now = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
@@ -749,7 +749,7 @@ public class DivisionOtcCommandManager {
             float now) {
         if (candidate == null) return false;
         if (!preBattle && isAlphaCoreOtcLockedInBattle(playerGroup)) {
-            notifyPlayer(engine, "OTC cannot be changed during battle once an Alpha Core holds command.", false);
+            notifyPlayer(engine, "OTC cannot be changed during battle once a Convergence OTC holds command.", false);
             return false;
         }
         boolean emergency = isEmergencyPlayerOtcSelectionPending(playerGroup);
@@ -817,7 +817,7 @@ public class DivisionOtcCommandManager {
         }
 
         String msg = candidate.alphaCore
-                ? String.format(Locale.ROOT, "Convergence transfer: Alpha Core on %s assumes OTC (0 CP).", candidate.shipName)
+                ? String.format(Locale.ROOT, "Convergence transfer: %s assumes Convergence OTC (0 CP).", candidate.shipName)
                 : (cpCost > 0
                 ? String.format(Locale.ROOT, "OTC transferred to %s on %s (-%d CP).", candidate.commanderName, candidate.shipName, cpCost)
                 : String.format(Locale.ROOT, "OTC assigned to %s on %s.", candidate.commanderName, candidate.shipName));
@@ -1168,11 +1168,11 @@ public class DivisionOtcCommandManager {
             if (nextAlpha != null) {
                 group.formationSpawnHijackedShipIds.add(lossKey);
                 promoteShipToGroupOtc(engine, group, nextAlpha, now, true);
-                String oldName = flagship.getName() != null ? flagship.getName() : "Alpha Core Flagship";
-                String newName = nextAlpha.getName() != null ? nextAlpha.getName() : "Alpha Core Vessel";
+                String oldName = flagship.getName() != null ? flagship.getName() : "Convergence Flagship";
+                String newName = nextAlpha.getName() != null ? nextAlpha.getName() : "Convergence Vessel";
                 String sideLabel = group.side == 0 ? (group.isAlliedAi ? "Allied" : "Player") : "Enemy";
                 String line = String.format(Locale.ROOT,
-                        "[DivisionAI] %s Alpha Core OTC \"%s\" destroyed -> Alpha Core on \"%s\" automatically assumes OTC.",
+                        "[DivisionAI] %s Convergence OTC \"%s\" destroyed -> \"%s\" automatically assumes Convergence OTC.",
                         sideLabel, oldName, newName);
                 if (DivisionAISettings.isDebugLoggingEnabled()) {
                     LOG.info(line);
@@ -1182,7 +1182,7 @@ public class DivisionOtcCommandManager {
                 }
                 if (announce) {
                     notifyPlayer(engine, String.format(Locale.ROOT,
-                            "Alpha Core OTC \"%s\" destroyed! Surviving Alpha Core on \"%s\" automatically assumes OTC.",
+                            "Convergence OTC \"%s\" destroyed! \"%s\" automatically assumes Convergence OTC.",
                             oldName, newName), true);
                 }
                 return;
@@ -1226,7 +1226,9 @@ public class DivisionOtcCommandManager {
 
         String shipName = flagship.getName() != null ? flagship.getName() : "Flagship";
         String durationStr = overallCommanderAboard ? "2 minutes (120s)" : "30 seconds";
-        String stationDesc = overallCommanderAboard ? "overall fleet commander" : "lower/no station commander";
+        String stationDesc = overallCommanderAboard
+                ? "overall fleet commander"
+                : (wasAlphaCoreOtc ? "final Convergence OTC" : "lower/no station commander");
         String logLine = String.format(Locale.ROOT,
                 "[DivisionAI] %s flagship \"%s\" (%s) destroyed! OTC disabled for %s.",
                 group.side == 0 ? (group.isAlliedAi ? "Allied" : "Player") : "Enemy",
@@ -2551,7 +2553,7 @@ public class DivisionOtcCommandManager {
                     BattlefieldFirepowerEvaluator.activePlayerGroupRef,
                     String.format(
                             Locale.ROOT,
-                            "Alpha Core on \"%s\" assumes command of the fleet (Convergence active).",
+                            "\"%s\" assumes Convergence OTC of the fleet (Convergence active).",
                             formatAiShipName(aiShip)));
         }
     }

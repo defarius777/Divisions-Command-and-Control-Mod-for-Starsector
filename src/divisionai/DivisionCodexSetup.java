@@ -204,8 +204,10 @@ public final class DivisionCodexSetup {
                 || actionId.startsWith("SET_OP_ANCHOR:")
                 || actionId.startsWith("SET_OBJ_POLICY:")
                 || actionId.startsWith("SET_DECISIVE_ARM:")
+                || actionId.startsWith("SET_ENG_DISCIPLINE:")
                 || actionId.startsWith("SET_ENGAGE_DISC:")
                 || actionId.startsWith("SET_MULTI_SETPIECE:")
+                || actionId.startsWith("SET_OTC_PLAY:")
                 || actionId.startsWith("TOGGLE_PLAY:")
                 || actionId.startsWith("FIGHTING_STYLE_")
                 || actionId.startsWith("BATTLE_SETPIECE_")) {

@@ -652,8 +652,8 @@ public class DivisionCombatLog {
         if (orderText.startsWith("Supporting divisions envelop")) {
             return firstQuoted.isEmpty() ? "Envelop Target" : ("Pincer -> " + firstQuoted);
         }
-        if (orderText.contains("assumes Battle Group command")) {
-            return "Alpha Core assumes OTC";
+        if (orderText.contains("assumes Battle Group command") || orderText.contains("assumes Convergence OTC")) {
+            return "Convergence OTC active";
         }
         return formatMediumOtcOrder(orderText);
     }

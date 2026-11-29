@@ -1207,7 +1207,7 @@ public final class DivisionUiWidgets {
                 return new String[]{
                         "Change Tactical Commander (OTC)",
                         "Open the Tactical Commander selection window to designate which officer commands your battle group. Pre-battle reassignment is free (0 CP); mid-battle reassignment costs 75% of max Command Points unless your previous OTC flagship was destroyed.",
-                        "+ Alpha Core OTC enables Time-Space-Firepower Convergence.",
+                        "+ Convergence OTC enables Time-Space-Firepower Convergence.",
                         "- Undeployed OTC incurs -75% Max CP and -50% CP regeneration."
                 };
             case "OTC_AUTH_PREV":
@@ -1237,12 +1237,32 @@ public final class DivisionUiWidgets {
         }
 
         if (actionId.startsWith("TOGGLE_HULL_GROUP:")) {
+            try {
+                FleetDoctrineDialog.DoctrineHullGroup grp =
+                        FleetDoctrineDialog.DoctrineHullGroup.valueOf(extractTrailingToken(actionId));
+                return new String[]{
+                        "Hull Group: " + grp.displayName,
+                        "Click to expand or collapse doctrinal standing orders, spacing, formations, and tactical options for all "
+                                + grp.divisionTypes.length + " division types in " + grp.displayName + "."
+                };
+            } catch (IllegalArgumentException ignored) {
+            }
             return new String[]{
                     "Hull-Class Division Defaults",
                     "Click to expand or collapse doctrinal division defaults for all division types in this hull class."
             };
         }
         if (actionId.startsWith("TOGGLE_DT_CARD:")) {
+            try {
+                PermanentDivisionManager.DoctrineDivisionType dt =
+                        PermanentDivisionManager.DoctrineDivisionType.valueOf(extractTrailingToken(actionId));
+                return new String[]{
+                        "Division Defaults: " + dt.displayName,
+                        "Click to expand or collapse inherited standing missions, formations, spacing, standoff range, and strike-craft or ramming options for "
+                                + dt.displayName + " units."
+                };
+            } catch (IllegalArgumentException ignored) {
+            }
             return new String[]{
                     "Division Type Settings",
                     "Click to expand or collapse doctrinal spacing, formation, mission, and tactical modifiers for this division type."
@@ -1254,7 +1274,7 @@ public final class DivisionUiWidgets {
             if ("OTC_AUTHORITY".equals(key)) {
                 return new String[]{
                         "OTC Command Style",
-                        "Selects how much authority the Officer in Tactical Command (OTC) exercises over each division's configured Opening and Main Missions during combat."
+                        "Selects how much authority the Officer in Tactical Command (OTC) exercises over each division's configured Opening and Main Missions during combat. Divisions executing direct player Warroom orders detach cleanly while remaining divisions stay under OTC command."
                 };
             }
             if ("FLEET_WIDE_FORMATION_DD".equals(key)) {
@@ -1269,6 +1289,36 @@ public final class DivisionUiWidgets {
                         "Selects coordinated multi-division setpiece maneuvers orchestrated by the OTC with synchronized Time-on-Target and complementary formation passes."
                 };
             }
+            if ("OP_ANCHOR_DD".equals(key)) {
+                return new String[]{
+                        "Battle Group Anchor",
+                        "Controls how your OTC structures the fleet's fighting line: a heavy gunline center, mobile dispersed flotillas, or a protective screen ahead of your carriers."
+                };
+            }
+            if ("OP_OBJ_POLICY_DD".equals(key)) {
+                return new String[]{
+                        "Objective Capture Policy",
+                        "Controls which divisions autonomously contest uncaptured map objectives. On any capture order, one designated ship enters the 700u ring while wingmen hold combat formation outside. Explicit Warroom Capture orders stand off from superior enemy-held pads, whereas Assault orders push through."
+                };
+            }
+            if ("OP_DECISIVE_ARM_DD".equals(key)) {
+                return new String[]{
+                        "Primary Striking Arm",
+                        "Selects which combat arm your OTC prioritizes to break the enemy fleet: main-battery surface gunfire, coordinated torpedo and strike runs, or standoff carrier air wings."
+                };
+            }
+            if ("OP_ENG_DISCIPLINE_DD".equals(key)) {
+                return new String[]{
+                        "Engagement Discipline",
+                        "Controls how tightly divisions hold mutual-support intervals, how early they haul out after spending salvos or taking flux, and how strictly screens hold ahead of carriers."
+                };
+            }
+            if ("OP_SPEED_GOVERNOR_DD".equals(key)) {
+                return new String[]{
+                        "Naval Speed Governor",
+                        "Regulates cruise speeds by Engine Telegraph order so high-inertia ships in Better Combat brake cleanly onto formation slots without overshooting. Direct player orders and Flank speed bypass governed caps."
+                };
+            }
             if ("NAMING_PRESET".equals(key)) {
                 return new String[]{
                         "Division Naming Preset",
@@ -1279,6 +1329,18 @@ public final class DivisionUiWidgets {
                 return new String[]{
                         "Division Type (Archetype)",
                         "Selects this division's tactical archetype, which determines the doctrinal defaults it inherits from Fleet Doctrine and whether Carrier-specific missions are available."
+                };
+            }
+            if (key.startsWith("SC_OPEN_DD:")) {
+                return new String[]{
+                        "Opening Strike Craft Mission",
+                        "Selects the mission flown by this division's fighter and bomber squadrons during the opening 30-60 seconds, independent of the parent ships' hull mission."
+                };
+            }
+            if (key.startsWith("SC_MAIN_DD:")) {
+                return new String[]{
+                        "Main Strike Craft Mission",
+                        "Selects the mission flown by this division's fighter and bomber squadrons after the opening window, independent of the parent ships' hull mission."
                 };
             }
             if (key.contains("OPEN_MIS")) {
@@ -1318,6 +1380,57 @@ public final class DivisionUiWidgets {
             if (msp != null) {
                 return new String[]{"Multi-Div Setpiece: " + msp.displayName, msp.summary};
             }
+        }
+        if (actionId.startsWith("SET_OP_ANCHOR:")) {
+            PermanentDivisionManager.OperationalAnchor anchor =
+                    PermanentDivisionManager.OperationalAnchor.fromId(extractTrailingToken(actionId), null);
+            if (anchor != null) {
+                return new String[]{
+                        "Battle Group Anchor: " + anchor.displayName,
+                        anchor.summary + " Governs how the OTC positions heavy line divisions relative to screening and flanking units."
+                };
+            }
+        }
+        if (actionId.startsWith("SET_OBJ_POLICY:")) {
+            PermanentDivisionManager.ObjectiveCapturePolicy pol =
+                    PermanentDivisionManager.ObjectiveCapturePolicy.fromId(extractTrailingToken(actionId), null);
+            if (pol != null) {
+                return new String[]{
+                        "Objective Capture: " + pol.displayName,
+                        pol.summary + " When capturing a point, one ship steps into the 700u ring while wingmen keep combat formation outside. Explicit Warroom Capture orders stand off from superior enemy-held points; Assault orders push onto the pad."
+                };
+            }
+        }
+        if (actionId.startsWith("SET_DECISIVE_ARM:")) {
+            PermanentDivisionManager.DecisiveArm arm =
+                    PermanentDivisionManager.DecisiveArm.fromId(extractTrailingToken(actionId), null);
+            if (arm != null) {
+                return new String[]{
+                        "Primary Striking Arm: " + arm.displayName,
+                        arm.summary + " Guides OTC target selection, main-effort assignment, and coordinated strike timing."
+                };
+            }
+        }
+        if (actionId.startsWith("SET_ENG_DISCIPLINE:")) {
+            PermanentDivisionManager.EngagementDiscipline disc =
+                    PermanentDivisionManager.EngagementDiscipline.fromId(extractTrailingToken(actionId), null);
+            if (disc != null) {
+                return new String[]{
+                        "Engagement Discipline: " + disc.displayName,
+                        disc.summary + " Governs division flux-rotation thresholds, post-salvo withdrawal, and screen tether tightness."
+                };
+            }
+        }
+        if (actionId.startsWith("SET_SPEED_GOVERNOR:")) {
+            String tok = extractTrailingToken(actionId);
+            boolean bcEnv = CombatPhysicsProfile.isSpeedGoverningEnvironment();
+            boolean willEnable = "ON".equals(tok) || ("DEFAULT".equals(tok) && bcEnv);
+            return new String[]{
+                    "Speed Governor: " + (willEnable ? "On" : "Off"),
+                    willEnable
+                            ? "Caps routine cruising speed according to each division's Engine Telegraph so ships brake onto formation stations without Better Combat inertia overshoot. Direct player orders and Flank telegraph run uncapped."
+                            : "Disables Engine Telegraph cruise speed caps so ships always maneuver at full unthrottled top speed."
+            };
         }
         if (actionId.startsWith("SET_OTC_PLAY:")) {
             String rest = actionId.substring("SET_OTC_PLAY:".length());
@@ -1394,10 +1507,10 @@ public final class DivisionUiWidgets {
         }
         if (actionId.startsWith("SET_STATION_SPACING:") || actionId.startsWith("DIV_STATION_SPACING:")) {
             String tok = extractTrailingToken(actionId);
-            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Station Spacing");
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Ship Spacing");
             return new String[]{
-                    "Station Spacing: " + tok + "u",
-                    "Center-to-center lateral distance in combat units between adjacent ships inside a division's formation. Lower spacing concentrates fire; higher spacing gives ships more room to maneuver. Reference: a Paragon-class battleship is 364u long."
+                    "Ship Spacing: " + tok + "u",
+                    "Center-to-center lateral distance in combat units between adjacent ships inside a division's formation (automatically floored above pairwise hull collision radii so oversized hulls never overlap). Lower spacing concentrates fire; higher spacing gives ships room to maneuver. Reference: a Paragon-class battleship is 364u long."
             };
         }
         if (actionId.startsWith("SET_DIVISION_INTERVAL:") || actionId.startsWith("DIV_DIVISION_INTERVAL:")) {
@@ -1449,6 +1562,18 @@ public final class DivisionUiWidgets {
                 return new String[]{
                         "Cohesion: " + ms.displayName,
                         ms.summary + String.format(Locale.ROOT, " (Station-keeping leash multiplier: %.2fx).", ms.stationKeepingMult)
+                };
+            }
+        }
+        if (actionId.startsWith("SET_ENG_TELEGRAPH:") || actionId.startsWith("DIV_ENG_TELEGRAPH:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Engine Telegraph");
+            PermanentDivisionManager.DivisionEngineTelegraph tel =
+                    PermanentDivisionManager.DivisionEngineTelegraph.fromId(tok, null);
+            if (tel != null) {
+                return new String[]{
+                        "Engine Telegraph: " + tel.displayName,
+                        tel.summary + " Active when Speed Governor is On; direct player orders and urgent withdrawals automatically release speed caps."
                 };
             }
         }
@@ -1548,6 +1673,15 @@ public final class DivisionUiWidgets {
                     PermanentDivisionManager.VoidstrikeAttackGeometry.fromId(tok, null);
             if (geom != null) {
                 return new String[]{"Strike Geometry: " + geom.displayName, geom.summary};
+            }
+        }
+        if (actionId.startsWith("SET_VS_SPLIT:") || actionId.startsWith("DIV_VS_SPLIT:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Wing Split");
+            PermanentDivisionManager.VoidstrikeSplitMode split =
+                    PermanentDivisionManager.VoidstrikeSplitMode.fromId(tok, null);
+            if (split != null) {
+                return new String[]{"Wing Split: " + split.displayName, split.summary};
             }
         }
         if (actionId.startsWith("SET_VS_GUN:") || actionId.startsWith("DIV_VS_GUN:")) {
@@ -1800,10 +1934,58 @@ public final class DivisionUiWidgets {
                     "Controls how your main battle line divisions array across the front: Single Continuous Line, Split Flanks, Center & Wings, or Echeloned Line."
             };
         }
-        if (lower.startsWith("station spacing") || lower.startsWith("line spacing")) {
+        if (lower.startsWith("battle group anchor")) {
             return new String[]{
-                    "Station Spacing (Intra-Division)",
-                    "Center-to-center lateral distance in combat units between adjacent ships inside a division's formation. Reference: a Paragon-class battleship is 364u long."
+                    "Battle Group Anchor",
+                    "Controls how your OTC structures the fleet's fighting center: a heavy gunline (Battle Line), mobile dispersed squadrons (Open Flotilla), or a protective warship screen ahead of your carriers (Carrier Screen)."
+            };
+        }
+        if (lower.startsWith("objective capture")) {
+            return new String[]{
+                    "Objective Capture Policy",
+                    "Controls which divisions autonomously contest uncaptured map points. Only one designated ship enters the 700u capture circle while wingmen hold combat formation outside; explicit Warroom Capture orders stand off from superior enemy-held pads, whereas Assault orders push onto the point."
+            };
+        }
+        if (lower.startsWith("primary striking arm")) {
+            return new String[]{
+                    "Primary Striking Arm",
+                    "Selects which combat arm your OTC prioritizes to decide the battle: main-battery surface gunfire, coordinated torpedo and strike runs on vulnerable hulls, or standoff carrier air wings."
+            };
+        }
+        if (lower.startsWith("engagement discipline")) {
+            return new String[]{
+                    "Engagement Discipline",
+                    "Controls mutual-support spacing, how early divisions rotate out after spending salvos or building flux, and how tightly warships stay tethered to screen carriers."
+            };
+        }
+        if (lower.startsWith("speed governor")) {
+            return new String[]{
+                    "Naval Speed Governor",
+                    "Regulates cruising speeds by Engine Telegraph order so high-inertia ships in Better Combat brake cleanly onto formation stations. Off by default in vanilla; direct player orders and Flank telegraph run uncapped."
+            };
+        }
+        if (lower.startsWith("combat freighters")) {
+            return new String[]{
+                    "Combat Freighters as Warships",
+                    "When ON, armed freighters join combat divisions of their hull class; when OFF, they group into civilian Service Groups instead."
+            };
+        }
+        if (lower.startsWith("telegraph") || lower.startsWith("engine telegraph")) {
+            return new String[]{
+                    "Naval Engine Telegraph",
+                    "Sets this division's governed cruise speed bell (Auto, 1/3, 1/2, Full, or Flank) when Speed Governor is On, matching ship speed to safe Newtonian braking distance for station keeping."
+            };
+        }
+        if (lower.startsWith("wing split")) {
+            return new String[]{
+                    "Voidstrike Wing Split",
+                    "Controls whether strike squadrons attack as one concentrated wing on the primary target (Unified), split across multiple approach axes (Split Axes), or divide across ships in the enemy division (Split Targets)."
+            };
+        }
+        if (lower.startsWith("station spacing") || lower.startsWith("ship spacing") || lower.startsWith("line spacing")) {
+            return new String[]{
+                    "Ship Spacing (Intra-Division)",
+                    "Center-to-center lateral distance in combat units between adjacent ships inside a division's formation, automatically floored above pairwise hull radii so large ships never overlap. Reference: a Paragon-class battleship is 364u long."
             };
         }
         if (lower.startsWith("division interval")) {
@@ -1968,7 +2150,7 @@ public final class DivisionUiWidgets {
                     "Number of fighter/bomber squadrons arrayed abreast per rank in a coordinated Voidstrike package (1-10)."
             };
         }
-        if (lower.startsWith("fighter patrol")) {
+        if (lower.startsWith("fighter patrol") || lower.startsWith("fighter form")) {
             return new String[]{
                     "Fighter Patrol Formation",
                     "Squadron formation flown by fighter wings during general patrol, escort, and Combat Space Patrol."
@@ -1980,7 +2162,7 @@ public final class DivisionUiWidgets {
                     "Squadron formation flown by fighter wings when marshaling and executing a Voidstrike attack run."
             };
         }
-        if (lower.startsWith("bomber patrol")) {
+        if (lower.startsWith("bomber patrol") || lower.startsWith("bomber form")) {
             return new String[]{
                     "Bomber Patrol Formation",
                     "Squadron formation flown by bomber wings while orbiting carriers or holding station outside an active strike."
@@ -1992,7 +2174,7 @@ public final class DivisionUiWidgets {
                     "Squadron formation flown by bomber wings during a Voidstrike attack run to concentrate torpedo and bomb salvos."
             };
         }
-        if (lower.startsWith("opening mission")) {
+        if (lower.startsWith("opening mission") || lower.startsWith("opening (")) {
             return new String[]{
                     "Opening Mission",
                     "Tactical mission executed during the opening phase of battle (first 30-60 seconds) while fleets close into contact."

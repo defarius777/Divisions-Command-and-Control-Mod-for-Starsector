@@ -2584,7 +2584,14 @@ public class UITestHarness {
                 "CLEAR_ALL_DIVS", "OPEN_DIV:div_1", "DELETE_DIV:div_1",
                 "OTC_CHANGE", "OTC_AUTH_PREV", "FLEET_FORMATION_NEXT", "FLEET_ORCHESTRATED_ADVANCE",
                 "DIV_STATION_SPACING:300", "DIV_FORMATION:FORWARD_WEDGE", "SET_ARCH:CRUISER_DIVISION",
-                "SET_SC_OPEN_MIS:DESTROYER:COMBAT_SPACE_PATROL", "DIV_SC_MAIN_MIS:ALPHA_STRIKE"
+                "SET_SC_OPEN_MIS:DESTROYER:COMBAT_SPACE_PATROL", "DIV_SC_MAIN_MIS:ALPHA_STRIKE",
+                "SET_OP_ANCHOR:BATTLE_LINE", "SET_OBJ_POLICY:LIGHT_FORCES_ONLY",
+                "SET_DECISIVE_ARM:SURFACE_GUNFIRE", "SET_ENG_DISCIPLINE:LINE_COHESION",
+                "SET_SPEED_GOVERNOR:DEFAULT", "SET_ENG_TELEGRAPH:BATTLECRUISER:AUTO",
+                "SET_VS_SPLIT:FLEET_CARRIER:SPLIT_AXES",
+                "TOGGLE_DD:SC_OPEN_DD:BATTLECARRIER", "TOGGLE_DD:SC_MAIN_DD:BATTLECARRIER",
+                "TOGGLE_DD:OP_OBJ_POLICY_DD", "TOGGLE_HULL_GROUP:CAPITAL",
+                "TOGGLE_DT_CARD:BATTLECRUISER"
         };
         boolean allActionTooltipsOk = true;
         for (String act : sampleActions) {
@@ -2594,10 +2601,20 @@ public class UITestHarness {
                 break;
             }
         }
+        String[] otcChangeSpec = divisionai.DivisionUiWidgets.resolveActionTooltipSpec("OTC_CHANGE");
+        if (otcChangeSpec == null || otcChangeSpec.length < 3
+                || !otcChangeSpec[2].contains("Convergence OTC")
+                || otcChangeSpec[2].contains("Alpha Core OTC")) {
+            allActionTooltipsOk = false;
+        }
         String[] sampleLabels = new String[]{
-                "Battle Line Structure:", "Squadron Formation:", "Line Spacing:", "Opening Mission:",
-                "Main Mission:", "Division Cohesion:", "Ramming Options:", "Strike Craft Options:",
+                "Battle Line Structure:", "Squadron Formation:", "Line Spacing:", "Ship Spacing: 900u",
+                "Opening Mission:", "Opening (0-45s):", "Main Mission:", "Division Cohesion:",
+                "Ramming Options:", "Strike Craft Options:",
                 "Opening Strike Craft:", "Main Strike Craft:",
+                "Battle Group Anchor:", "Objective Capture:", "Primary Striking Arm:",
+                "Engagement Discipline:", "Speed Governor:", "Combat Freighters:",
+                "Telegraph: Auto", "Wing Split: Unified", "Fighter Form.: Wedge", "Bomber Form.: Box",
                 "Reserve Depth:", "Standoff Range:", "Callsign:", "Posture:", "Division Type:"
         };
         boolean allLabelTooltipsOk = true;

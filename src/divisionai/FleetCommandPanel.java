@@ -369,7 +369,7 @@ public final class FleetCommandPanel {
 
                 String personality;
                 if (alpha) {
-                    personality = "Alpha Core";
+                    personality = "Convergence OTC";
                 } else if (resolvedPerson != null && resolvedPerson.getPersonalityAPI() != null
                         && resolvedPerson.getPersonalityAPI().getDisplayName() != null
                         && !resolvedPerson.getPersonalityAPI().getDisplayName().trim().isEmpty()) {
