@@ -80,11 +80,27 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     public static final String TELEGRAPH_STAT_ID = "divisionai_engine_telegraph";
     private static final WeakHashMap<ShipAPI, float[]> TELEGRAPH_APPLIED_MULT = new WeakHashMap<>();
     private static final WeakHashMap<ShipAIConfig, Boolean> ORIG_BACKING_OFF_ALLOWED = new WeakHashMap<>();
+    private static final ShipAIConfig PROBE_SENTINEL_CONFIG = new ShipAIConfig();
+    private static final ShipwideAIFlags PROBE_SENTINEL_FLAGS = new ShipwideAIFlags();
+
+    private static final int DISPATCH_DO_NOT_FIRE = 1;
+    private static final int DISPATCH_FORCE_EVAL = 1 << 1;
+    private static final int DISPATCH_NEEDS_REFIT = 1 << 2;
+    private static final int DISPATCH_GET_AI_FLAGS = 1 << 3;
+    private static final int DISPATCH_CANCEL_MANEUVER = 1 << 4;
+    private static final int DISPATCH_GET_CONFIG = 1 << 5;
+    private static final int DISPATCH_SET_TARGET = 1 << 6;
 
     private final ShipAPI ship;
     private ShipAIPlugin delegate;
     private ShipAIPlugin installedOuterWrapper;
+    private ShipAIPlugin knownExternalOuterWrapper;
+    private ShipwideAIFlags lastKnownFlags = null;
+    private ShipAIConfig lastKnownConfig = null;
     private boolean inAdvance = false;
+    private int activeDispatchMask = 0;
+    private boolean probingDelegation = false;
+    private boolean probeReachedSelf = false;
     private float preAdvanceGovernedCap = -1f;
     private boolean orderStateInitialized = false;
     private Object lastObservedOrderTarget = null;
@@ -110,6 +126,48 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
     static ShipCaptainAI getInstalledCaptain(ShipAPI ship) {
         return INSTALLED_CAPTAINS.get(ship);
+    }
+
+    /**
+     * Detects whether {@code candidate} (such as Starsector's {@code Ship$ShipAIWrapper} around Advanced Gunnery
+     * Control's {@code CustomShipAI} or any other third-party {@link ShipAIPlugin} decorator) already delegates
+     * down to {@code this} {@link ShipCaptainAI} instance.
+     *
+     * <p>Without this check, if a third-party mod wraps {@code ship.getShipAI()} mid-battle (creating
+     * {@code ExternalAI -> Wrapper(ShipCaptainAI) -> BasicShipAI}), naively assigning {@code delegate = ExternalAI}
+     * on the next C2 sync closes a cycle ({@code ShipCaptainAI <-> ExternalAI}) and triggers a
+     * {@link StackOverflowError}. Uses a zero-reflection, zero-allocation sentinel probe through
+     * {@link ShipAIPlugin#getConfig()} / {@link ShipAIPlugin#getAIFlags()}.
+     */
+    boolean delegationChainContainsSelf(ShipAIPlugin candidate) {
+        if (candidate == null) {
+            return false;
+        }
+        if (candidate == this
+                || candidate == installedOuterWrapper
+                || (knownExternalOuterWrapper != null && candidate == knownExternalOuterWrapper)) {
+            return true;
+        }
+        boolean prevProbing = probingDelegation;
+        boolean prevReached = probeReachedSelf;
+        probingDelegation = true;
+        probeReachedSelf = false;
+        try {
+            candidate.getConfig();
+            if (!probeReachedSelf) {
+                candidate.getAIFlags();
+            }
+            if (probeReachedSelf) {
+                knownExternalOuterWrapper = candidate;
+                return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return probeReachedSelf;
+        } finally {
+            probingDelegation = prevProbing;
+            probeReachedSelf = prevReached;
+        }
     }
 
     public static void resetForNewBattle() {
@@ -183,7 +241,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 }
                 return;
             }
-            // Genuine AI replacement (e.g. autopilot toggled back on or third-party AI swap): reuse single instance
+            // Third-party decorator (e.g. Advanced Gunnery Control's CustomShipAI) wrapped our ShipCaptainAI:
+            // we are already inside currentAi's live delegation chain — keep both wrappers intact with zero cycle!
+            if (existing.delegationChainContainsSelf(currentAi)) {
+                return;
+            }
+            // Genuine root AI replacement (e.g. autopilot toggled back on with a fresh BasicShipAI): reuse instance
+            existing.knownExternalOuterWrapper = null;
             existing.delegate = unwrapDelegate(currentAi);
             s.setShipAI(existing.installedOuterWrapper != null ? existing.installedOuterWrapper : existing);
             existing.installedOuterWrapper = s.getShipAI();
@@ -205,8 +269,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             return;
         }
         if (inAdvance) {
-            // Hard re-entrancy guard: mathematically prevents nested recursion under any wrapper topology
-            delegate.advance(dt);
+            // Hard re-entrancy guard: never recurse if an external wrapper re-invokes this ShipCaptainAI mid-step
             return;
         }
         CombatEngineAPI engine = activeEngine;
@@ -255,9 +318,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                         installedOuterWrapper = ship.getShipAI();
                     }
                 } else if (afterAi != null && afterAi != installedOuterWrapper && !(afterAi instanceof ShipCaptainAI)) {
-                    this.delegate = unwrapDelegate(afterAi);
-                    ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
-                    this.installedOuterWrapper = ship.getShipAI();
+                    if (!delegationChainContainsSelf(afterAi)) {
+                        this.delegate = unwrapDelegate(afterAi);
+                        ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
+                        this.installedOuterWrapper = ship.getShipAI();
+                    }
                 }
             }
 
@@ -272,39 +337,138 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
     }
 
+    private void restoreOuterIfClobberedByInnerDelegate(ShipAIPlugin beforeAi) {
+        if (inAdvance || beforeAi == null || ship == null || beforeAi != installedOuterWrapper) {
+            return;
+        }
+        ShipAIPlugin afterAi = ship.getShipAI();
+        if (afterAi != null && afterAi != beforeAi && !(afterAi instanceof ShipCaptainAI)) {
+            if (!delegationChainContainsSelf(afterAi)) {
+                this.delegate = unwrapDelegate(afterAi);
+                ship.setShipAI(installedOuterWrapper);
+                this.installedOuterWrapper = ship.getShipAI();
+            }
+        }
+    }
+
     @Override
     public void setDoNotFireDelay(float amount) {
-        if (delegate != null) delegate.setDoNotFireDelay(amount);
+        if (probingDelegation || (activeDispatchMask & DISPATCH_DO_NOT_FIRE) != 0 || delegate == null || delegate == this) {
+            return;
+        }
+        ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
+        activeDispatchMask |= DISPATCH_DO_NOT_FIRE;
+        try {
+            delegate.setDoNotFireDelay(amount);
+        } finally {
+            activeDispatchMask &= ~DISPATCH_DO_NOT_FIRE;
+            restoreOuterIfClobberedByInnerDelegate(beforeAi);
+        }
     }
 
     @Override
     public void forceCircumstanceEvaluation() {
-        if (delegate != null) delegate.forceCircumstanceEvaluation();
+        if (probingDelegation || (activeDispatchMask & DISPATCH_FORCE_EVAL) != 0 || delegate == null || delegate == this) {
+            return;
+        }
+        ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
+        activeDispatchMask |= DISPATCH_FORCE_EVAL;
+        try {
+            delegate.forceCircumstanceEvaluation();
+        } finally {
+            activeDispatchMask &= ~DISPATCH_FORCE_EVAL;
+            restoreOuterIfClobberedByInnerDelegate(beforeAi);
+        }
     }
 
     @Override
     public boolean needsRefit() {
-        return delegate != null && delegate.needsRefit();
+        if (probingDelegation || (activeDispatchMask & DISPATCH_NEEDS_REFIT) != 0 || delegate == null || delegate == this) {
+            return false;
+        }
+        ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
+        activeDispatchMask |= DISPATCH_NEEDS_REFIT;
+        try {
+            return delegate.needsRefit();
+        } finally {
+            activeDispatchMask &= ~DISPATCH_NEEDS_REFIT;
+            restoreOuterIfClobberedByInnerDelegate(beforeAi);
+        }
     }
 
     @Override
     public ShipwideAIFlags getAIFlags() {
-        return delegate != null ? delegate.getAIFlags() : ship.getAIFlags();
+        // CRITICAL: Never call `ship.getAIFlags()` inside `ShipCaptainAI.getAIFlags()`!
+        // In vanilla Starsector, `Ship.getAIFlags()` delegates directly back into `ship.getShipAI().getAIFlags()`
+        // (`OO0O.super.super`), which immediately re-enters `ShipCaptainAI.getAIFlags()` in a StackOverflowError!
+        if (probingDelegation) {
+            probeReachedSelf = true;
+            return PROBE_SENTINEL_FLAGS;
+        }
+        if ((activeDispatchMask & DISPATCH_GET_AI_FLAGS) != 0 || delegate == null || delegate == this) {
+            return lastKnownFlags != null ? lastKnownFlags : PROBE_SENTINEL_FLAGS;
+        }
+        activeDispatchMask |= DISPATCH_GET_AI_FLAGS;
+        try {
+            ShipwideAIFlags resolved = delegate.getAIFlags();
+            if (resolved != null && resolved != PROBE_SENTINEL_FLAGS) {
+                lastKnownFlags = resolved;
+            }
+            return resolved != null ? resolved : (lastKnownFlags != null ? lastKnownFlags : PROBE_SENTINEL_FLAGS);
+        } finally {
+            activeDispatchMask &= ~DISPATCH_GET_AI_FLAGS;
+        }
     }
 
     @Override
     public void cancelCurrentManeuver() {
-        if (delegate != null) delegate.cancelCurrentManeuver();
+        if (probingDelegation || (activeDispatchMask & DISPATCH_CANCEL_MANEUVER) != 0 || delegate == null || delegate == this) {
+            return;
+        }
+        ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
+        activeDispatchMask |= DISPATCH_CANCEL_MANEUVER;
+        try {
+            delegate.cancelCurrentManeuver();
+        } finally {
+            activeDispatchMask &= ~DISPATCH_CANCEL_MANEUVER;
+            restoreOuterIfClobberedByInnerDelegate(beforeAi);
+        }
     }
 
     @Override
     public ShipAIConfig getConfig() {
-        return delegate != null ? delegate.getConfig() : null;
+        if (probingDelegation) {
+            probeReachedSelf = true;
+            return PROBE_SENTINEL_CONFIG;
+        }
+        if ((activeDispatchMask & DISPATCH_GET_CONFIG) != 0 || delegate == null || delegate == this) {
+            return lastKnownConfig;
+        }
+        activeDispatchMask |= DISPATCH_GET_CONFIG;
+        try {
+            ShipAIConfig cfg = delegate.getConfig();
+            if (cfg != null && cfg != PROBE_SENTINEL_CONFIG) {
+                lastKnownConfig = cfg;
+            }
+            return cfg;
+        } finally {
+            activeDispatchMask &= ~DISPATCH_GET_CONFIG;
+        }
     }
 
     @Override
     public void setTargetOverride(ShipAPI target) {
-        if (delegate != null) delegate.setTargetOverride(target);
+        if (probingDelegation || (activeDispatchMask & DISPATCH_SET_TARGET) != 0 || delegate == null || delegate == this) {
+            return;
+        }
+        ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
+        activeDispatchMask |= DISPATCH_SET_TARGET;
+        try {
+            delegate.setTargetOverride(target);
+        } finally {
+            activeDispatchMask &= ~DISPATCH_SET_TARGET;
+            restoreOuterIfClobberedByInnerDelegate(beforeAi);
+        }
     }
 
     // =========================================================================

@@ -4,6 +4,20 @@ All notable changes to **Divisions: Command and Control** are documented in this
 
 ---
 
+## [v1.26a] — 2026-11-30 (Starsector `0.98.5a-RC9` & `0.98a-RC8`)
+
+### Fixed & Improved
+- **Advanced Gunnery Control (`CustomShipAI`) & Third-Party `ShipAIPlugin` Decorator Compatibility (`ShipCaptainAI`):**
+  - Fixed a combat `StackOverflowError` when **Advanced Gunnery Control** (`CustomShipAI`) or other third-party `ShipAIPlugin` decorators wrapped `ShipCaptainAI` mid-battle (`Ship$ShipAIWrapper`). `ShipCaptainAI` now probes delegation chains via zero-reflection, zero-allocation sentinels (`delegationChainContainsSelf`), preserves outer third-party decorators across 10 Hz C2 syncs and inner `setShipAI(this)` re-applications, uses a per-method re-entrancy bitmask (`activeDispatchMask`), and caches `ShipwideAIFlags` directly from `delegate.getAIFlags()` without re-entering vanilla `Ship.getAIFlags()`.
+- **Dynamic Convergence OTC Portraits & LunaLib `1:1` / `1.72x` Aspect Setting (`DivisionOtcCommandManager`, `FleetCommandPanel`, `OtcSelectionModalDialog`, `DivisionAISettings`, `LunaSettings.csv`):**
+  - Replaced hardcoded stretched Alpha Core portraits (`portrait_ai2b.png`) with dynamic portrait resolution (`resolveDynamicOtcPortrait`) from the active AI persona, ship captain, or AI core commodity icon, and displayed distinct AI persona names (`<Name> (<Hull-Class>)`) on the Deployment Fleet Command card.
+  - Added **`Convergence OTC Portrait`** (`divai_convergence_portrait_aspect`: **`1:1`** default vs. **`1.72x`** wide) under **Warroom & Tactical Map (Tab)** in LunaLib Mod Settings.
+- **Modded Alpha+ Convergence OTC Eligibility & Origin-Specific Nomenclature (`DivisionOtcCommandManager`, `DivisionNomenclature`, `DivisionDeploymentDialogOrganizer`, `DivisionCombatLog`):**
+  - Qualified Alpha Core-equivalent and transcendent modded AI cores, warminds, syncores, archdaemons, and synthetic personas across **Secrets of the Frontier**, **Random Assortment of Things**, **Ashes of the Domain (VoS)**, **Knights of Ludd**, **United Aurora Federation**, **Tahlan Shipworks**, **Ship Mastery System**, **JaydeePiracy**, **Arma Armatura**, **Exotica Technologies**, and **HMI** (plus a generic high-tier `AICoreOfficerPlugin` fallback) while strictly excluding Gamma/Beta/sub-Alpha tiers.
+  - Replaced universal Tri-Tachyon `ORDO COGITATOR/MASTER` headers on non-Tri-Tachyon minds with lore-accurate `ConvergenceOrigin` headers across both the Fleet Command panel and combat radio chatter (`DERELICT COMMAND/WARDEN`, `OMEGA NEXUS/PRIME`, `WARMIND NETWORK/ANNEX`, `PHASE CONCORD/PRIME`, `AUTOMATA SYNCORE/PRIME`, `EXOTECH PROCESSOR/PRIME`, `ABYSSAL NEXUS/LOCUS`, `NEURAL NEXUS/PRIME`, `HEL NETWORK/ARCHDAEMON`, `SILBERHERZ/CONTROL`, and `CONVERGENCE NEXUS/MASTER`).
+
+---
+
 ## [v1.26] — 2026-11-29 (Starsector `0.98.5a-RC9` & `0.98a-RC8`)
 
 ### Added & Improved

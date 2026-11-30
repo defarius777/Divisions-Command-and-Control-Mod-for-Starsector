@@ -41,6 +41,7 @@ public class DivisionAISettings {
     public static final String TSFC_MINI_SHIP_SPRITES_FIELD_ID = "divai_tsfc_mini_ship_sprites";
     public static final String TSFC_WARROOM_OPACITY_PCT_FIELD_ID = "divai_tsfc_warroom_opacity_pct";
     public static final String TSFC_BATTLE_OPACITY_PCT_FIELD_ID = "divai_tsfc_battle_opacity_pct";
+    public static final String CONVERGENCE_PORTRAIT_ASPECT_FIELD_ID = "divai_convergence_portrait_aspect";
     public static final String ENABLE_BATTLE_MUSIC_FIELD_ID = "divai_enable_battle_music";
     public static final String BATTLE_MUSIC_CONTROL_FIELD_ID = "divai_battle_music_control";
     public static final String SETTINGS_JSON_ENABLE_BATTLE_MUSIC_KEY = "divisionai_enableDynamicBattleMusic";
@@ -137,6 +138,45 @@ public class DivisionAISettings {
     public static Boolean testTsfcMiniShipSpritesOverride = null;
     public static Float testTsfcWarroomOpacityOverride = null;
     public static Float testTsfcBattleOpacityOverride = null;
+    public static ConvergencePortraitAspect testConvergencePortraitAspectOverride = null;
+
+    public enum ConvergencePortraitAspect {
+        SQUARE_1_1("1:1", 1.0f),
+        WIDE_172("1.72x", DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_STRETCH_ASPECT);
+
+        public final String displayName;
+        public final float aspectRatio;
+
+        ConvergencePortraitAspect(String displayName, float aspectRatio) {
+            this.displayName = displayName;
+            this.aspectRatio = aspectRatio;
+        }
+
+        public static ConvergencePortraitAspect fromSettingString(String raw) {
+            if (raw == null) return SQUARE_1_1;
+            String trimmed = raw.trim();
+            if ("1.72x".equalsIgnoreCase(trimmed)
+                    || "Wide 1.72x".equalsIgnoreCase(trimmed)
+                    || "Wide".equalsIgnoreCase(trimmed)
+                    || "WIDE_172".equalsIgnoreCase(trimmed)
+                    || trimmed.contains("1.72")) {
+                return WIDE_172;
+            }
+            return SQUARE_1_1;
+        }
+    }
+
+    public static ConvergencePortraitAspect getConvergencePortraitAspect() {
+        if (testConvergencePortraitAspectOverride != null) {
+            return testConvergencePortraitAspectOverride;
+        }
+        return ConvergencePortraitAspect.fromSettingString(
+                getString(CONVERGENCE_PORTRAIT_ASPECT_FIELD_ID, ConvergencePortraitAspect.SQUARE_1_1.displayName));
+    }
+
+    public static float getConvergencePortraitAspectRatio() {
+        return getConvergencePortraitAspect().aspectRatio;
+    }
 
     public enum ChatterVerbosity {
         VERBOSE("Verbose"),

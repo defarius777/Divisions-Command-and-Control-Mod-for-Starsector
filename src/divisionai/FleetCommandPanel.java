@@ -4,6 +4,7 @@ import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.CombatEngineAPI;
+import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
 import com.fs.starfarer.api.ui.Alignment;
@@ -59,7 +60,7 @@ public final class FleetCommandPanel {
         final float portraitH = Math.max(82f, Math.min(92f, height - topBarH - 42f));
         final float[] portraitWRef = new float[]{
                 isAlphaCoreRef[0]
-                        ? Math.min(148f, portraitH * DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_STRETCH_ASPECT)
+                        ? Math.min(148f, portraitH * DivisionAISettings.getConvergencePortraitAspectRatio())
                         : portraitH
         };
         final float portraitX = 12f;
@@ -218,14 +219,27 @@ public final class FleetCommandPanel {
                         DivisionOtcCommandManager.clearPlayerAlphaCoreOtcLockInBattle(playerGroup);
                     }
                 }
+                float convAspect = DivisionAISettings.getConvergencePortraitAspectRatio();
                 portraitWRef[0] = alpha
-                        ? Math.min(148f, portraitH * DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_STRETCH_ASPECT)
+                        ? Math.min(148f, portraitH * convAspect)
                         : portraitH;
 
+                ShipAPI liveFlagShip = (engine != null && fm != null && fm.getId() != null)
+                        ? DivisionOtcCommandManager.findLiveShipForMember(engine, fm.getId())
+                        : (playerGroup != null ? playerGroup.activeFleetFlagship : null);
                 PersonAPI resolvedPerson = (fm != null && fm.getCaptain() != null && !fm.getCaptain().isDefault())
                         ? fm.getCaptain()
                         : null;
-                if (resolvedPerson == null) {
+                if (resolvedPerson == null && liveFlagShip != null
+                        && liveFlagShip.getCaptain() != null && !liveFlagShip.getCaptain().isDefault()) {
+                    resolvedPerson = liveFlagShip.getCaptain();
+                }
+                if (resolvedPerson == null && alpha && playerGroup != null
+                        && playerGroup.otc != null && playerGroup.otc.person != null
+                        && DivisionOtcCommandManager.isAlphaCoreOfficer(playerGroup.otc.person)) {
+                    resolvedPerson = playerGroup.otc.person;
+                }
+                if (resolvedPerson == null && !alpha) {
                     try {
                         if (Global.getSector() != null && Global.getSector().getPlayerPerson() != null) {
                             resolvedPerson = Global.getSector().getPlayerPerson();
@@ -238,20 +252,22 @@ public final class FleetCommandPanel {
                         ? resolvedPerson.getNameString().trim()
                         : (playerGroup != null && playerGroup.otc != null && playerGroup.otc.commanderName != null
                         ? playerGroup.otc.commanderName
-                        : "Fleet Commander");
+                        : (alpha ? "Convergence OTC" : "Fleet Commander"));
                 String flagshipName = (fm != null && fm.getShipName() != null && !fm.getShipName().trim().isEmpty())
                         ? fm.getShipName().trim()
-                        : "FLAGSHIP";
+                        : (liveFlagShip != null && liveFlagShip.getName() != null && !liveFlagShip.getName().trim().isEmpty()
+                        ? liveFlagShip.getName().trim()
+                        : "FLAGSHIP");
                 String hullClassName = (fm != null && fm.getHullSpec() != null
                         && fm.getHullSpec().getHullNameWithDashClass() != null)
                         ? fm.getHullSpec().getHullNameWithDashClass()
                         : "Command Hull";
-                String candidatePortrait = (resolvedPerson != null && resolvedPerson.getPortraitSprite() != null
-                        && !resolvedPerson.getPortraitSprite().trim().isEmpty())
-                        ? resolvedPerson.getPortraitSprite().trim()
-                        : DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_SPRITE;
-                if (alpha) candidatePortrait = DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_SPRITE;
+                String candidatePortrait = DivisionOtcCommandManager.resolveDynamicOtcPortrait(
+                        resolvedPerson, fm, liveFlagShip, playerGroup, alpha);
                 portraitSpritePathRef[0] = candidatePortrait;
+                DivisionNomenclature.ConvergenceOrigin convOrigin = alpha
+                        ? DivisionNomenclature.resolveConvergenceOrigin(resolvedPerson, fm, liveFlagShip, playerGroup)
+                        : null;
 
                 boolean otcDeployedOrSelected = organizer.isOtcMemberSelectedOrDeployed(engine, fdd, fm, deployedMembers);
                 PermanentDivisionManager.FleetDoctrineConfig doc = PermanentDivisionManager.getFleetDoctrine();
@@ -272,6 +288,9 @@ public final class FleetCommandPanel {
                         : -1;
                 String layoutKey = (fm != null ? fm.getId() : "null")
                         + "|" + alpha
+                        + "|" + String.format(Locale.ROOT, "%.2f", convAspect)
+                        + "|" + candidatePortrait
+                        + "|" + (convOrigin != null ? convOrigin.name() : "STD")
                         + "|" + otcDeployedOrSelected
                         + "|" + commanderName
                         + "|" + flagshipName
@@ -305,8 +324,11 @@ public final class FleetCommandPanel {
                     if (stdTitlePosRef[0] != null) stdTitlePosRef[0].setSize(safeLabelBoxW, 0f).inTL(textLeftX, 0f);
                     if (stdTitleLine2PosRef[0] != null) stdTitleLine2PosRef[0].setSize(safeLabelBoxW, 0f).inTL(textLeftX, 0f);
 
-                    String prefix = "ORDO COGITATOR/";
-                    String masterWord = "MASTER";
+                    DivisionNomenclature.ConvergenceOrigin effOrigin = (convOrigin != null)
+                            ? convOrigin
+                            : DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR;
+                    String prefix = effOrigin.prefixWithSlash;
+                    String masterWord = effOrigin.jitterWord;
                     String shipLine = flagshipName.toUpperCase(Locale.ROOT);
                     float effTitleTopY = topBarH + 6f;
                     if (prePosRef[0] != null) prePosRef[0].setSize(safeLabelBoxW, 14f).inTL(textLeftX, effTitleTopY);
@@ -386,8 +408,16 @@ public final class FleetCommandPanel {
                 } else {
                     personality = "Steady";
                 }
+                boolean distinctAiCommanderName = alpha
+                        && commanderName != null
+                        && !commanderName.trim().isEmpty()
+                        && !"Alpha Core".equalsIgnoreCase(commanderName.trim())
+                        && !"Convergence OTC".equalsIgnoreCase(commanderName.trim())
+                        && !"Fleet Commander".equalsIgnoreCase(commanderName.trim());
                 String flagshipLine = alpha
-                        ? hullClassName
+                        ? (distinctAiCommanderName
+                        ? String.format(Locale.ROOT, "%s (%s)", commanderName.trim(), hullClassName)
+                        : hullClassName)
                         : String.format(Locale.ROOT, "%s (%s)", flagshipName, hullClassName);
                 String profileLine;
                 if (!otcDeployedOrSelected) {

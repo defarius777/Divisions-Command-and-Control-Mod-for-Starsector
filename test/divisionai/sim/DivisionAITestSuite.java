@@ -118,6 +118,7 @@ public class DivisionAITestSuite {
         testDeploymentSoftLockHardeningAndRc9Compatibility();
         testWarroomOrderObedienceSpacingAndCaptainSeamSuite();
         testSingleCapperCaptureVsAssaultAndTaskGroupOtcSuite();
+        testAdvancedGunneryControlAndThirdPartyShipAiWrapperSuite();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -13488,5 +13489,409 @@ public class DivisionAITestSuite {
                         captureRefusedSuicide, minCaptureApproachDist, assaultAdoptedImmediately, assaultProtects89PctOverload,
                         offAxisDiscountedOk, offAxisRawRatio, offAxisTheaterRatio, offAxisPhase,
                         inTheaterCoupledOk, coupledTheaterRatio, coupledPhase, zeroOtcIdleOk));
+    }
+
+    private interface SimInternalEngineAiMarker {}
+
+    private static final class SimEngineShipAiWrapper implements com.fs.starfarer.api.combat.ShipAIPlugin, SimInternalEngineAiMarker {
+        final com.fs.starfarer.api.combat.ShipAIPlugin inner;
+
+        SimEngineShipAiWrapper(com.fs.starfarer.api.combat.ShipAIPlugin inner) {
+            this.inner = inner;
+        }
+
+        @Override public void setDoNotFireDelay(float amount) { inner.setDoNotFireDelay(amount); }
+        @Override public void forceCircumstanceEvaluation() { inner.forceCircumstanceEvaluation(); }
+        @Override public void advance(float amount) { inner.advance(amount); }
+        @Override public boolean needsRefit() { return inner.needsRefit(); }
+        @Override public com.fs.starfarer.api.combat.ShipwideAIFlags getAIFlags() { return inner.getAIFlags(); }
+        @Override public void cancelCurrentManeuver() { inner.cancelCurrentManeuver(); }
+        @Override public com.fs.starfarer.api.combat.ShipAIConfig getConfig() { return inner.getConfig(); }
+        @Override public void setTargetOverride(com.fs.starfarer.api.combat.ShipAPI target) { inner.setTargetOverride(target); }
+    }
+
+    /**
+     * Exact bytecode reproduction of Advanced Gunnery Control 1.20.0's {@code CustomShipAI}:
+     * delegates {@code getConfig()}/{@code getAIFlags()} directly to {@code baseAI}, and wraps
+     * {@code advance}, {@code forceCircumstanceEvaluation}, {@code cancelCurrentManeuver}, {@code needsRefit},
+     * and {@code setDoNotFireDelay} with {@code ship.setShipAI(baseAI) -> baseAI.op() -> ship.setShipAI(this)}
+     * (which allocates a fresh {@code Ship$ShipAIWrapper} on {@code ship} every call!).
+     */
+    private static final class MockAgcCustomShipAI implements com.fs.starfarer.api.combat.ShipAIPlugin {
+        final com.fs.starfarer.api.combat.ShipAIPlugin baseAI;
+        final com.fs.starfarer.api.combat.ShipAPI ship;
+        int advanceCount = 0;
+
+        MockAgcCustomShipAI(com.fs.starfarer.api.combat.ShipAIPlugin baseAI, com.fs.starfarer.api.combat.ShipAPI ship) {
+            this.baseAI = baseAI;
+            this.ship = ship;
+        }
+
+        @Override
+        public void advance(float dt) {
+            advanceCount++;
+            ship.giveCommand(com.fs.starfarer.api.combat.ShipCommand.TOGGLE_AUTOFIRE, null, 0);
+            ship.setShipAI(baseAI);
+            baseAI.advance(dt);
+            ship.setShipAI(this);
+        }
+
+        @Override
+        public void forceCircumstanceEvaluation() {
+            ship.setShipAI(baseAI);
+            baseAI.forceCircumstanceEvaluation();
+            ship.setShipAI(this);
+        }
+
+        @Override
+        public void cancelCurrentManeuver() {
+            ship.setShipAI(baseAI);
+            baseAI.cancelCurrentManeuver();
+            ship.setShipAI(this);
+        }
+
+        @Override
+        public void setDoNotFireDelay(float amount) {
+            ship.setShipAI(baseAI);
+            baseAI.setDoNotFireDelay(amount);
+            ship.setShipAI(this);
+        }
+
+        @Override
+        public boolean needsRefit() {
+            ship.setShipAI(baseAI);
+            boolean r = baseAI.needsRefit();
+            ship.setShipAI(this);
+            return r;
+        }
+
+        @Override public com.fs.starfarer.api.combat.ShipwideAIFlags getAIFlags() { return baseAI.getAIFlags(); }
+        @Override public com.fs.starfarer.api.combat.ShipAIConfig getConfig() { return baseAI.getConfig(); }
+        @Override public void setTargetOverride(com.fs.starfarer.api.combat.ShipAPI target) { baseAI.setTargetOverride(target); }
+    }
+
+    private static final class MockRootBasicShipAI implements com.fs.starfarer.api.combat.ShipAIPlugin, SimInternalEngineAiMarker {
+        final com.fs.starfarer.api.combat.ShipwideAIFlags flags;
+        final com.fs.starfarer.api.combat.ShipAIConfig config = new com.fs.starfarer.api.combat.ShipAIConfig();
+        com.fs.starfarer.api.combat.ShipAPI ownerShip;
+        int advanceCount = 0;
+        int forceEvalCount = 0;
+
+        MockRootBasicShipAI(com.fs.starfarer.api.combat.ShipwideAIFlags flags) {
+            this.flags = flags;
+        }
+
+        @Override public void setDoNotFireDelay(float amount) {}
+        @Override public void forceCircumstanceEvaluation() {
+            forceEvalCount++;
+            // Matches vanilla BasicShipAI: queries ship.getAIFlags() & getConfig() inside forceCircumstanceEvaluation!
+            if (ownerShip != null) {
+                ownerShip.getAIFlags();
+                if (ownerShip.getShipAI() != null) ownerShip.getShipAI().getConfig();
+            }
+        }
+        @Override public void advance(float amount) { advanceCount++; }
+        @Override public boolean needsRefit() { return false; }
+        @Override public com.fs.starfarer.api.combat.ShipwideAIFlags getAIFlags() { return flags; }
+        @Override public void cancelCurrentManeuver() {
+            // Matches vanilla BasicShipAI: queries ship.getAIFlags() inside cancelCurrentManeuver!
+            if (ownerShip != null) {
+                ownerShip.getAIFlags();
+            }
+        }
+        @Override public com.fs.starfarer.api.combat.ShipAIConfig getConfig() { return config; }
+        @Override public void setTargetOverride(com.fs.starfarer.api.combat.ShipAPI target) {}
+    }
+
+    /**
+     * Scenario 48: Advanced Gunnery Control ({@code CustomShipAI} + {@code Ship$ShipAIWrapper}) Bidirectional
+     * Wrapping, Mid-Battle GUI Re-Application & StackOverflowError Cycle Immunity.
+     */
+    private static void testAdvancedGunneryControlAndThirdPartyShipAiWrapperSuite() {
+        System.out.println("\n--- Scenario 48: Advanced Gunnery Control (CustomShipAI) & Ship$ShipAIWrapper Cycle Immunity ---");
+        divisionai.ShipCaptainAI.resetForNewBattle();
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        CommanderProfile eCmdr = new CommanderProfile(null, "aggressive");
+        BattleGroupState pGroup = new BattleGroupState(0, pCmdr);
+        BattleGroupState eGroup = new BattleGroupState(1, eCmdr);
+        DivisionState pDiv = new DivisionState("p_agc_div", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Cruiser Div 1", pCmdr);
+        DivisionState eDiv = new DivisionState("e_agc_div", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy Cruiser Div", eCmdr);
+        pGroup.divisions.add(pDiv);
+        eGroup.divisions.add(eDiv);
+
+        SimArena arena = new SimArena("48. AGC CustomShipAI Compatibility",
+                "Bidirectional CustomShipAI <-> ShipCaptainAI coexistence with zero StackOverflowError", pGroup, eGroup);
+
+        SimShipState sA = arena.addShip(pDiv, "agc_cru_a", "HSS Eagle", "eagle", HullSize.CRUISER, -200f, -600f, 110f, 1400f, 14, 0);
+        SimShipState sB = arena.addShip(pDiv, "agc_cru_b", "HSS Champion", "champion", HullSize.CRUISER, 200f, -600f, 100f, 1400f, 16, 0);
+        arena.addShip(eDiv, "agc_en_1", "Enemy Dominator", "dominator", HullSize.CRUISER, 0f, 900f, 70f, 1300f, 16, 0);
+
+        // Wrap sA and sB in ShipAPI proxies whose setShipAI matches vanilla Ship.setShipAI(ShipAIPlugin) 1:1
+        // (allocates a fresh SimEngineShipAiWrapper whenever plugin is not an internal engine AI)!
+        final com.fs.starfarer.api.combat.ShipAIPlugin[] slotA = new com.fs.starfarer.api.combat.ShipAIPlugin[1];
+        final com.fs.starfarer.api.combat.ShipAIPlugin[] slotB = new com.fs.starfarer.api.combat.ShipAIPlugin[1];
+        final int[] autofireCmdCountA = new int[]{0};
+        final int[] autofireCmdCountB = new int[]{0};
+
+        com.fs.starfarer.api.combat.ShipAPI shipA = (com.fs.starfarer.api.combat.ShipAPI) java.lang.reflect.Proxy.newProxyInstance(
+                com.fs.starfarer.api.combat.ShipAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.ShipAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getShipAI".equals(n)) return slotA[0];
+                    if ("getAIFlags".equals(n)) {
+                        // Exact vanilla Ship.getAIFlags() -> OO0O.super.super -> Ship$ShipAIWrapper.getAIFlags() delegation!
+                        return slotA[0] != null ? slotA[0].getAIFlags() : sA.proxy.getAIFlags();
+                    }
+                    if ("setShipAI".equals(n)) {
+                        com.fs.starfarer.api.combat.ShipAIPlugin arg =
+                                (a != null && a.length > 0) ? (com.fs.starfarer.api.combat.ShipAIPlugin) a[0] : null;
+                        slotA[0] = (arg == null || arg instanceof SimInternalEngineAiMarker)
+                                ? arg
+                                : new SimEngineShipAiWrapper(arg);
+                        return null;
+                    }
+                    if ("giveCommand".equals(n) && a != null && a.length > 0
+                            && a[0] == com.fs.starfarer.api.combat.ShipCommand.TOGGLE_AUTOFIRE) {
+                        autofireCmdCountA[0]++;
+                    }
+                    return m.invoke(sA.proxy, a);
+                });
+
+        com.fs.starfarer.api.combat.ShipAPI shipB = (com.fs.starfarer.api.combat.ShipAPI) java.lang.reflect.Proxy.newProxyInstance(
+                com.fs.starfarer.api.combat.ShipAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.ShipAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getShipAI".equals(n)) return slotB[0];
+                    if ("getAIFlags".equals(n)) {
+                        // Exact vanilla Ship.getAIFlags() -> OO0O.super.super -> Ship$ShipAIWrapper.getAIFlags() delegation!
+                        return slotB[0] != null ? slotB[0].getAIFlags() : sB.proxy.getAIFlags();
+                    }
+                    if ("setShipAI".equals(n)) {
+                        com.fs.starfarer.api.combat.ShipAIPlugin arg =
+                                (a != null && a.length > 0) ? (com.fs.starfarer.api.combat.ShipAIPlugin) a[0] : null;
+                        slotB[0] = (arg == null || arg instanceof SimInternalEngineAiMarker)
+                                ? arg
+                                : new SimEngineShipAiWrapper(arg);
+                        return null;
+                    }
+                    if ("giveCommand".equals(n) && a != null && a.length > 0
+                            && a[0] == com.fs.starfarer.api.combat.ShipCommand.TOGGLE_AUTOFIRE) {
+                        autofireCmdCountB[0]++;
+                    }
+                    return m.invoke(sB.proxy, a);
+                });
+
+        MockRootBasicShipAI rootA = new MockRootBasicShipAI(sA.proxy.getAIFlags());
+        MockRootBasicShipAI rootB = new MockRootBasicShipAI(sB.proxy.getAIFlags());
+        rootA.ownerShip = shipA;
+        rootB.ownerShip = shipB;
+        shipA.setShipAI(rootA);
+        shipB.setShipAI(rootB);
+
+        pDiv.members.clear();
+        pDiv.members.add(shipA);
+        pDiv.members.add(shipB);
+        pDiv.flagship = shipA;
+
+        // --- Case 1 (Exact user crash log!): ShipCaptainAI installs first on shipA, THEN AGC wraps shipA.getShipAI() ---
+        // And on shipB: AGC wraps shipB FIRST, THEN ShipCaptainAI installs on top of AGC!
+        MockAgcCustomShipAI agcB1 = new MockAgcCustomShipAI(shipB.getShipAI(), shipB);
+        shipB.setShipAI(agcB1);
+
+        divisionai.ShipCaptainAI.syncBattleContextAndInstall(arena.engineProxy, pGroup, null, eGroup);
+
+        // Now AGC's assignShipModes / forceAutofire runs on shipA AFTER ShipCaptainAI is already installed!
+        MockAgcCustomShipAI agcA = new MockAgcCustomShipAI(shipA.getShipAI(), shipA);
+        shipA.setShipAI(agcA);
+
+        MockAgcCustomShipAI agcB2 = null;
+        boolean zeroCrash = true;
+        try {
+            for (int f = 0; f < 60; f++) {
+                arena.elapsedTime += (1f / 60f);
+                if (f % 6 == 0) {
+                    // C2 10 Hz sync — previously formed ShipCaptainAI <-> CustomShipAI cycle here!
+                    divisionai.ShipCaptainAI.syncBattleContextAndInstall(arena.engineProxy, pGroup, null, eGroup);
+                    shipA.getShipAI().forceCircumstanceEvaluation();
+                    shipB.getShipAI().forceCircumstanceEvaluation();
+                    shipB.getShipAI().cancelCurrentManeuver();
+                }
+                shipA.getShipAI().getConfig();
+                shipB.getShipAI().getConfig();
+                shipA.getShipAI().advance(1f / 60f);
+                shipB.getShipAI().advance(1f / 60f);
+            }
+
+            // --- Case 2: Mid-battle player opens AGC 'J' GUI on shipB (where ShipCaptainAI was outer) and applies new modes! ---
+            agcB2 = new MockAgcCustomShipAI(shipB.getShipAI(), shipB);
+            shipB.setShipAI(agcB2);
+            for (int f = 0; f < 30; f++) {
+                arena.elapsedTime += (1f / 60f);
+                if (f % 6 == 0) {
+                    divisionai.ShipCaptainAI.syncBattleContextAndInstall(arena.engineProxy, pGroup, null, eGroup);
+                }
+                shipA.getShipAI().advance(1f / 60f);
+                shipB.getShipAI().advance(1f / 60f);
+            }
+
+            // --- Case 3: Autopilot reset on shipA with a brand-new BasicShipAI ---
+            MockRootBasicShipAI rootA2 = new MockRootBasicShipAI(sA.proxy.getAIFlags());
+            shipA.setShipAI(rootA2);
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(arena.engineProxy, pGroup, null, eGroup);
+            shipA.getShipAI().advance(1f / 60f);
+            if (rootA2.advanceCount != 1) {
+                zeroCrash = false;
+            }
+        } catch (Throwable t) {
+            zeroCrash = false;
+            t.printStackTrace();
+        }
+
+        int agcB2Advances = (agcB2 != null) ? agcB2.advanceCount : -1;
+        boolean orderACoexistOk = (agcA.advanceCount == 90) && (rootA.advanceCount == 90) && (autofireCmdCountA[0] == 90);
+        boolean orderBCoexistOk = (agcB1.advanceCount == 90) && (agcB2Advances == 30)
+                && (rootB.advanceCount == 90) && (autofireCmdCountB[0] >= 90);
+        divisionai.ShipCaptainAI.resetForNewBattle();
+
+        check(zeroCrash && orderACoexistOk && orderBCoexistOk,
+                "Advanced Gunnery Control (CustomShipAI) & Ship$ShipAIWrapper Bidirectional Coexistence (Zero StackOverflowError Cycle)",
+                String.format(Locale.ROOT,
+                        "zeroCrash=%b, orderA=[agc=%d,root=%d,afCmd=%d], orderB=[agc1=%d,agc2=%d,root=%d,afCmd=%d]",
+                        zeroCrash, agcA.advanceCount, rootA.advanceCount, autofireCmdCountA[0],
+                        agcB1.advanceCount, agcB2Advances, rootB.advanceCount, autofireCmdCountB[0]));
+
+        // --- Modded Convergence OTC Eligibility, Dynamic Portrait & Origin Nomenclature Suite ---
+        com.fs.starfarer.api.characters.PersonAPI sierra = createMockAiCorePerson(
+                "sotf_sierracore_officer", "Sierra", "graphics/sotf/portraits/sierra.png", "sotf_sierra_faction", 8);
+        com.fs.starfarer.api.characters.PersonAPI barrow = createMockAiCorePerson(
+                "sotf_ichip_barrow", "Dauntless-Annex-Barrow", "graphics/sotf/portraits/barrow.png", "sotf_dustkeepers", 8);
+        com.fs.starfarer.api.characters.PersonAPI primordial = createMockAiCorePerson(
+                "rat_primordial_core", "Primordial Core", "graphics/portraits/cores/rat_primordial_core.png", "independent", 7);
+        com.fs.starfarer.api.characters.PersonAPI exoProc = createMockAiCorePerson(
+                "rat_exo_processor", "Exo-Processor", "graphics/portraits/cores/rat_exo_processor.png", "independent", 7);
+        com.fs.starfarer.api.characters.PersonAPI theta = createMockAiCorePerson(
+                "theta_core", "Theta Core", "graphics/portraits/theta_core.png", "independent", 7);
+        com.fs.starfarer.api.characters.PersonAPI archdaemon = createMockAiCorePerson(
+                "tahlan_archdaemoncore", "Archdaemon Core", "graphics/tahlan/portraits/archdaemon.png", "tahlan_legioinfernalis", 7);
+        com.fs.starfarer.api.characters.PersonAPI crownNeuko = createMockAiCorePerson(
+                "uaf_crown_princess_core", "Crown Princess Type Neuko", "graphics/uaf/portraits/neuko_t3.png", "uaf", 6);
+        com.fs.starfarer.api.characters.PersonAPI duskCore = createMockAiCorePerson(
+                "zea_dusk_boss_core", "Heart of the Voidsinger", "graphics/zea/portraits/dusk.png", "knights_of_ludd", 8);
+        com.fs.starfarer.api.characters.PersonAPI smsAlpha = createMockAiCorePerson(
+                "sms_alpha_pseudocore", "Alpha Pseudocore", "graphics/portraits/sms_portrait_alpha_pseudocore.png", "independent", 7);
+
+        // Sub-Alpha cores that MUST NOT qualify for Convergence OTC:
+        com.fs.starfarer.api.characters.PersonAPI betaCore = createMockAiCorePerson(
+                "beta_core", "Beta Core", "graphics/portraits/portrait_ai3b.png", "remnant", 5);
+        com.fs.starfarer.api.characters.PersonAPI daemonSub = createMockAiCorePerson(
+                "tahlan_daemoncore", "Daemon Core", "graphics/tahlan/portraits/daemon.png", "tahlan_legioinfernalis", 5);
+        com.fs.starfarer.api.characters.PersonAPI uafPrincess = createMockAiCorePerson(
+                "uaf_princess_core", "Princess Type Neuko", "graphics/uaf/portraits/neuko_t2.png", "uaf", 5);
+        com.fs.starfarer.api.characters.PersonAPI nightingale = createMockAiCorePerson(
+                "sotf_ichip_nightingale", "Inky-Echo-Nightingale", "graphics/sotf/portraits/nightingale.png", "sotf_dustkeepers", 6);
+        com.fs.starfarer.api.characters.PersonAPI smsCrystalline = createMockAiCorePerson(
+                "sms_crystalline_pseudocore", "Crystalline Pseudocore", "graphics/portraits/sms_cryst.png", "independent", 6);
+
+        boolean moddedEligibleOk = divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(sierra)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(barrow)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(primordial)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(exoProc)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(theta)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(archdaemon)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(crownNeuko)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(duskCore)
+                && divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(smsAlpha);
+        boolean subAlphaRejectedOk = !divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(betaCore)
+                && !divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(daemonSub)
+                && !divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(uafPrincess)
+                && !divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(nightingale)
+                && !divisionai.DivisionOtcCommandManager.isAlphaCoreOfficer(smsCrystalline);
+
+        boolean dynamicPortraitsOk = "graphics/sotf/portraits/sierra.png".equals(
+                divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(sierra, null, null, null, true))
+                && "graphics/sotf/portraits/barrow.png".equals(
+                divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(barrow, null, null, null, true))
+                && "graphics/portraits/cores/rat_primordial_core.png".equals(
+                divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(primordial, null, null, null, true))
+                && "graphics/uaf/portraits/neuko_t3.png".equals(
+                divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(crownNeuko, null, null, null, true))
+                && "graphics/portraits/portrait_ai2b.png".equals(
+                divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(null, null, null, null, true));
+
+        boolean originsOk = divisionai.DivisionNomenclature.resolveConvergenceOrigin(sierra, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.PHASE_CONCORD
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(barrow, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.DUSTKEEPER_WARMIND
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(primordial, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.ABYSSAL_LOCUS
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(exoProc, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.EXOTECH_PROCESSOR
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(theta, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.NEURAL_IMPRINT
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(archdaemon, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.HEL_ARCHDAEMON
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(crownNeuko, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.AURORAN_SYNCORE
+                && divisionai.DivisionNomenclature.resolveConvergenceOrigin(smsAlpha, null, null, null)
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.GENERIC_CONVERGENCE;
+
+        float defaultAspect = divisionai.DivisionAISettings.getConvergencePortraitAspectRatio();
+        divisionai.DivisionAISettings.testConvergencePortraitAspectOverride =
+                divisionai.DivisionAISettings.ConvergencePortraitAspect.WIDE_172;
+        float wideAspect = divisionai.DivisionAISettings.getConvergencePortraitAspectRatio();
+        divisionai.DivisionAISettings.testConvergencePortraitAspectOverride = null;
+        boolean aspectToggleOk = Math.abs(defaultAspect - 1.0f) < 1e-4f && Math.abs(wideAspect - 1.72f) < 1e-4f;
+
+        check(moddedEligibleOk && subAlphaRejectedOk && dynamicPortraitsOk && originsOk && aspectToggleOk,
+                "Modded Convergence OTC Eligibility, Dynamic Portraits, Origin Nomenclature & 1:1/1.72x LunaSetting",
+                String.format(Locale.ROOT,
+                        "eligible=%b, subRejected=%b, dynPortrait=%b, origins=%b, aspect=[def=%.2f,wide=%.2f]",
+                        moddedEligibleOk, subAlphaRejectedOk, dynamicPortraitsOk, originsOk, defaultAspect, wideAspect));
+    }
+
+    private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(
+            final String coreId,
+            final String name,
+            final String portrait,
+            final String factionId,
+            final int level) {
+        final com.fs.starfarer.api.campaign.FactionAPI fac =
+                (com.fs.starfarer.api.campaign.FactionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.campaign.FactionAPI.class},
+                        (p, m, a) -> "getId".equals(m.getName()) ? factionId : null);
+        final com.fs.starfarer.api.characters.MutableCharacterStatsAPI stats =
+                (com.fs.starfarer.api.characters.MutableCharacterStatsAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.characters.MutableCharacterStatsAPI.class},
+                        (p, m, a) -> {
+                            if ("getLevel".equals(m.getName())) return level;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            if (rt == boolean.class) return false;
+                            return null;
+                        });
+        return (com.fs.starfarer.api.characters.PersonAPI) java.lang.reflect.Proxy.newProxyInstance(
+                DivisionAITestSuite.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.characters.PersonAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getAICoreId".equals(n)) return coreId;
+                    if ("isAICore".equals(n)) return true;
+                    if ("isDefault".equals(n)) return false;
+                    if ("isPlayer".equals(n)) return false;
+                    if ("getNameString".equals(n)) return name;
+                    if ("getPortraitSprite".equals(n)) return portrait;
+                    if ("getFaction".equals(n)) return fac;
+                    if ("getStats".equals(n)) return stats;
+                    Class<?> rt = m.getReturnType();
+                    if (rt == boolean.class) return false;
+                    if (rt == int.class) return 0;
+                    if (rt == float.class) return 0f;
+                    return null;
+                });
     }
 }

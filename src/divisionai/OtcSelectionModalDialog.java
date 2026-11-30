@@ -411,7 +411,7 @@ public final class OtcSelectionModalDialog {
         final CustomPanelAPI[] cardRef = new CustomPanelAPI[1];
         final float portraitH = 58f;
         final float portraitW = cand.alphaCore
-                ? Math.min(104f, portraitH * DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_STRETCH_ASPECT)
+                ? Math.min(104f, portraitH * DivisionAISettings.getConvergencePortraitAspectRatio())
                 : portraitH;
         final float portraitTopY = 4f;
 

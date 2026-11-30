@@ -26,6 +26,9 @@ divai_tsfc_graphics_quality,T-S-F-C Graphics Quality,Radio,High,"High, Low","Ren
 divai_tsfc_mini_ship_sprites,T-S-F-C Mini Ship Sprites,Boolean,true,,"When any T-S-F-C overlay is active on the Tactical Map (Tab), replace regular command ship sprites with true-scale mini ship silhouettes rendered on top of T-S-F-C.",,,
 divai_tsfc_warroom_opacity_pct,T-S-F-C Warroom Opacity,Int,100,,"Opacity scale for Time, Space, Firepower, and Convergence overlays on the Tactical Map (Tab).",5,150,
 divai_tsfc_battle_opacity_pct,T-S-F-C Captain / Camera Feed Opacity,Int,24,,"Opacity scale for Time, Space, Firepower, and Convergence overlays in the Captaincy and Camera Feed (F) views.",0,100,
+divai_convergence_portrait_aspect,Convergence OTC Portrait,Radio,1:1,"1:1, 1.72x","Aspect ratio for Convergence OTC portraits in the Deployment Fleet Command bar and OTC selector:
+- 1:1: Standard square portrait aspect ratio.
+- 1.72x: Wide stretched cogitator portrait aspect ratio.",,,
 ,,,,,,,,
 divai_musicHeader,Battle Music,Header,Battle Music,,,,,
 divai_enable_battle_music,Enable Dynamic Battle Music,Boolean,true,,"Enable layered combat music (ambient base layer plus dynamic faction combat tracks).",,,

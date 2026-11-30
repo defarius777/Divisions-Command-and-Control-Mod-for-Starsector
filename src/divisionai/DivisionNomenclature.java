@@ -51,6 +51,168 @@ public final class DivisionNomenclature {
     public static final String THREAT_OTC_TITLE = "INTERDICTORATE PROACT: UNFABRICATE";
     public static final String ABYSSAL_ERROR_TEXT = "ERROR";
 
+    /**
+     * Origin-specific Convergence OTC header pair ({@code "<PREFIX>/<JITTER_WORD>"}) so non-Tri-Tachyon
+     * synthetic/transcendent minds do not display Tri-Tachyon's Remnant-specific {@code ORDO COGITATOR/MASTER}.
+     */
+    public enum ConvergenceOrigin {
+        REMNANT_COGITATOR("ORDO COGITATOR/", "MASTER"),
+        DERELICT_WARDEN("DERELICT COMMAND/", "WARDEN"),
+        OMEGA_NEXUS("OMEGA NEXUS/", "PRIME"),
+        THREAT_PROACT("INTERDICTORATE PROACT/", "UNFABRICATE"),
+        DUSTKEEPER_WARMIND("WARMIND NETWORK/", "ANNEX"),
+        PHASE_CONCORD("PHASE CONCORD/", "PRIME"),
+        AURORAN_SYNCORE("AUTOMATA SYNCORE/", "PRIME"),
+        EXOTECH_PROCESSOR("EXOTECH PROCESSOR/", "PRIME"),
+        HEL_ARCHDAEMON("HEL NETWORK/", "ARCHDAEMON"),
+        ROSENRITTER_CORE("SILBERHERZ/", "CONTROL"),
+        ABYSSAL_LOCUS("ABYSSAL NEXUS/", "LOCUS"),
+        NEURAL_IMPRINT("NEURAL NEXUS/", "PRIME"),
+        GENERIC_CONVERGENCE("CONVERGENCE NEXUS/", "MASTER");
+
+        public final String prefixWithSlash;
+        public final String jitterWord;
+
+        ConvergenceOrigin(String prefixWithSlash, String jitterWord) {
+            this.prefixWithSlash = prefixWithSlash;
+            this.jitterWord = jitterWord;
+        }
+
+        public String fullHeaderPrefix() {
+            return prefixWithSlash + jitterWord;
+        }
+    }
+
+    public static ConvergenceOrigin resolveConvergenceOrigin(
+            com.fs.starfarer.api.characters.PersonAPI person,
+            FleetMemberAPI member,
+            ShipAPI ship,
+            DivisionModel.BattleGroupState group) {
+        String coreId = (person != null && person.getAICoreId() != null)
+                ? person.getAICoreId().trim().toLowerCase(Locale.ROOT)
+                : "";
+        String personFaction = (person != null && person.getFaction() != null && person.getFaction().getId() != null)
+                ? person.getFaction().getId().trim().toLowerCase(Locale.ROOT)
+                : "";
+        String personId = (person != null && person.getId() != null)
+                ? person.getId().trim().toLowerCase(Locale.ROOT)
+                : "";
+        String portrait = (person != null && person.getPortraitSprite() != null)
+                ? person.getPortraitSprite().trim().toLowerCase(Locale.ROOT)
+                : "";
+        String groupFaction = (group != null && group.factionId != null)
+                ? group.factionId.trim().toLowerCase(Locale.ROOT)
+                : "";
+        String rankPost = "";
+        if (person != null) {
+            String r = person.getRankId() != null ? person.getRankId() : "";
+            String p = person.getPostId() != null ? person.getPostId() : "";
+            rankPost = (r + " " + p).toLowerCase(Locale.ROOT);
+        }
+
+        java.util.Collection<String> hullMods = null;
+        try {
+            if (member != null && member.getVariant() != null) {
+                hullMods = member.getVariant().getHullMods();
+            } else if (ship != null && ship.getVariant() != null) {
+                hullMods = ship.getVariant().getHullMods();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 1. Threat Swarm
+        if ("threat".equals(groupFaction) || "threat".equals(personFaction)
+                || (group != null && group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM)) {
+            return ConvergenceOrigin.THREAT_PROACT;
+        }
+
+        // 2. Omega / Tesseract
+        if ("omega_core".equals(coreId) || coreId.startsWith("omega_core")
+                || "jdp_omega_core".equals(coreId)
+                || "omega".equals(personFaction) || "omega".equals(groupFaction)) {
+            return ConvergenceOrigin.OMEGA_NEXUS;
+        }
+
+        // 3. Secrets of the Frontier — Sierra / Project SIREN / Eidolon Phase Concord
+        if (coreId.startsWith("sotf_sierra") || coreId.startsWith("sotf_projectsiren")
+                || "sotf_sierra_faction".equals(personFaction)
+                || personId.startsWith("sotf_sierra") || personId.startsWith("sotf_eidolon")
+                || rankPost.contains("sotf_post_sierra") || rankPost.contains("sotf_post_eidolon")
+                || hasAnyHullMod(hullMods, "sotf_sierrasconcord", "sotf_sirensconcord", "sotf_eidolonsconcord")) {
+            return ConvergenceOrigin.PHASE_CONCORD;
+        }
+
+        // 4. Secrets of the Frontier — Dustkeeper Contingency Warminds (Annex, Barrow, Seraph, Courser, Haven)
+        if (personFaction.startsWith("sotf_dustkeepers")
+                || groupFaction.startsWith("sotf_dustkeepers")
+                || coreId.startsWith("sotf_ichip_")
+                || personId.startsWith("sotf_barrow") || personId.startsWith("sotf_seraph")
+                || personId.startsWith("sotf_courser") || personId.startsWith("sotf_haven")
+                || portrait.contains("sotf_dustkeepers") || portrait.contains("/barrow")
+                || portrait.contains("/courser") || portrait.contains("/haven")) {
+            return ConvergenceOrigin.DUSTKEEPER_WARMIND;
+        }
+
+        // 5. United Aurora Federation — Automata Neuko / Supercap Syncore
+        if (coreId.startsWith("uaf_") || "uaf".equals(personFaction)
+                || portrait.contains("uaf_neuko")
+                || hasAnyHullMod(hullMods, "uaf_supercap_core_slv", "uaf_supercap_core_novaeria")) {
+            return ConvergenceOrigin.AURORAN_SYNCORE;
+        }
+
+        // 6. Tahlan Shipworks — Legio Archdaemon & Rosenritter Silberherz
+        if ("tahlan_archdaemoncore".equals(coreId) || portrait.contains("tahlan_archdaemon")) {
+            return ConvergenceOrigin.HEL_ARCHDAEMON;
+        }
+        if (hasAnyHullMod(hullMods, "tahlan_silberherz")) {
+            return ConvergenceOrigin.ROSENRITTER_CORE;
+        }
+
+        // 7. Random Assortment of Things — Exotech vs Abyssal vs Neural
+        if ("rat_exo_processor".equals(coreId)) {
+            return ConvergenceOrigin.EXOTECH_PROCESSOR;
+        }
+        if ("rat_chronos_core".equals(coreId) || "rat_cosmos_core".equals(coreId)
+                || "rat_seraph_core".equals(coreId) || "rat_primordial_core".equals(coreId)
+                || "zea_dusk_boss_core".equals(coreId) || "zea_dawn_boss_core".equals(coreId)
+                || "sms_amorphous_pseudocore".equals(coreId) || "sms_amorphous_core".equals(coreId)
+                || "dweller".equals(personFaction) || "dweller".equals(groupFaction)) {
+            return ConvergenceOrigin.ABYSSAL_LOCUS;
+        }
+
+        // 8. Uploaded / Neural Imprint Cores (AoTD Project Charon Theta Core, KoL Project Elysia, RAT Neuro Core)
+        if ("theta_core".equals(coreId) || "zea_elysia_boss_core".equals(coreId) || "rat_neuro_core".equals(coreId)) {
+            return ConvergenceOrigin.NEURAL_IMPRINT;
+        }
+
+        // 9. Domain Explorarium Derelict Automated Warden
+        if ("derelict".equals(personFaction) || "derelict".equals(groupFaction)) {
+            return ConvergenceOrigin.DERELICT_WARDEN;
+        }
+
+        // 10. Tri-Tachyon / Remnant / Vanilla Alpha Core
+        if ("alpha_core".equals(coreId)
+                || "remnant".equals(personFaction) || "tritachyon".equals(personFaction)
+                || "remnant".equals(groupFaction) || "tritachyon".equals(groupFaction)
+                || portrait.contains("portrait_ai2")) {
+            return ConvergenceOrigin.REMNANT_COGITATOR;
+        }
+
+        // 11. Any other modded Convergence AI core/hullmod
+        return ConvergenceOrigin.GENERIC_CONVERGENCE;
+    }
+
+    private static boolean hasAnyHullMod(java.util.Collection<String> hullMods, String... targets) {
+        if (hullMods == null || hullMods.isEmpty() || targets == null) return false;
+        for (String hm : hullMods) {
+            if (hm == null) continue;
+            for (String t : targets) {
+                if (t.equalsIgnoreCase(hm)) return true;
+            }
+        }
+        return false;
+    }
+
     public enum NomenclatureCategory {
         HUMAN_NAVAL("Human Naval Standard"),
         POST_AI_WAR("Post-AI War AI (ORDO COGITATOR/MASTER / UNKNOWN)"),
@@ -692,7 +854,12 @@ public final class DivisionNomenclature {
                 return custom;
             }
             if (group.useConvergence) {
-                return POST_AI_WAR_OTC_TITLE;
+                com.fs.starfarer.api.characters.PersonAPI otcPerson =
+                        (group.otc != null) ? group.otc.person : null;
+                com.fs.starfarer.api.combat.ShipAPI flag = group.activeFleetFlagship;
+                com.fs.starfarer.api.fleet.FleetMemberAPI flagMember =
+                        (flag != null) ? flag.getFleetMember() : null;
+                return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
             }
             PlayerNamingPreset preset = getPlayerNamingConfig().getPreset();
             if (preset != null && preset.defaultOtcTitle != null && !preset.defaultOtcTitle.isEmpty()) {

@@ -2034,11 +2034,26 @@ public class DivisionDeploymentDialogOrganizer {
             String commanderName,
             String flagshipShipName,
             boolean isAlphaCoreFlagship) {
+        return formatFleetCommandOtcTitle(
+                commanderName,
+                flagshipShipName,
+                isAlphaCoreFlagship,
+                DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR);
+    }
+
+    public static String formatFleetCommandOtcTitle(
+            String commanderName,
+            String flagshipShipName,
+            boolean isAlphaCoreFlagship,
+            DivisionNomenclature.ConvergenceOrigin origin) {
         if (isAlphaCoreFlagship) {
             String shipUpper = (flagshipShipName != null && !flagshipShipName.trim().isEmpty())
                     ? flagshipShipName.trim().toUpperCase(Locale.ROOT)
                     : "OMEGA-NEXUS";
-            return DivisionNomenclature.POST_AI_WAR_OTC_TITLE + ": " + shipUpper;
+            DivisionNomenclature.ConvergenceOrigin eff = (origin != null)
+                    ? origin
+                    : DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR;
+            return eff.fullHeaderPrefix() + ": " + shipUpper;
         }
         String name = (commanderName != null && !commanderName.trim().isEmpty())
                 ? commanderName.trim()
@@ -2096,13 +2111,14 @@ public class DivisionDeploymentDialogOrganizer {
             try {
                 if (flagshipMember.getVariant() != null && flagshipMember.getVariant().getHullMods() != null) {
                     for (String hm : flagshipMember.getVariant().getHullMods()) {
-                        if (hm == null) continue;
-                        String low = hm.toLowerCase(Locale.ROOT);
-                        if (low.contains("alpha_core") || low.contains("aicore_alpha")) {
+                        if (DivisionOtcCommandManager.isConvergenceGradeHullMod(hm)) {
                             return true;
                         }
                     }
                     if (flagshipMember.getVariant().hasHullMod("automated")
+                            && (flagshipMember.getCaptain() == null
+                            || (!DivisionOtcCommandManager.isSubAlphaCoreId(flagshipMember.getCaptain().getAICoreId())
+                            && (flagshipMember.getCaptain().isDefault() || DivisionOtcCommandManager.isAlphaCoreOfficer(flagshipMember.getCaptain()))))
                             && DivisionOtcCommandManager.hasAlphaCoreInPlayerFleet(engine)) {
                         return true;
                     }

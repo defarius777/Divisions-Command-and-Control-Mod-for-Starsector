@@ -142,13 +142,7 @@ public class DivisionOtcCommandManager {
                 this.personalityId = pId;
                 this.personalityDisplay = pDisp;
             }
-            if (this.alphaCore) {
-                this.portraitSpritePath = "graphics/portraits/portrait_ai2b.png";
-            } else if (captain != null && captain.getPortraitSprite() != null && !captain.getPortraitSprite().isEmpty()) {
-                this.portraitSpritePath = captain.getPortraitSprite();
-            } else {
-                this.portraitSpritePath = "graphics/portraits/portrait_generic.png";
-            }
+            this.portraitSpritePath = resolveDynamicOtcPortrait(captain, member, ship, null, this.alphaCore);
             this.assignmentLabel = assignmentLabel;
             this.divisionLeader = divisionLeader;
             this.subordinateInDivision = subordinateInDivision;
@@ -1888,24 +1882,201 @@ public class DivisionOtcCommandManager {
         cachedHasAlphaCoreInPlayerFleet = false;
     }
 
+    private static final String[] CONVERGENCE_CARGO_CORE_IDS = new String[]{
+            "alpha_core", "omega_core", "jdp_omega_core", "theta_core",
+            "sotf_sierracore_officer", "sotf_sierracore", "sotf_projectsiren_core",
+            "sotf_ichip_annex", "sotf_ichip_barrow", "sotf_ichip_barrow_d", "sotf_ichip_seraph",
+            "rat_chronos_core", "rat_cosmos_core", "rat_seraph_core", "rat_primordial_core",
+            "rat_neuro_core", "rat_exo_processor",
+            "zea_dusk_boss_core", "zea_dawn_boss_core", "zea_elysia_boss_core",
+            "tahlan_archdaemoncore", "uaf_crown_princess_core",
+            "sms_alpha_pseudocore", "sms_alpha_k_core", "sms_amorphous_pseudocore", "sms_amorphous_core"
+    };
+
     /**
-     * Strictly defines an "AI-controlled ship" officer as an Alpha Core ("alpha_core") or Omega Core ("omega_core").
-     * Beta cores, Gamma cores, and human officers return false.
+     * Resolves the dynamic portrait sprite path for an OTC commander or Convergence OTC entity:
+     * uses the captain's actual portrait (Omega, Sierra, Dustkeeper Warmind, RAT Abyssal/Neuro/Exo,
+     * KoL Boss Core, Tahlan Archdaemon, UAF Neuko, AoTD Theta, SMS Pseudocore, or Alpha Core),
+     * falling back to live-ship captain, group OTC person, commodity icon, and finally
+     * {@code portrait_ai2b.png} (if Convergence) or {@code portrait_generic.png} (if standard).
+     */
+    public static String resolveDynamicOtcPortrait(
+            PersonAPI captain,
+            FleetMemberAPI member,
+            ShipAPI ship,
+            BattleGroupState group,
+            boolean isConvergence) {
+        if (!isConvergence) {
+            if (captain != null && captain.getPortraitSprite() != null && !captain.getPortraitSprite().trim().isEmpty()) {
+                return captain.getPortraitSprite().trim();
+            }
+            return "graphics/portraits/portrait_generic.png";
+        }
+
+        // 1. Direct captain on member/candidate (skip human player fallback when ship is an automated Convergence hull)
+        String capSprite = extractUsableConvergencePortrait(captain);
+        if (capSprite != null) return capSprite;
+
+        // 2. Live combat ship captain (covers combat hullmods that inject an AI PersonAPI onto ShipAPI)
+        if (ship != null && ship.getCaptain() != captain) {
+            String shipSprite = extractUsableConvergencePortrait(ship.getCaptain());
+            if (shipSprite != null) return shipSprite;
+        }
+
+        // 3. BattleGroup OTC person (if Convergence-grade)
+        if (group != null && group.otc != null && group.otc.person != null && isAlphaCoreOfficer(group.otc.person)) {
+            String grpSprite = extractUsableConvergencePortrait(group.otc.person);
+            if (grpSprite != null) return grpSprite;
+        }
+
+        // 4. CommoditySpec icon fallback when an AI core ID is set without a custom PersonAPI portrait
+        String coreId = (captain != null && captain.getAICoreId() != null)
+                ? captain.getAICoreId().trim()
+                : ((ship != null && ship.getCaptain() != null && ship.getCaptain().getAICoreId() != null)
+                ? ship.getCaptain().getAICoreId().trim()
+                : null);
+        if (coreId != null && !coreId.isEmpty() && !"alpha_core".equalsIgnoreCase(coreId)) {
+            try {
+                if (Global.getSettings() != null && Global.getSettings().getCommoditySpec(coreId) != null) {
+                    String icon = Global.getSettings().getCommoditySpec(coreId).getIconName();
+                    if (icon != null && !icon.trim().isEmpty()) {
+                        return icon.trim();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        return DivisionDeploymentDialogOrganizer.ALPHA_CORE_PORTRAIT_SPRITE;
+    }
+
+    private static String extractUsableConvergencePortrait(PersonAPI p) {
+        if (p == null || p.isDefault()) return null;
+        try {
+            if (p.isPlayer() && !isAlphaCoreOfficer(p)) {
+                return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        String sp = p.getPortraitSprite();
+        if (sp == null) return null;
+        String trimmed = sp.trim();
+        if (trimmed.isEmpty() || trimmed.endsWith("portrait_generic.png") || trimmed.endsWith("portrait_generic_grayscale.png")) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    public static boolean isConvergenceGradeCoreId(String rawCoreId) {
+        if (rawCoreId == null) return false;
+        String c = rawCoreId.trim().toLowerCase(Locale.ROOT);
+        if (c.isEmpty()) return false;
+        for (int i = 0; i < CONVERGENCE_CARGO_CORE_IDS.length; i++) {
+            if (CONVERGENCE_CARGO_CORE_IDS[i].equals(c)) {
+                return true;
+            }
+        }
+        return c.startsWith("omega_core") || "mess_nano".equals(c);
+    }
+
+    public static boolean isSubAlphaCoreId(String rawCoreId) {
+        if (rawCoreId == null) return false;
+        String c = rawCoreId.trim().toLowerCase(Locale.ROOT);
+        if (c.isEmpty()) return false;
+        if ("tahlan_daemoncore".equals(c)
+                || "uaf_courtesan_core".equals(c)
+                || "uaf_princess_core".equals(c)
+                || "sotf_ichip_nightingale".equals(c)
+                || "sms_warped_pseudocore".equals(c)
+                || "sms_crystalline_pseudocore".equals(c)) {
+            return true;
+        }
+        return c.contains("gamma")
+                || c.contains("beta")
+                || c.contains("sliver")
+                || c.contains("echo")
+                || c.contains("courtesan")
+                || c.contains("fractured")
+                || (c.contains("minor") && !c.contains("alpha"));
+    }
+
+    public static boolean isConvergenceGradeHullMod(String rawHullModId) {
+        if (rawHullModId == null) return false;
+        String low = rawHullModId.trim().toLowerCase(Locale.ROOT);
+        if (low.isEmpty() || low.contains("minor") || low.contains("beta") || low.contains("gamma")) {
+            return false;
+        }
+        return low.contains("alpha_core")
+                || low.contains("aicore_alpha")
+                || "sotf_sierrasconcord".equals(low)
+                || "sotf_sirensconcord".equals(low)
+                || "sotf_eidolonsconcord".equals(low)
+                || "uaf_supercap_core_slv".equals(low)
+                || "uaf_supercap_core_novaeria".equals(low)
+                || "tahlan_silberherz".equals(low)
+                || "et_alphasubcore".equals(low)
+                || "et_automatedalphasubcore".equals(low)
+                || "armaa_skymindalpha".equals(low)
+                || "hmi_remmesscore".equals(low);
+    }
+
+    /**
+     * Defines a Convergence-capable AI officer: vanilla Alpha/Omega Cores plus Alpha-equivalent or superior
+     * modded AI cores and synthetic personas (Sierra/SIREN/Eidolon, Dustkeeper Annex/Barrow/Seraph/Courser/Haven,
+     * RAT Chronos/Cosmos/Seraph/Primordial/Neuro/ExoProcessor, KoL Dusk/Dawn/Elysia, Tahlan Archdaemon,
+     * UAF Crown Princess Neuko, AoTD Theta Core, Jaydee Omega Core, SMS Alpha/Amorphous Pseudocores, and
+     * any generic modded {@code isAICore()} officer with {@code $autoPointsMult >= 4x} or {@code level >= 7}).
+     * Sub-Alpha cores (Beta, Gamma, Sliver, Echo, Nightingale, Courtesan, Princess, Daemon, Warped/Crystalline)
+     * and human officers return false.
      */
     public static boolean isAlphaCoreOfficer(PersonAPI person) {
         if (person == null) return false;
+        try {
+            if (person.isPlayer()) return false;
+        } catch (Throwable ignored) {
+        }
         String coreId = person.getAICoreId();
-        if (coreId != null) {
-            String trimmed = coreId.trim().toLowerCase(Locale.ROOT);
-            if ("alpha_core".equals(trimmed)
-                    || "omega_core".equals(trimmed)
-                    || trimmed.startsWith("omega_core")) {
+        if (coreId != null && !coreId.trim().isEmpty()) {
+            if (isSubAlphaCoreId(coreId)) {
+                return false;
+            }
+            if (isConvergenceGradeCoreId(coreId)) {
                 return true;
             }
         }
         try {
-            if (person.getFaction() != null && "omega".equalsIgnoreCase(person.getFaction().getId())) {
+            if (person.getFaction() != null && person.getFaction().getId() != null) {
+                String fid = person.getFaction().getId().trim().toLowerCase(Locale.ROOT);
+                if ("omega".equals(fid) || "sotf_sierra_faction".equals(fid)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            String pid = person.getId() != null ? person.getId().trim().toLowerCase(Locale.ROOT) : "";
+            String post = person.getPostId() != null ? person.getPostId().trim().toLowerCase(Locale.ROOT) : "";
+            if (pid.startsWith("sotf_sierra") || pid.startsWith("sotf_eidolon")
+                    || pid.startsWith("sotf_courser") || pid.startsWith("sotf_haven")
+                    || pid.startsWith("sotf_barrow") || pid.startsWith("sotf_seraph")
+                    || "sotf_post_sierra".equals(post) || "sotf_post_eidolon".equals(post)
+                    || "sotf_post_courser".equals(post)) {
                 return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (person.isAICore() && !isSubAlphaCoreId(coreId)) {
+                if (person.getMemoryWithoutUpdate() != null
+                        && person.getMemoryWithoutUpdate().contains("$autoPointsMult")) {
+                    float mult = person.getMemoryWithoutUpdate().getFloat("$autoPointsMult");
+                    if (mult >= 3.95f) {
+                        return true;
+                    }
+                }
+                if (person.getStats() != null && person.getStats().getLevel() >= 7) {
+                    return true;
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -1913,7 +2084,7 @@ public class DivisionOtcCommandManager {
     }
 
     /**
-     * Returns true ONLY if the given ship is controlled by an Alpha Core.
+     * Returns true ONLY if the given ship is controlled by an Alpha-equivalent or superior Convergence mind.
      * Lower cores (Beta/Gamma) and human captains do not count.
      */
     public static boolean isAlphaCoreControlledShip(ShipAPI ship) {
@@ -1925,9 +2096,7 @@ public class DivisionOtcCommandManager {
         try {
             if (ship.getVariant() != null && ship.getVariant().getHullMods() != null) {
                 for (String hm : ship.getVariant().getHullMods()) {
-                    if (hm == null) continue;
-                    String low = hm.toLowerCase(Locale.ROOT);
-                    if (low.contains("alpha_core") || low.contains("aicore_alpha")) {
+                    if (isConvergenceGradeHullMod(hm)) {
                         return true;
                     }
                 }
@@ -1943,9 +2112,7 @@ public class DivisionOtcCommandManager {
         try {
             if (member.getVariant() != null && member.getVariant().getHullMods() != null) {
                 for (String hm : member.getVariant().getHullMods()) {
-                    if (hm == null) continue;
-                    String low = hm.toLowerCase(Locale.ROOT);
-                    if (low.contains("alpha_core") || low.contains("aicore_alpha")) {
+                    if (isConvergenceGradeHullMod(hm)) {
                         return true;
                     }
                 }
@@ -2040,10 +2207,12 @@ public class DivisionOtcCommandManager {
                         if (isAlphaCoreControlledMember(m)) return true;
                     }
                 }
-                if (pf.getCargo() != null
-                        && (pf.getCargo().getCommodityQuantity("alpha_core") >= 1f
-                        || pf.getCargo().getCommodityQuantity("omega_core") >= 1f)) {
-                    return true;
+                if (pf.getCargo() != null) {
+                    for (int i = 0; i < CONVERGENCE_CARGO_CORE_IDS.length; i++) {
+                        if (pf.getCargo().getCommodityQuantity(CONVERGENCE_CARGO_CORE_IDS[i]) >= 1f) {
+                            return true;
+                        }
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -2405,11 +2574,12 @@ public class DivisionOtcCommandManager {
                         boolean pendingAlpha = DivisionDeploymentDialogOrganizer.isFlagshipAlphaCoreEquipped(null, pendingMember, null);
                         PersonAPI pendingCap = resolveCandidatePerson(pendingMember, null);
                         if (pendingCap != null && (group.otc == null || group.otc.person != pendingCap)) {
+                            String rawPendingName = (pendingCap.getNameString() != null && !pendingCap.getNameString().trim().isEmpty())
+                                    ? pendingCap.getNameString().trim()
+                                    : (pendingAlpha ? "Convergence OTC" : "Fleet Commander");
                             String cName = pendingAlpha
-                                    ? ("Alpha Core (" + (pendingMember.getShipName() != null ? pendingMember.getShipName() : "Flagship") + ")")
-                                    : ((pendingCap.getNameString() != null && !pendingCap.getNameString().trim().isEmpty())
-                                            ? pendingCap.getNameString().trim()
-                                            : "Fleet Commander");
+                                    ? (rawPendingName + " (" + (pendingMember.getShipName() != null ? pendingMember.getShipName() : "Flagship") + ")")
+                                    : rawPendingName;
                             group.otc = new CommanderProfile(pendingCap, cName);
                         }
                         group.useConvergence = nonHuman || pendingAlpha;
