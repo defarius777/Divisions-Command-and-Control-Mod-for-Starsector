@@ -84,8 +84,9 @@ public class DivisionAISettings {
     private static boolean starfarerSettingsHandlesResolved = false;
 
     public enum BattleMusicControlMode {
-        MOD_DYNAMIC("Division AI Dynamic Music"),
-        VANILLA_DEFAULT("Vanilla Default");
+        AUTO("Auto"),
+        MOD_DYNAMIC("Always Division AI"),
+        VANILLA_DEFAULT("Vanilla or Music Mods");
 
         public final String displayName;
 
@@ -93,23 +94,39 @@ public class DivisionAISettings {
             this.displayName = displayName;
         }
 
+        public boolean isEngineEnabled() {
+            return this != VANILLA_DEFAULT;
+        }
+
+        public boolean yieldsToExternalModMusic() {
+            return this == AUTO;
+        }
+
         public static BattleMusicControlMode fromSettingString(String raw) {
-            if (raw == null) return MOD_DYNAMIC;
+            if (raw == null) return AUTO;
             String trimmed = raw.trim();
             if ("Vanilla".equalsIgnoreCase(trimmed)
                     || "Vanilla Default".equalsIgnoreCase(trimmed)
+                    || "Vanilla or Music Mods".equalsIgnoreCase(trimmed)
                     || "VANILLA_DEFAULT".equalsIgnoreCase(trimmed)
                     || "Disabled".equalsIgnoreCase(trimmed)
                     || "Off".equalsIgnoreCase(trimmed)
                     || "false".equalsIgnoreCase(trimmed)) {
                 return VANILLA_DEFAULT;
             }
-            return MOD_DYNAMIC;
+            if ("Always Division AI".equalsIgnoreCase(trimmed)
+                    || "MOD_DYNAMIC".equalsIgnoreCase(trimmed)
+                    || "Always".equalsIgnoreCase(trimmed)) {
+                return MOD_DYNAMIC;
+            }
+            // "Auto" and legacy v1.26a default "Division AI Dynamic Music" resolve to AUTO
+            return AUTO;
         }
     }
 
     /** Optional override used by headless unit tests or runtime programmatic toggles (null in normal gameplay). */
     public static Boolean testBattleMusicEnabledOverride = null;
+    public static BattleMusicControlMode testBattleMusicControlModeOverride = null;
 
     public enum TsfcGraphicsQuality {
         HIGH("High"),
@@ -649,12 +666,17 @@ public class DivisionAISettings {
     }
 
     /**
-     * Returns true when Division AI's dynamic battle music engine is enabled, or false when disabled
-     * (in which case combat music control is yielded to vanilla Starsector default).
+     * Resolves the active {@link BattleMusicControlMode} from test overrides, {@code settings.json},
+     * legacy {@code divai_enable_battle_music} overrides, and the {@code divai_battle_music_control} LunaLib radio setting.
      */
-    public static boolean isDynamicBattleMusicEnabled() {
+    public static BattleMusicControlMode getBattleMusicControlMode() {
+        if (testBattleMusicControlModeOverride != null) {
+            return testBattleMusicControlModeOverride;
+        }
         if (testBattleMusicEnabledOverride != null) {
-            return testBattleMusicEnabledOverride.booleanValue();
+            return testBattleMusicEnabledOverride.booleanValue()
+                    ? BattleMusicControlMode.AUTO
+                    : BattleMusicControlMode.VANILLA_DEFAULT;
         }
         boolean defaultFromSettingsJson = true;
         try {
@@ -664,17 +686,43 @@ public class DivisionAISettings {
         } catch (Throwable ignored) {
             defaultFromSettingsJson = true;
         }
-        boolean enabledToggle = getBool(ENABLE_BATTLE_MUSIC_FIELD_ID, defaultFromSettingsJson);
-        if (!enabledToggle) {
-            return false;
+        if (!defaultFromSettingsJson) {
+            return BattleMusicControlMode.VANILLA_DEFAULT;
         }
-        String controlRaw = getString(BATTLE_MUSIC_CONTROL_FIELD_ID, BattleMusicControlMode.MOD_DYNAMIC.displayName);
-        if (BattleMusicControlMode.fromSettingString(controlRaw) == BattleMusicControlMode.VANILLA_DEFAULT) {
-            return false;
+        Object legacyLiveBool = liveSettingOverrides.get(ENABLE_BATTLE_MUSIC_FIELD_ID);
+        if (Boolean.FALSE.equals(legacyLiveBool)) {
+            return BattleMusicControlMode.VANILLA_DEFAULT;
         }
-        return true;
+        String controlRaw = getString(BATTLE_MUSIC_CONTROL_FIELD_ID, BattleMusicControlMode.AUTO.displayName);
+        return BattleMusicControlMode.fromSettingString(controlRaw);
     }
 
+    /**
+     * Returns true when Division AI's dynamic battle music engine is enabled ({@code Auto} or {@code Always Division AI}),
+     * or false when disabled ({@code Vanilla or Music Mods}).
+     */
+    public static boolean isDynamicBattleMusicEnabled() {
+        return getBattleMusicControlMode().isEngineEnabled();
+    }
+
+    /**
+     * Returns true when Division AI should automatically yield combat music control if another mod,
+     * boss script, or music overhaul provides custom combat music for the battle.
+     */
+    public static boolean shouldYieldBattleMusicToExternalMods() {
+        return getBattleMusicControlMode().yieldsToExternalModMusic();
+    }
+
+    public static void setBattleMusicControlModeOverride(BattleMusicControlMode mode) {
+        testBattleMusicControlModeOverride = mode;
+        if (mode != null) {
+            liveSettingOverrides.put(BATTLE_MUSIC_CONTROL_FIELD_ID, mode.displayName);
+            liveSettingOverrides.put(ENABLE_BATTLE_MUSIC_FIELD_ID, Boolean.valueOf(mode.isEngineEnabled()));
+        } else {
+            liveSettingOverrides.remove(BATTLE_MUSIC_CONTROL_FIELD_ID);
+            liveSettingOverrides.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);
+        }
+    }
 
     public static void setDynamicBattleMusicEnabled(Boolean enabled) {
         testBattleMusicEnabledOverride = enabled;
@@ -683,7 +731,7 @@ public class DivisionAISettings {
             liveSettingOverrides.put(
                     BATTLE_MUSIC_CONTROL_FIELD_ID,
                     enabled.booleanValue()
-                            ? BattleMusicControlMode.MOD_DYNAMIC.displayName
+                            ? BattleMusicControlMode.AUTO.displayName
                             : BattleMusicControlMode.VANILLA_DEFAULT.displayName);
         } else {
             liveSettingOverrides.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);

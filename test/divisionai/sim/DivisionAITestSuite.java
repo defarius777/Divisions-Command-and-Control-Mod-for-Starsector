@@ -13849,6 +13849,144 @@ public class DivisionAITestSuite {
                 String.format(Locale.ROOT,
                         "eligible=%b, subRejected=%b, dynPortrait=%b, origins=%b, aspect=[def=%.2f,wide=%.2f]",
                         moddedEligibleOk, subAlphaRejectedOk, dynamicPortraitsOk, originsOk, defaultAspect, wideAspect));
+
+        // --- Scenario 50: BattleMusicControlMode (Auto / Always Division AI / Vanilla or Music Mods) & External Music Handoff ---
+        testBattleMusicControlModesAndExternalModHandoff();
+    }
+
+    private static void testBattleMusicControlModesAndExternalModHandoff() {
+        com.fs.starfarer.api.SoundPlayerAPI prevSoundPlayer = com.fs.starfarer.api.Global.getSoundPlayer();
+        try {
+            // 1. Verify setting parsing & legacy v1.26a migration
+            boolean parseModesOk = divisionai.DivisionAISettings.BattleMusicControlMode.fromSettingString("Auto")
+                    == divisionai.DivisionAISettings.BattleMusicControlMode.AUTO
+                    && divisionai.DivisionAISettings.BattleMusicControlMode.fromSettingString("Division AI Dynamic Music")
+                    == divisionai.DivisionAISettings.BattleMusicControlMode.AUTO
+                    && divisionai.DivisionAISettings.BattleMusicControlMode.fromSettingString("Always Division AI")
+                    == divisionai.DivisionAISettings.BattleMusicControlMode.MOD_DYNAMIC
+                    && divisionai.DivisionAISettings.BattleMusicControlMode.fromSettingString("Vanilla or Music Mods")
+                    == divisionai.DivisionAISettings.BattleMusicControlMode.VANILLA_DEFAULT
+                    && divisionai.DivisionAISettings.BattleMusicControlMode.fromSettingString("Vanilla Default")
+                    == divisionai.DivisionAISettings.BattleMusicControlMode.VANILLA_DEFAULT;
+
+            final String[] mockCurrentMusicId = new String[]{"nothing"};
+            final int[] pauseCustomCalls = new int[]{0};
+            final int[] suspendTrueCalls = new int[]{0};
+            final int[] suspendFalseCalls = new int[]{0};
+            com.fs.starfarer.api.SoundPlayerAPI mockSoundPlayer = (com.fs.starfarer.api.SoundPlayerAPI) java.lang.reflect.Proxy.newProxyInstance(
+                    DivisionAITestSuite.class.getClassLoader(),
+                    new Class<?>[]{com.fs.starfarer.api.SoundPlayerAPI.class},
+                    (p, m, a) -> {
+                        String n = m.getName();
+                        if ("getCurrentMusicId".equals(n)) return mockCurrentMusicId[0];
+                        if ("pauseCustomMusic".equals(n)) {
+                            pauseCustomCalls[0]++;
+                            return null;
+                        }
+                        if ("setSuspendDefaultMusicPlayback".equals(n)) {
+                            if (Boolean.TRUE.equals(a[0])) suspendTrueCalls[0]++;
+                            else suspendFalseCalls[0]++;
+                            return null;
+                        }
+                        return null;
+                    });
+            com.fs.starfarer.api.Global.setSoundPlayer(mockSoundPlayer);
+
+            CommanderProfile cmdr = new CommanderProfile(null, "steady");
+            BattleGroupState pGrp = new BattleGroupState(0, cmdr);
+            DivisionState pDiv = new DivisionState("m50_p", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Cruiser Div 1", cmdr);
+            pDiv.totalFpStrength = 60f;
+            pGrp.divisions.add(pDiv);
+            pGrp.totalFriendlyStrength = 60f;
+            pGrp.smoothedEngagementLevel = 0.75f;
+
+            BattleGroupState eGrp = new BattleGroupState(1, cmdr);
+            eGrp.factionId = "pirates";
+            DivisionState eDiv = new DivisionState("m50_e", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Pirate Div 1", cmdr);
+            eDiv.totalFpStrength = 60f;
+            eGrp.divisions.add(eDiv);
+
+            SimArena mArena = new SimArena("Music Handoff Arena", "MUS-INV-02", pGrp, eGrp);
+            mArena.addShip(pDiv, "m50_ps", "HSS Eagle", "eagle", HullSize.CRUISER, 0f, -1500f, 150f, 1400f, 0, 0);
+            mArena.addShip(eDiv, "m50_es", "Pirate Eradicator", "eradicator", HullSize.CRUISER, 0f, 1500f, 150f, 1400f, 1, 0);
+
+            // 2. Vanilla or Music Mods mode -> 100% zero-touch no-op (never suspends default music or pauses custom music)
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(
+                    divisionai.DivisionAISettings.BattleMusicControlMode.VANILLA_DEFAULT);
+            divisionai.DynamicBattleMusicController offCtrl = new divisionai.DynamicBattleMusicController();
+            for (int i = 0; i < 6; i++) {
+                offCtrl.advance(mArena.engineProxy, pGrp, eGrp, 0.15f);
+            }
+            boolean offZeroTouchOk = offCtrl.isYieldedToVanillaDefault()
+                    && suspendTrueCalls[0] == 0
+                    && pauseCustomCalls[0] == 0
+                    && offCtrl.getAmbienceLayerVolume() == 0f
+                    && offCtrl.getBattleTrackLayerVolume() == 0f;
+
+            // 3. Auto mode -> plays Division AI layers normally, then yields immediately when a boss/mod script calls playCustomMusic
+            //    (e.g. RAT Genesis / MagicBounty setting currentMusicId = "EyesOfTheAbyss.ogg") WITHOUT calling pauseCustomMusic!
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(
+                    divisionai.DivisionAISettings.BattleMusicControlMode.AUTO);
+            mockCurrentMusicId[0] = "faction_pirate_encounter_01_neutral.ogg"; // lingering pre-battle encounter track at t=0
+            divisionai.DynamicBattleMusicController autoBossCtrl = new divisionai.DynamicBattleMusicController();
+            for (int i = 0; i < 6; i++) {
+                autoBossCtrl.advance(mArena.engineProxy, pGrp, eGrp, 0.15f);
+            }
+            boolean autoPlayedBeforeBossOk = !autoBossCtrl.isYieldedToExternalModMusic()
+                    && autoBossCtrl.getAmbienceLayerVolume() >= 0.80f
+                    && autoBossCtrl.getBattleTrackLayerVolume() > 0.25f;
+
+            // At t ~ 1.0s, boss script starts "EyesOfTheAbyss.ogg" on SoundPlayerAPI
+            mockCurrentMusicId[0] = "EyesOfTheAbyss.ogg";
+            autoBossCtrl.advance(mArena.engineProxy, pGrp, eGrp, 0.15f);
+            boolean autoYieldedToBossOk = autoBossCtrl.isYieldedToExternalModMusic()
+                    && autoBossCtrl.isYieldedToVanillaDefault()
+                    && pauseCustomCalls[0] == 0
+                    && suspendFalseCalls[0] >= 1
+                    && autoBossCtrl.getAmbienceLayerVolume() == 0f
+                    && autoBossCtrl.getBattleTrackLayerVolume() == 0f;
+
+            // 4. Always Division AI mode -> ignores external track override and plays Division AI Dynamic Music
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(
+                    divisionai.DivisionAISettings.BattleMusicControlMode.MOD_DYNAMIC);
+            for (int i = 0; i < 6; i++) {
+                autoBossCtrl.advance(mArena.engineProxy, pGrp, eGrp, 0.15f);
+            }
+            boolean alwaysOverridesExternalOk = !autoBossCtrl.isYieldedToExternalModMusic()
+                    && autoBossCtrl.getAmbienceLayerVolume() >= 0.80f
+                    && autoBossCtrl.getBattleTrackLayerVolume() > 0.25f;
+            autoBossCtrl.cleanupBattleMusicSession(0);
+
+            // 5. Auto mode -> yields before frame 0 init when an external MusicPlayerPlugin (e.g. Audio Plus) provides custom combat set
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(
+                    divisionai.DivisionAISettings.BattleMusicControlMode.AUTO);
+            mockCurrentMusicId[0] = "nothing";
+            suspendTrueCalls[0] = 0;
+            divisionai.DynamicBattleMusicController.setTestMusicPlayerPluginOverride(
+                    (com.fs.starfarer.api.MusicPlayerPlugin) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.MusicPlayerPlugin.class},
+                            (p, m, a) -> "getMusicSetIdForCombat".equals(m.getName()) ? "audio_plus_combat_intense" : null));
+            divisionai.DynamicBattleMusicController autoPluginCtrl = new divisionai.DynamicBattleMusicController();
+            autoPluginCtrl.advance(mArena.engineProxy, pGrp, eGrp, 0.15f);
+            boolean autoYieldedToPluginOk = autoPluginCtrl.isYieldedToExternalModMusic()
+                    && suspendTrueCalls[0] == 0
+                    && pauseCustomCalls[0] == 0
+                    && "MusicPlayerPlugin:audio_plus_combat_intense".equals(autoPluginCtrl.getYieldedExternalMusicSource());
+
+            check(parseModesOk && offZeroTouchOk && autoPlayedBeforeBossOk && autoYieldedToBossOk
+                            && alwaysOverridesExternalOk && autoYieldedToPluginOk,
+                    "Combat Music Mode (Auto / Always Division AI / Vanilla or Music Mods) & Non-Destructive External Mod Handoff",
+                    String.format(Locale.ROOT,
+                            "parse=%b, offZeroTouch=%b, preBoss=%b, bossYield=%b(pauseCalls=%d), alwaysDivAI=%b, pluginYield=%b",
+                            parseModesOk, offZeroTouchOk, autoPlayedBeforeBossOk, autoYieldedToBossOk,
+                            pauseCustomCalls[0], alwaysOverridesExternalOk, autoYieldedToPluginOk));
+        } finally {
+            divisionai.DynamicBattleMusicController.setTestMusicPlayerPluginOverride(null);
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(null);
+            divisionai.DivisionAISettings.setDynamicBattleMusicEnabled(null);
+            com.fs.starfarer.api.Global.setSoundPlayer(prevSoundPlayer);
+        }
     }
 
     private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(

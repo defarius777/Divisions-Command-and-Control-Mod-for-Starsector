@@ -31,10 +31,10 @@ divai_convergence_portrait_aspect,Convergence OTC Portrait,Radio,1:1,"1:1, 1.72x
 - 1.72x: Wide stretched cogitator portrait aspect ratio.",,,
 ,,,,,,,,
 divai_musicHeader,Battle Music,Header,Battle Music,,,,,
-divai_enable_battle_music,Enable Dynamic Battle Music,Boolean,true,,"Enable layered combat music (ambient base layer plus dynamic faction combat tracks).",,,
-divai_battle_music_control,Combat Music Mode,Radio,Division AI Dynamic Music,"Division AI Dynamic Music, Vanilla Default","Choose between Division AI's dynamic combat music or vanilla Starsector combat music:
-- Division AI Dynamic Music: Continuous ambient base layer with dynamic faction combat tracks and pause fade-out.
-- Vanilla Default: Uses vanilla Starsector combat music.",,,
+divai_battle_music_control,Combat Music Mode,Radio,Auto,"Auto, Always Division AI, Vanilla or Music Mods","Controls combat music playback:
+- Auto: Plays Division AI dynamic combat music, automatically yielding when another mod or boss fight plays custom combat music.
+- Always Division AI: Always plays Division AI dynamic combat music.
+- Vanilla or Music Mods: Disables Division AI combat music so vanilla Starsector or external music mods handle all battles.",,,
 ,,,,,,,,
 divai_sectorHeader,Sector Divisions,Header,Sector Divisions,,,,,
 divai_reinit_sector_divisions,Reinitialize NPC Fleet Divisions,Boolean,false,,"Rebuild division tables and re-sort all non-player fleets in the sector. Click once to arm, then click again to confirm.",,,

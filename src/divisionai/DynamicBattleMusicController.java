@@ -2,12 +2,16 @@ package divisionai;
 
 import com.fs.starfarer.api.GameState;
 import com.fs.starfarer.api.Global;
+import com.fs.starfarer.api.MusicPlayerPlugin;
 import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.SoundPlayerAPI;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.combat.CombatEngineAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.WeaponAPI;
+import com.fs.starfarer.api.impl.MusicPlayerPluginImpl;
+import com.fs.starfarer.api.util.Misc;
 import divisionai.DivisionModel.BattleGroupState;
 import divisionai.DivisionModel.DivisionState;
 import org.apache.log4j.Logger;
@@ -18,11 +22,13 @@ import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * Explicit Fleet Engagement / Violent Contact Evaluator & Submod-Friendly Multi-Layered Dynamic Battle Music System.
@@ -245,6 +251,7 @@ public class DynamicBattleMusicController {
         final List<String> chosenFiles;
         boolean triggered = false;
         boolean playbackStarted = false;
+        boolean usedNativeFallback = false;
         float currentVolume = 0f;
         float targetVolume = 0f;
         float pauseFadeFactor = 1.0f;
@@ -281,6 +288,7 @@ public class DynamicBattleMusicController {
 
     // Submod-extensible registry of faction profiles
     private static final Map<String, FactionMusicProfile> FACTION_PROFILES = new LinkedHashMap<>();
+    private static final Set<String> BUILT_IN_FACTION_KEYS = new HashSet<>();
     private static FactionMusicProfile defaultProfile = null;
     private static boolean configLoaded = false;
     private static boolean systemEnabled = true;
@@ -311,6 +319,7 @@ public class DynamicBattleMusicController {
     private static MethodHandle mhAlGetError;
 
     // Track whether any combat music session suspended default music so campaign/title transitions can clean up safely
+    static MusicPlayerPlugin testMusicPlayerPluginOverride = null;
     private static volatile boolean globalCombatMusicSuspended = false;
     private static volatile DynamicBattleMusicController activeSessionController = null;
     private static volatile CombatEngineAPI activeSessionEngine = null;
@@ -320,6 +329,10 @@ public class DynamicBattleMusicController {
     private boolean battleSessionInitialized = false;
     private boolean battleSessionCleanedUp = false;
     private boolean yieldedToVanillaDefault = false;
+    private boolean yieldedToExternalModMusic = false;
+    private String yieldedExternalMusicSource = null;
+    private String sessionInitialNativeTrackId = null;
+    private float sessionElapsedWallSec = 0f;
     private long lastAdvanceNanoTime = 0L;
     private String activeEnemyFactionKey = "default";
     private FactionMusicProfile activeProfile = null;
@@ -436,6 +449,9 @@ public class DynamicBattleMusicController {
                 Collections.singletonList("divisionai_battle_default"),
                 Collections.singletonList("faction_hegemony_market_02_hostile_var01.ogg"),
                 false));
+
+        BUILT_IN_FACTION_KEYS.clear();
+        BUILT_IN_FACTION_KEYS.addAll(FACTION_PROFILES.keySet());
     }
 
     private static FactionMusicProfile singleLayerProfile(
@@ -949,14 +965,179 @@ public class DynamicBattleMusicController {
     }
 
     public boolean isYieldedToVanillaDefault() {
-        return yieldedToVanillaDefault || !isMusicEngineActive();
+        return yieldedToVanillaDefault || yieldedToExternalModMusic || !isMusicEngineActive();
+    }
+
+    public boolean isYieldedToExternalModMusic() {
+        return yieldedToExternalModMusic;
+    }
+
+    public String getYieldedExternalMusicSource() {
+        return yieldedExternalMusicSource;
+    }
+
+    private boolean anyLayerUsedNativeFallback() {
+        for (int i = 0; i < activeLayers.size(); i++) {
+            ActiveLayerRuntime l = activeLayers.get(i);
+            if (l != null && l.usedNativeFallback) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isOwnDivisionAiTrackId(String rawId) {
+        String norm = normalizeMusicId(rawId);
+        if (norm == null) return false;
+        String lower = norm.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("divisionai_")) {
+            return true;
+        }
+        for (int i = 0; i < activeLayers.size(); i++) {
+            ActiveLayerRuntime l = activeLayers.get(i);
+            if (l == null || !l.usedNativeFallback) continue;
+            if (l.chosenMusicSetId != null && l.chosenMusicSetId.equalsIgnoreCase(norm)) {
+                return true;
+            }
+            for (int f = 0; f < l.chosenFiles.size(); f++) {
+                if (norm.equalsIgnoreCase(l.chosenFiles.get(f))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeMusicId(String raw) {
+        if (raw == null) return null;
+        String t = raw.trim();
+        if (t.isEmpty() || "nothing".equalsIgnoreCase(t) || "null".equalsIgnoreCase(t) || "music_none".equalsIgnoreCase(t)) {
+            return null;
+        }
+        return t;
+    }
+
+    private static boolean isSubmodRegisteredFactionProfile(String factionKey) {
+        if (factionKey == null || factionKey.isEmpty()) return false;
+        ensureConfigLoaded();
+        String norm = factionKey.trim().toLowerCase(Locale.ROOT);
+        return FACTION_PROFILES.containsKey(norm) && !BUILT_IN_FACTION_KEYS.contains(norm);
+    }
+
+    private static boolean hasExplicitFleetCombatMusicMemKey(CombatEngineAPI engine) {
+        try {
+            if (engine != null && engine.getContext() != null) {
+                CampaignFleetAPI other = engine.getContext().getOtherFleet();
+                if (other != null) {
+                    MemoryAPI mem = other.getMemoryWithoutUpdate();
+                    return mem != null && mem.contains(MusicPlayerPluginImpl.COMBAT_MUSIC_SET_MEM_KEY);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static void setTestMusicPlayerPluginOverride(MusicPlayerPlugin plugin) {
+        testMusicPlayerPluginOverride = plugin;
+    }
+
+    /**
+     * Checks Starsector's public {@link MusicPlayerPlugin#getMusicSetIdForCombat(CombatEngineAPI)} hook
+     * and {@link SoundPlayerAPI#getCurrentMusicId()} to detect when an external music overhaul mod,
+     * modded faction {@code music_combat_set}, fleet {@code $combatMusicSetId}, or boss/bounty script
+     * ({@code playCustomMusic}) is providing custom combat music for this battle.
+     */
+    private String detectExternalCombatMusicOverride(CombatEngineAPI engine, String resolvedFactionKey) {
+        if (!DivisionAISettings.shouldYieldBattleMusicToExternalMods()) {
+            return null;
+        }
+        try {
+            MusicPlayerPlugin mp = (testMusicPlayerPluginOverride != null)
+                    ? testMusicPlayerPluginOverride
+                    : (Global.getSettings() != null ? Misc.getMusicPlayerPlugin() : null);
+            if (mp != null) {
+                String setId = normalizeMusicId(mp.getMusicSetIdForCombat(engine));
+                if (setId != null
+                        && !"music_combat".equalsIgnoreCase(setId)
+                        && !setId.toLowerCase(Locale.ROOT).startsWith("divisionai_")) {
+                    boolean isVanillaPluginFactionMapOnly = (mp instanceof MusicPlayerPluginImpl)
+                            && !hasExplicitFleetCombatMusicMemKey(engine)
+                            && isSubmodRegisteredFactionProfile(resolvedFactionKey);
+                    if (!isVanillaPluginFactionMapOnly) {
+                        return "MusicPlayerPlugin:" + setId;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            SoundPlayerAPI sp = Global.getSoundPlayer();
+            if (sp != null) {
+                String curId = normalizeMusicId(sp.getCurrentMusicId());
+                if (curId != null
+                        && !AMBIENCE_FILE.equalsIgnoreCase(curId)
+                        && !"music_combat".equalsIgnoreCase(curId)
+                        && !isOwnDivisionAiTrackId(curId)) {
+                    if (battleSessionInitialized) {
+                        if (sessionInitialNativeTrackId == null || !curId.equalsIgnoreCase(sessionInitialNativeTrackId)) {
+                            return "SoundPlayerAPI:" + curId;
+                        }
+                        if (sessionElapsedWallSec >= 2.25f) {
+                            return "SoundPlayerAPI:" + curId;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Yields combat audio control to an external mod's combat/boss music without pausing or stopping
+     * {@link SoundPlayerAPI}'s active custom stream.
+     */
+    public synchronized void yieldToExternalCustomMusic(String sourceDesc) {
+        boolean ownedNativeFallback = anyLayerUsedNativeFallback();
+        for (int i = 0; i < activeLayers.size(); i++) {
+            ActiveLayerRuntime layer = activeLayers.get(i);
+            if (layer != null && layer.standaloneStreamPlayer != null) {
+                stopStandaloneStreamPlayer(layer.standaloneStreamPlayer);
+                layer.standaloneStreamPlayer = null;
+            }
+        }
+        activeLayers.clear();
+        try {
+            SoundPlayerAPI sp = Global.getSoundPlayer();
+            if (sp != null) {
+                if (ownedNativeFallback && isOwnDivisionAiTrackId(sp.getCurrentMusicId())) {
+                    sp.pauseCustomMusic();
+                }
+                sp.setSuspendDefaultMusicPlayback(false);
+            }
+        } catch (Throwable ignored) {
+        }
+        setNativeDynamicVolumeMultiplier(1.0f);
+        globalCombatMusicSuspended = false;
+        battleSessionInitialized = false;
+        battleSessionCleanedUp = false;
+        yieldedToExternalModMusic = true;
+        yieldedExternalMusicSource = sourceDesc;
+        if (activeSessionController == this) {
+            activeSessionController = null;
+            activeSessionEngine = null;
+        }
+        LOG.info("[DivisionAI] Dynamic Battle Music yielded to external combat music [" + sourceDesc + "]");
     }
 
     /**
      * Immediately stops all Division AI battle music layers and switches combat music control back
-     * to vanilla Starsector default.
+     * to vanilla Starsector or external music mods without interrupting non-Division AI custom streams.
      */
     public synchronized void switchControlToVanillaDefault() {
+        boolean ownedNativeFallback = anyLayerUsedNativeFallback();
         for (int i = 0; i < activeLayers.size(); i++) {
             ActiveLayerRuntime layer = activeLayers.get(i);
             stopSingleLayerStream(layer, 0);
@@ -965,7 +1146,9 @@ public class DynamicBattleMusicController {
         try {
             SoundPlayerAPI sp = Global.getSoundPlayer();
             if (sp != null) {
-                sp.pauseCustomMusic();
+                if (ownedNativeFallback && isOwnDivisionAiTrackId(sp.getCurrentMusicId())) {
+                    sp.pauseCustomMusic();
+                }
                 sp.setSuspendDefaultMusicPlayback(false);
             }
         } catch (Throwable ignored) {
@@ -1092,6 +1275,12 @@ public class DynamicBattleMusicController {
             return;
         }
         yieldedToVanillaDefault = false;
+        if (!DivisionAISettings.shouldYieldBattleMusicToExternalMods()) {
+            yieldedToExternalModMusic = false;
+            yieldedExternalMusicSource = null;
+        } else if (yieldedToExternalModMusic) {
+            return;
+        }
 
         float dt = resolveStepDeltaSeconds(amount);
         float masterMusicVol = getMasterMusicVolumeSetting();
@@ -1127,9 +1316,22 @@ public class DynamicBattleMusicController {
         }
 
         if (!battleSessionInitialized && (enemyGroup != null && !enemyGroup.divisions.isEmpty() || !engine.getShips().isEmpty())) {
-            initializeBattleMusicSession(engine, enemyGroup);
+            String candidateFactionKey = resolveEnemyMusicFactionKey(engine, enemyGroup);
+            String preInitExternal = detectExternalCombatMusicOverride(engine, candidateFactionKey);
+            if (preInitExternal != null) {
+                yieldToExternalCustomMusic(preInitExternal);
+                return;
+            }
+            initializeBattleMusicSession(engine, enemyGroup, candidateFactionKey);
         }
         if (!battleSessionInitialized || activeProfile == null) {
+            return;
+        }
+
+        sessionElapsedWallSec += dt;
+        String liveExternal = detectExternalCombatMusicOverride(engine, activeEnemyFactionKey);
+        if (liveExternal != null) {
+            yieldToExternalCustomMusic(liveExternal);
             return;
         }
 
@@ -1246,16 +1448,22 @@ public class DynamicBattleMusicController {
         }
     }
 
-    private void initializeBattleMusicSession(CombatEngineAPI engine, BattleGroupState enemyGroup) {
+    private void initializeBattleMusicSession(CombatEngineAPI engine, BattleGroupState enemyGroup, String preResolvedFactionKey) {
         if (activeSessionController != null && activeSessionController != this && !activeSessionController.battleSessionCleanedUp) {
             activeSessionController.cleanupBattleMusicSession(0);
         }
         battleSessionInitialized = true;
         battleSessionCleanedUp = false;
         yieldedToVanillaDefault = false;
+        yieldedToExternalModMusic = false;
+        yieldedExternalMusicSource = null;
+        sessionElapsedWallSec = 0f;
+        sessionInitialNativeTrackId = null;
         activeSessionController = this;
         activeSessionEngine = engine;
-        activeEnemyFactionKey = resolveEnemyMusicFactionKey(engine, enemyGroup);
+        activeEnemyFactionKey = (preResolvedFactionKey != null)
+                ? preResolvedFactionKey
+                : resolveEnemyMusicFactionKey(engine, enemyGroup);
         activeProfile = getResolvedProfileForFaction(activeEnemyFactionKey);
         activeLayers.clear();
 
@@ -1271,16 +1479,29 @@ public class DynamicBattleMusicController {
         }
 
         // Suspend vanilla's single music channel so our multi-layered OpenAL engine controls Layer 0 (battle_ambience_01.ogg)
-        // and Layer 1..N (faction battle tracks) without channel conflicts
+        // and Layer 1..N (faction battle tracks) without channel conflicts.
+        // In Auto mode, preserve sound.H's fadeout queue unless vanilla battle_ambience_01.ogg is already playing so a mod
+        // calling playCustomMusic at t=0 (queued in sound.H) is never wiped before it starts at t~1.0s.
+        boolean stopNativeImmediately = !DivisionAISettings.shouldYieldBattleMusicToExternalMods();
         try {
             SoundPlayerAPI sp = Global.getSoundPlayer();
             if (sp != null) {
+                String curNative = normalizeMusicId(sp.getCurrentMusicId());
+                if (AMBIENCE_FILE.equalsIgnoreCase(curNative) || "music_combat".equalsIgnoreCase(curNative)) {
+                    stopNativeImmediately = true;
+                    sessionInitialNativeTrackId = null;
+                } else {
+                    sessionInitialNativeTrackId = curNative;
+                }
                 sp.setSuspendDefaultMusicPlayback(true);
                 globalCombatMusicSuspended = true;
             }
         } catch (Throwable ignored) {
         }
-        stopCurrentNativeMusic(0);
+        if (stopNativeImmediately) {
+            stopCurrentNativeMusic(0);
+            sessionInitialNativeTrackId = null;
+        }
         setNativeDynamicVolumeMultiplier(1.0f);
         ensureStateWatchdogRunning();
 
@@ -1318,12 +1539,13 @@ public class DynamicBattleMusicController {
                     layer.spec.randomStart);
         }
 
-        // Fallback to SoundPlayerAPI.playCustomMusic if standalone stream creation was unavailable
-        if (layer.standaloneStreamPlayer == null && layer.chosenMusicSetId != null) {
+        // Fallback to SoundPlayerAPI.playCustomMusic ONLY when OpenAL is active in-game and standalone stream creation failed
+        if (layer.standaloneStreamPlayer == null && layer.chosenMusicSetId != null && isOpenAlContextActive()) {
             setNativeDynamicVolumeMultiplier(layer.getEffectiveVolume());
             try {
                 SoundPlayerAPI sp = Global.getSoundPlayer();
                 if (sp != null) {
+                    layer.usedNativeFallback = true;
                     sp.playCustomMusic(layer.layerIndex == 0 ? 0 : 1, 1, layer.chosenMusicSetId, true);
                 }
             } catch (Throwable ignored) {
@@ -1380,10 +1602,10 @@ public class DynamicBattleMusicController {
             stopStandaloneStreamPlayer(layer.standaloneStreamPlayer);
             layer.standaloneStreamPlayer = null;
         }
-        if (layer.layerIndex == 0 && layer.playbackStarted) {
+        if (layer.usedNativeFallback && layer.playbackStarted) {
             try {
                 SoundPlayerAPI sp = Global.getSoundPlayer();
-                if (sp != null) {
+                if (sp != null && isOwnDivisionAiTrackId(sp.getCurrentMusicId())) {
                     if (fadeOutSec > 0) {
                         sp.playCustomMusic(fadeOutSec, 0, null);
                     }
@@ -1392,6 +1614,7 @@ public class DynamicBattleMusicController {
             } catch (Throwable ignored) {
             }
             stopCurrentNativeMusic(fadeOutSec);
+            layer.usedNativeFallback = false;
         }
     }
 
@@ -1401,6 +1624,7 @@ public class DynamicBattleMusicController {
 
     public synchronized void cleanupBattleMusicSession(int fadeOutSec) {
         battleSessionCleanedUp = true;
+        boolean ownedNativeFallback = anyLayerUsedNativeFallback();
         for (int i = 0; i < activeLayers.size(); i++) {
             ActiveLayerRuntime layer = activeLayers.get(i);
             stopSingleLayerStream(layer, fadeOutSec);
@@ -1409,15 +1633,21 @@ public class DynamicBattleMusicController {
         try {
             SoundPlayerAPI sp = Global.getSoundPlayer();
             if (sp != null) {
-                if (fadeOutSec > 0) {
-                    sp.playCustomMusic(fadeOutSec, 0, null);
+                if (ownedNativeFallback && isOwnDivisionAiTrackId(sp.getCurrentMusicId())) {
+                    if (fadeOutSec > 0) {
+                        sp.playCustomMusic(fadeOutSec, 0, null);
+                    }
+                    sp.pauseCustomMusic();
                 }
-                sp.pauseCustomMusic();
-                sp.setSuspendDefaultMusicPlayback(false);
+                if (globalCombatMusicSuspended || battleSessionInitialized) {
+                    sp.setSuspendDefaultMusicPlayback(false);
+                }
             }
         } catch (Throwable ignored) {
         }
-        stopCurrentNativeMusic(fadeOutSec);
+        if (ownedNativeFallback) {
+            stopCurrentNativeMusic(fadeOutSec);
+        }
         setNativeDynamicVolumeMultiplier(1.0f);
         globalCombatMusicSuspended = false;
         if (activeSessionController == this) {
@@ -1444,16 +1674,23 @@ public class DynamicBattleMusicController {
                 if (ctrl != null) {
                     ctrl.fadeOutAndCleanupOnStateExit();
                 } else {
+                    boolean ownNativeActive = false;
                     try {
                         SoundPlayerAPI sp = Global.getSoundPlayer();
                         if (sp != null) {
-                            sp.playCustomMusic(1, 0, null);
-                            sp.pauseCustomMusic();
+                            String curId = normalizeMusicId(sp.getCurrentMusicId());
+                            if (curId != null && curId.toLowerCase(Locale.ROOT).startsWith("divisionai_")) {
+                                ownNativeActive = true;
+                                sp.playCustomMusic(1, 0, null);
+                                sp.pauseCustomMusic();
+                            }
                             sp.setSuspendDefaultMusicPlayback(false);
                         }
                     } catch (Throwable ignored) {
                     }
-                    stopCurrentNativeMusic(1);
+                    if (ownNativeActive) {
+                        stopCurrentNativeMusic(1);
+                    }
                     setNativeDynamicVolumeMultiplier(1.0f);
                     globalCombatMusicSuspended = false;
                 }

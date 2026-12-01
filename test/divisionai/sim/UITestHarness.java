@@ -3478,6 +3478,8 @@ public class UITestHarness {
     private static void auditChatterVerbosityModes(UIAuditResult res) throws Exception {
         String lunaCsv = new String(Files.readAllBytes(new File("mod/data/config/LunaSettings.csv").toPath()), StandardCharsets.UTF_8);
         boolean csvHasRadio = lunaCsv.contains("divai_chatter_verbosity,Chatter Verbosity,Radio,Minimal,\"Verbose, Standard, Minimal, OTC Only, Off\"")
+                && lunaCsv.contains("divai_battle_music_control,Combat Music Mode,Radio,Auto,\"Auto, Always Division AI, Vanilla or Music Mods\"")
+                && !lunaCsv.contains("divai_enable_battle_music,")
                 && lunaCsv.contains("divai_enable_debug_logging,Enable Debug Logging,Boolean,false")
                 && lunaCsv.contains("divai_enemy_bg_chatter,Enemy OTC Signals,Boolean,false")
                 && !lunaCsv.contains("%");
