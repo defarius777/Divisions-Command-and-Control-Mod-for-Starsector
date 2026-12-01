@@ -348,8 +348,76 @@ public class DivisionAISettings {
      * This method synchronizes live widget values into LunaSettingsLoader.getSettings() and
      * persists them immediately to division_ai.json.data.
      */
+    /**
+     * Migrates legacy v1.26a {@code division_ai.json.data} music keys ({@code divai_enable_battle_music: false},
+     * {@code "Division AI Dynamic Music"}, {@code "Vanilla Default"}) to the canonical 3-option
+     * {@link BattleMusicControlMode#displayName} values so {@link LunaUIRadioButton} highlights the active
+     * radio choice immediately when opening Mod Settings.
+     */
+    private static Class<?> resolveJsonObjectClass(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null && !"org.json.JSONObject".equals(cur.getName())) {
+            cur = cur.getSuperclass();
+        }
+        return (cur != null) ? cur : cls;
+    }
+
+    public static void migrateLegacyBattleMusicLunaSettings() {
+        if (!isLunaLibEnabled()) return;
+        try {
+            Map<String, ?> allSettings = LunaSettingsLoader.getSettings();
+            Object modJson = (allSettings != null) ? allSettings.get(MOD_ID) : null;
+            if (modJson == null) return;
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Class<?> jsonCls = resolveJsonObjectClass(modJson.getClass());
+            MethodHandle hasHandle = lookup.findVirtual(jsonCls, "has", MethodType.methodType(boolean.class, String.class));
+            MethodHandle getHandle = lookup.findVirtual(jsonCls, "get", MethodType.methodType(Object.class, String.class));
+            MethodHandle putHandle = lookup.findVirtual(jsonCls, "put", MethodType.methodType(jsonCls, String.class, Object.class));
+            MethodHandle removeHandle = lookup.findVirtual(jsonCls, "remove", MethodType.methodType(Object.class, String.class));
+
+            boolean dirty = false;
+            Boolean legacyEnable = null;
+            if ((boolean) hasHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID)) {
+                Object rawEn = getHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID);
+                if (rawEn instanceof Boolean) {
+                    legacyEnable = (Boolean) rawEn;
+                } else if (rawEn != null) {
+                    legacyEnable = Boolean.valueOf(String.valueOf(rawEn));
+                }
+                removeHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID);
+                dirty = true;
+            }
+            String existingCtrl = null;
+            if ((boolean) hasHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID)) {
+                Object rawCtrl = getHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID);
+                if (rawCtrl != null) {
+                    existingCtrl = String.valueOf(rawCtrl);
+                }
+            }
+            BattleMusicControlMode resolved = (Boolean.FALSE.equals(legacyEnable))
+                    ? BattleMusicControlMode.VANILLA_DEFAULT
+                    : BattleMusicControlMode.fromSettingString(existingCtrl);
+            if (!resolved.displayName.equals(existingCtrl)) {
+                putHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID, resolved.displayName);
+                dirty = true;
+            }
+            if (dirty) {
+                cachedLunaValues.put(BATTLE_MUSIC_CONTROL_FIELD_ID, resolved.displayName);
+                cachedLunaValues.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);
+                lastSettingsCacheRefreshMs = 0L;
+                try {
+                    MethodHandle saveHandle = lookup.findVirtual(modJson.getClass(), "save", MethodType.methodType(void.class));
+                    saveHandle.invoke(modJson);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void syncAndPersistLunaSettings() {
         if (!isLunaLibEnabled()) return;
+        migrateLegacyBattleMusicLunaSettings();
         try {
             Map<String, ?> allSettings = LunaSettingsLoader.getSettings();
             Object modJson = (allSettings != null) ? allSettings.get(MOD_ID) : null;

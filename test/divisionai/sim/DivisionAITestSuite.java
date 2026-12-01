@@ -13974,13 +13974,96 @@ public class DivisionAITestSuite {
                     && pauseCustomCalls[0] == 0
                     && "MusicPlayerPlugin:audio_plus_combat_intense".equals(autoPluginCtrl.getYieldedExternalMusicSource());
 
+            // 6. Music Switcher (MusicPlayerPluginImpl subclass) + Pre-Battle Deployment Dialog (ships empty, context.otherFleet present):
+            //    - Auto + Custom ("Custom_music_hegemony_combat") yields on Frame 0 of Deployment Dialog before ships spawn
+            //    - Auto + Vanilla ("music_combat") takes over on Frame 0 of Deployment Dialog
+            //    - Always Division AI + Custom suspends default music on Frame 0 of Deployment Dialog so Music Switcher never blares & cuts off on Deploy
+            final String[] msSimulatedReturn = new String[]{"Custom_music_hegemony_combat"};
+            com.fs.starfarer.api.MusicPlayerPlugin msSubclassPlugin = new com.fs.starfarer.api.impl.MusicPlayerPluginImpl() {
+                @Override
+                public String getMusicSetIdForCombat(com.fs.starfarer.api.combat.CombatEngineAPI ce) {
+                    return msSimulatedReturn[0];
+                }
+            };
+            divisionai.DynamicBattleMusicController.setTestMusicPlayerPluginOverride(msSubclassPlugin);
+            final com.fs.starfarer.api.campaign.FactionAPI hegFac =
+                    (com.fs.starfarer.api.campaign.FactionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.FactionAPI.class},
+                            (p, m, a) -> {
+                                if ("getId".equals(m.getName())) return "hegemony";
+                                if ("getMusicMap".equals(m.getName())) return java.util.Collections.singletonMap("Combat", "Custom_music_hegemony_combat");
+                                return m.getReturnType() == boolean.class ? Boolean.FALSE : null;
+                            });
+            final com.fs.starfarer.api.campaign.rules.MemoryAPI hegMem =
+                    (com.fs.starfarer.api.campaign.rules.MemoryAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.rules.MemoryAPI.class},
+                            (p, m, a) -> m.getReturnType() == boolean.class ? Boolean.FALSE : null);
+            final com.fs.starfarer.api.campaign.CampaignFleetAPI hegOtherFleet =
+                    (com.fs.starfarer.api.campaign.CampaignFleetAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.CampaignFleetAPI.class},
+                            (p, m, a) -> {
+                                if ("getFaction".equals(m.getName())) return hegFac;
+                                if ("getMemoryWithoutUpdate".equals(m.getName())) return hegMem;
+                                return m.getReturnType() == boolean.class ? Boolean.FALSE : null;
+                            });
+            final com.fs.starfarer.api.combat.BattleCreationContext deployBcc =
+                    new com.fs.starfarer.api.combat.BattleCreationContext(null, null, hegOtherFleet, null);
+            final com.fs.starfarer.api.combat.CombatEngineAPI preDeployEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getContext".equals(n)) return deployBcc;
+                                if ("getShips".equals(n)) return java.util.Collections.emptyList();
+                                if ("isPaused".equals(n)) return Boolean.TRUE;
+                                if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                                if (m.getReturnType() == float.class) return 0f;
+                                if (m.getReturnType() == int.class) return 0;
+                                return null;
+                            });
+
+            suspendTrueCalls[0] = 0;
+            pauseCustomCalls[0] = 0;
+            divisionai.DynamicBattleMusicController msAutoCustomCtrl = new divisionai.DynamicBattleMusicController();
+            msAutoCustomCtrl.advance(preDeployEngine, null, null, 0.016f);
+            boolean msAutoCustomDeployYieldOk = msAutoCustomCtrl.isYieldedToExternalModMusic()
+                    && suspendTrueCalls[0] == 0
+                    && pauseCustomCalls[0] == 0
+                    && "MusicPlayerPlugin:Custom_music_hegemony_combat".equals(msAutoCustomCtrl.getYieldedExternalMusicSource());
+
+            msSimulatedReturn[0] = "music_combat"; // Player set Hegemony = "Vanilla" in Music Switcher
+            suspendTrueCalls[0] = 0;
+            divisionai.DynamicBattleMusicController msAutoVanillaCtrl = new divisionai.DynamicBattleMusicController();
+            msAutoVanillaCtrl.advance(preDeployEngine, null, null, 0.016f);
+            boolean msAutoVanillaTakeoverOk = !msAutoVanillaCtrl.isYieldedToExternalModMusic()
+                    && suspendTrueCalls[0] >= 1
+                    && msAutoVanillaCtrl.getAmbienceLayerVolume() >= 0.80f;
+            msAutoVanillaCtrl.cleanupBattleMusicSession(0);
+
+            msSimulatedReturn[0] = "Custom_music_hegemony_combat";
+            divisionai.DivisionAISettings.setBattleMusicControlModeOverride(
+                    divisionai.DivisionAISettings.BattleMusicControlMode.MOD_DYNAMIC);
+            suspendTrueCalls[0] = 0;
+            divisionai.DynamicBattleMusicController msAlwaysDeployCtrl = new divisionai.DynamicBattleMusicController();
+            msAlwaysDeployCtrl.advance(preDeployEngine, null, null, 0.016f);
+            boolean msAlwaysDeploySuspendOk = !msAlwaysDeployCtrl.isYieldedToExternalModMusic()
+                    && suspendTrueCalls[0] >= 1
+                    && msAlwaysDeployCtrl.getAmbienceLayerVolume() >= 0.80f;
+            msAlwaysDeployCtrl.cleanupBattleMusicSession(0);
+
             check(parseModesOk && offZeroTouchOk && autoPlayedBeforeBossOk && autoYieldedToBossOk
-                            && alwaysOverridesExternalOk && autoYieldedToPluginOk,
-                    "Combat Music Mode (Auto / Always Division AI / Vanilla or Music Mods) & Non-Destructive External Mod Handoff",
+                            && alwaysOverridesExternalOk && autoYieldedToPluginOk
+                            && msAutoCustomDeployYieldOk && msAutoVanillaTakeoverOk && msAlwaysDeploySuspendOk,
+                    "Combat Music Mode (Auto / Always Division AI / Vanilla or Music Mods), Music Switcher & Deployment Handoff",
                     String.format(Locale.ROOT,
-                            "parse=%b, offZeroTouch=%b, preBoss=%b, bossYield=%b(pauseCalls=%d), alwaysDivAI=%b, pluginYield=%b",
+                            "parse=%b, offZeroTouch=%b, preBoss=%b, bossYield=%b(pauseCalls=%d), alwaysDivAI=%b, pluginYield=%b, msDeploy=[yield:%b,vanilla:%b,always:%b]",
                             parseModesOk, offZeroTouchOk, autoPlayedBeforeBossOk, autoYieldedToBossOk,
-                            pauseCustomCalls[0], alwaysOverridesExternalOk, autoYieldedToPluginOk));
+                            pauseCustomCalls[0], alwaysOverridesExternalOk, autoYieldedToPluginOk,
+                            msAutoCustomDeployYieldOk, msAutoVanillaTakeoverOk, msAlwaysDeploySuspendOk));
         } finally {
             divisionai.DynamicBattleMusicController.setTestMusicPlayerPluginOverride(null);
             divisionai.DivisionAISettings.setBattleMusicControlModeOverride(null);

@@ -327,6 +327,7 @@ public class DynamicBattleMusicController {
 
     // Instance state per battle
     private boolean battleSessionInitialized = false;
+    private boolean battleSessionInitializedBeforeShips = false;
     private boolean battleSessionCleanedUp = false;
     private boolean yieldedToVanillaDefault = false;
     private boolean yieldedToExternalModMusic = false;
@@ -1038,6 +1039,21 @@ public class DynamicBattleMusicController {
         return false;
     }
 
+    private static String getEnemyFactionCombatMusicSet(CombatEngineAPI engine) {
+        if (engine == null) return null;
+        try {
+            if (engine.getContext() != null
+                    && engine.getContext().getOtherFleet() != null
+                    && engine.getContext().getOtherFleet().getFaction() != null
+                    && engine.getContext().getOtherFleet().getFaction().getMusicMap() != null) {
+                return normalizeMusicId(
+                        engine.getContext().getOtherFleet().getFaction().getMusicMap().get("music_combat_set"));
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     public static void setTestMusicPlayerPluginOverride(MusicPlayerPlugin plugin) {
         testMusicPlayerPluginOverride = plugin;
     }
@@ -1061,9 +1077,11 @@ public class DynamicBattleMusicController {
                 if (setId != null
                         && !"music_combat".equalsIgnoreCase(setId)
                         && !setId.toLowerCase(Locale.ROOT).startsWith("divisionai_")) {
+                    String factionDefaultSet = getEnemyFactionCombatMusicSet(engine);
                     boolean isVanillaPluginFactionMapOnly = (mp instanceof MusicPlayerPluginImpl)
                             && !hasExplicitFleetCombatMusicMemKey(engine)
-                            && isSubmodRegisteredFactionProfile(resolvedFactionKey);
+                            && isSubmodRegisteredFactionProfile(resolvedFactionKey)
+                            && (factionDefaultSet != null && factionDefaultSet.equalsIgnoreCase(setId));
                     if (!isVanillaPluginFactionMapOnly) {
                         return "MusicPlayerPlugin:" + setId;
                     }
@@ -1315,14 +1333,24 @@ public class DynamicBattleMusicController {
             return;
         }
 
-        if (!battleSessionInitialized && (enemyGroup != null && !enemyGroup.divisions.isEmpty() || !engine.getShips().isEmpty())) {
+        boolean hasShipsOrDivs = (enemyGroup != null && !enemyGroup.divisions.isEmpty())
+                || (engine.getShips() != null && !engine.getShips().isEmpty());
+        boolean hasCampaignContextFleet = false;
+        try {
+            hasCampaignContextFleet = engine.getContext() != null && engine.getContext().getOtherFleet() != null;
+        } catch (Throwable ignored) {
+        }
+
+        if (!battleSessionInitialized && (hasShipsOrDivs || hasCampaignContextFleet)) {
             String candidateFactionKey = resolveEnemyMusicFactionKey(engine, enemyGroup);
             String preInitExternal = detectExternalCombatMusicOverride(engine, candidateFactionKey);
             if (preInitExternal != null) {
                 yieldToExternalCustomMusic(preInitExternal);
                 return;
             }
-            initializeBattleMusicSession(engine, enemyGroup, candidateFactionKey);
+            initializeBattleMusicSession(engine, enemyGroup, candidateFactionKey, !hasShipsOrDivs);
+        } else if (battleSessionInitialized && battleSessionInitializedBeforeShips && hasShipsOrDivs) {
+            refreshCombatLayersAfterWaveSpawn(engine, enemyGroup);
         }
         if (!battleSessionInitialized || activeProfile == null) {
             return;
@@ -1448,11 +1476,42 @@ public class DynamicBattleMusicController {
         }
     }
 
-    private void initializeBattleMusicSession(CombatEngineAPI engine, BattleGroupState enemyGroup, String preResolvedFactionKey) {
+    private void refreshCombatLayersAfterWaveSpawn(CombatEngineAPI engine, BattleGroupState enemyGroup) {
+        battleSessionInitializedBeforeShips = false;
+        String updatedKey = resolveEnemyMusicFactionKey(engine, enemyGroup);
+        if (updatedKey == null || updatedKey.equals(activeEnemyFactionKey) || hasAnyCombatTrackTriggered()) {
+            return;
+        }
+        FactionMusicProfile updatedProfile = getResolvedProfileForFaction(updatedKey);
+        if (updatedProfile == null) return;
+        activeEnemyFactionKey = updatedKey;
+        activeProfile = updatedProfile;
+        for (int i = activeLayers.size() - 1; i >= 0; i--) {
+            ActiveLayerRuntime l = activeLayers.get(i);
+            if (l != null && !l.spec.isAmbienceBottomLayer() && !l.triggered) {
+                activeLayers.remove(i);
+            }
+        }
+        if (!updatedProfile.silent) {
+            for (int i = 0; i < updatedProfile.layers.size(); i++) {
+                MusicLayerSpec spec = updatedProfile.layers.get(i);
+                if (!spec.isAmbienceBottomLayer()) {
+                    activeLayers.add(new ActiveLayerRuntime(spec, i, rng));
+                }
+            }
+        }
+    }
+
+    private void initializeBattleMusicSession(
+            CombatEngineAPI engine,
+            BattleGroupState enemyGroup,
+            String preResolvedFactionKey,
+            boolean preWaveDeploymentScreen) {
         if (activeSessionController != null && activeSessionController != this && !activeSessionController.battleSessionCleanedUp) {
             activeSessionController.cleanupBattleMusicSession(0);
         }
         battleSessionInitialized = true;
+        battleSessionInitializedBeforeShips = preWaveDeploymentScreen;
         battleSessionCleanedUp = false;
         yieldedToVanillaDefault = false;
         yieldedToExternalModMusic = false;
