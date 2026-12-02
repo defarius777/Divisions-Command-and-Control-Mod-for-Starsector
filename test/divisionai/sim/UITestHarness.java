@@ -238,7 +238,29 @@ public class UITestHarness {
                 && TsfcWarroomRenderer.computeWarroomIconStepWeight(2, 3, tPeak2) > 0.99f
                 && TsfcWarroomRenderer.computeWarroomIconStepWeight(1, 3, tPeak2) < 0.01f;
 
-        // 2. Verify Transparent Overlap on Time (0) & Space (1) vs Top-Down Cutout Occlusion on Firepower (2) & Convergence (3)
+        // 2. Verify active-only animation gating (static resting SVG hierarchy when OFF; 1.35s ripple ONLY when ON)
+        boolean activeOnlyGateOk = !TsfcWarroomRenderer.shouldAnimateWarroomTsfcIcon(false)
+                && TsfcWarroomRenderer.shouldAnimateWarroomTsfcIcon(true);
+        for (int iconType = 0; iconType < 4; iconType++) {
+            int nTiers = (iconType == 0) ? 4 : 3;
+            float prevTierW = 2.0f;
+            for (int step = 0; step < nTiers; step++) {
+                float wOff0 = TsfcWarroomRenderer.computeWarroomIconEffectiveStepWeight(iconType, step, nTiers, false, 0.0f);
+                float wOffMid = TsfcWarroomRenderer.computeWarroomIconEffectiveStepWeight(iconType, step, nTiers, false, 0.55f);
+                float wOffLate = TsfcWarroomRenderer.computeWarroomIconEffectiveStepWeight(iconType, step, nTiers, false, 1.10f);
+                if (Math.abs(wOff0 - wOffMid) > 1e-5f || Math.abs(wOff0 - wOffLate) > 1e-5f || wOff0 >= prevTierW) {
+                    activeOnlyGateOk = false;
+                }
+                prevTierW = wOff0;
+            }
+            float wOn0 = TsfcWarroomRenderer.computeWarroomIconEffectiveStepWeight(iconType, 0, nTiers, true, 0.0f);
+            float wOnMid = TsfcWarroomRenderer.computeWarroomIconEffectiveStepWeight(iconType, 0, nTiers, true, 0.55f);
+            if (Math.abs(wOn0 - wOnMid) < 0.25f) {
+                activeOnlyGateOk = false;
+            }
+        }
+
+        // 3. Verify Transparent Overlap on Time (0) & Space (1) vs Top-Down Cutout Occlusion on Firepower (2) & Convergence (3)
         boolean layeringModeOk = !TsfcWarroomRenderer.isWarroomIconCutoutLayered(0)
                 && !TsfcWarroomRenderer.isWarroomIconCutoutLayered(1)
                 && TsfcWarroomRenderer.isWarroomIconCutoutLayered(2)
@@ -283,13 +305,14 @@ public class UITestHarness {
         }
 
         res.record(
-                periodOk && wrapContinuousOk && rippleHandoffOk
+                periodOk && wrapContinuousOk && rippleHandoffOk && activeOnlyGateOk
                         && layeringModeOk && hoverHitTestOk && tooltipsValidAndAsciiOk,
-                "Warroom Animated 1.35s Continuous TSFC Icons (Transparent T/S + Cutout F/C) & Hover Tooltips",
+                "Warroom Active-Only Animated 1.35s TSFC Icons (Transparent T/S + Cutout F/C) & Hover Tooltips",
                 String.format(
                         Locale.ROOT,
-                        "period=%.2fs, wrapCont=%b, rippleHandoff=%b, transTS_cutFC=%b, hoverHit=%b, asciiTooltips=%b",
+                        "period=%.2fs, activeOnly=%b, wrapCont=%b, rippleHandoff=%b, transTS_cutFC=%b, hoverHit=%b, asciiTooltips=%b",
                         TsfcWarroomRenderer.WARROOM_ICON_RIPPLE_DURATION,
+                        activeOnlyGateOk,
                         wrapContinuousOk,
                         rippleHandoffOk,
                         layeringModeOk,

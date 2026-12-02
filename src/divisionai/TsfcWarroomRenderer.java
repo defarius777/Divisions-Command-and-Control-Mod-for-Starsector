@@ -2543,9 +2543,11 @@ public class TsfcWarroomRenderer {
             GL11.glEnd();
         }
 
-        // 5. Render the animated 1.35s continuous ripple Warroom icon inside the 32x32 square cavity (NO text):
-        //    Time & Space use Transparent Overlap; Firepower & Convergence use Top-Down Cutout Occlusion.
-        float animElapsedSec = ((System.nanoTime() / 1_000_000L) % 1350000L) * 0.001f;
+        // 5. Render the Warroom TSFC icon inside the 32x32 square cavity (NO text):
+        //    Animates the 1.35s continuous ripple ONLY when activated (active == true); renders static resting tiers when OFF.
+        float animElapsedSec = shouldAnimateWarroomTsfcIcon(active)
+                ? (((System.nanoTime() / 1_000_000L) % 1350000L) * 0.001f)
+                : 0.0f;
         if (!renderAnimatedTsfcWarroomIcon(x + 18f, y + 17f, BTN_ICON_SIZE, iconPath, active, hovered, fade, animElapsedSec)) {
             GL11.glEnable(GL11.GL_TEXTURE_2D);
             GL11.glColor4f(1f, 1f, 1f, 1f);
@@ -2718,6 +2720,40 @@ public class TsfcWarroomRenderer {
         return Math.max(w1, Math.max(w2, w3));
     }
 
+    public static boolean shouldAnimateWarroomTsfcIcon(boolean active) {
+        return active;
+    }
+
+    public static float computeWarroomIconEffectiveStepWeight(
+            int iconType,
+            int step,
+            int numSteps,
+            boolean active,
+            float elapsedSec) {
+        if (shouldAnimateWarroomTsfcIcon(active)) {
+            return computeWarroomIconStepWeight(step, numSteps, elapsedSec);
+        }
+        // Static resting SVG opacity hierarchy (Origin brightest -> Outer dimmest, time-invariant when OFF)
+        switch (iconType) {
+            case 0: // Time (4 circles: BR -> TL)
+                if (step == 0) return 1.00f;
+                if (step == 1) return 0.43f;
+                if (step == 2) return 0.25f;
+                return 0.14f;
+            case 1: // Space (3 tiers: Flanks -> Mid -> Center)
+            case 2: // Firepower (3 cones: Core -> Mid -> Outer)
+                if (step == 0) return 1.00f;
+                if (step == 1) return 0.32f;
+                return 0.16f;
+            case 3: // Convergence (3 shapes: Triangle -> Square -> Circle)
+                if (step == 0) return 1.00f;
+                if (step == 1) return 0.30f;
+                return 0.12f;
+            default:
+                return 0.50f;
+        }
+    }
+
     static boolean renderAnimatedTsfcWarroomIcon(
             float cx,
             float cy,
@@ -2770,6 +2806,9 @@ public class TsfcWarroomRenderer {
         } catch (Throwable ignored) {
         }
 
+        boolean animate = shouldAnimateWarroomTsfcIcon(active);
+        boolean cutout = animate && isWarroomIconCutoutLayered(iconType);
+
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -2780,20 +2819,20 @@ public class TsfcWarroomRenderer {
             case 0: {
                 // Time: 4 diagonal circles (Small BR step 0 -> Large TL step 3), Transparent Overlap
                 drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 21.0f, 21.0f, 17.0f, 2.6f,
-                        computeWarroomIconStepWeight(3, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(0, 3, 4, active, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 32.0f, 32.0f, 13.0f, 2.6f,
-                        computeWarroomIconStepWeight(2, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(0, 2, 4, active, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 41.5f, 41.5f, 9.2f, 2.7f,
-                        computeWarroomIconStepWeight(1, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(0, 1, 4, active, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 50.0f, 50.0f, 5.8f, 2.8f,
-                        computeWarroomIconStepWeight(0, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(0, 0, 4, active, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
                 break;
             }
             case 1: {
                 // Space: Flanks (step 0) -> Mid (step 1) -> Center (step 2), Transparent Overlap
-                float w2 = computeWarroomIconStepWeight(2, 3, elapsedSec);
-                float w1 = computeWarroomIconStepWeight(1, 3, elapsedSec);
-                float w0 = computeWarroomIconStepWeight(0, 3, elapsedSec);
+                float w2 = computeWarroomIconEffectiveStepWeight(1, 2, 3, active, elapsedSec);
+                float w1 = computeWarroomIconEffectiveStepWeight(1, 1, 3, active, elapsedSec);
+                float w0 = computeWarroomIconEffectiveStepWeight(1, 0, 3, active, elapsedSec);
                 drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 15.0f, 15.0f, 34.0f, 34.0f, 2.2f, 2.6f,
                         w2, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 7.0f, 21.0f, 19.0f, 22.0f, 1.8f, 2.6f,
@@ -2807,27 +2846,27 @@ public class TsfcWarroomRenderer {
                 break;
             }
             case 2: {
-                // Firepower: Core (step 0) -> Mid (step 1) -> Outer (step 2), Top-Down Cutout Occlusion
+                // Firepower: Core (step 0) -> Mid (step 1) -> Outer (step 2), Top-Down Cutout Occlusion when active
                 drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
                         32.0f, 58.0f, 3.0f, 7.0f, 61.0f, 7.0f, 2.6f,
-                        computeWarroomIconStepWeight(2, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(2, 2, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
                         32.0f, 58.0f, 15.0f, 19.0f, 49.0f, 19.0f, 2.7f,
-                        computeWarroomIconStepWeight(1, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(2, 1, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
                         32.0f, 58.0f, 25.0f, 31.0f, 39.0f, 31.0f, 2.8f,
-                        computeWarroomIconStepWeight(0, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(2, 0, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 break;
             }
             case 3: {
-                // Convergence: Triangle (step 0) -> Square (step 1) -> Circle (step 2), Top-Down Cutout Occlusion
+                // Convergence: Triangle (step 0) -> Square (step 1) -> Circle (step 2), Top-Down Cutout Occlusion when active
                 drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 32.0f, 32.0f, 27.5f, 2.5f,
-                        computeWarroomIconStepWeight(2, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(3, 2, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 16.0f, 16.0f, 32.0f, 32.0f, 1.4f, 2.3f,
-                        computeWarroomIconStepWeight(1, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(3, 1, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
                         32.0f, 21.5f, 21.8f, 41.5f, 42.2f, 41.5f, 2.2f,
-                        computeWarroomIconStepWeight(0, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                        computeWarroomIconEffectiveStepWeight(3, 0, 3, active, elapsedSec), stateScale, fade, cutout, bgR, bgG, bgB, fgR, fgG, fgB);
                 break;
             }
             default:
