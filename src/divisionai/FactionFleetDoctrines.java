@@ -657,17 +657,18 @@ public final class FactionFleetDoctrines {
                 return true;
             }
         }
+        float fleetMass = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         PersonAPI cmdr = fleet.getCommander();
         if (cmdr != null && !cmdr.isDefault()) {
             PersonImportance imp = cmdr.getImportance();
             if (imp == PersonImportance.VERY_HIGH || imp == PersonImportance.HIGH) {
                 return true;
             }
-            if (cmdr.getStats() != null && cmdr.getStats().getLevel() >= 7 && fleet.getFleetPoints() >= 150) {
+            if (cmdr.getStats() != null && cmdr.getStats().getLevel() >= 7 && fleetMass >= 150f) {
                 return true;
             }
         }
-        if (fleet.getFleetPoints() >= 160) {
+        if (fleetMass >= 160f) {
             String fName = fleet.getName();
             if (fName != null && !fName.isEmpty()
                     && (containsIgnoreCase(fName, "armada")
@@ -708,7 +709,7 @@ public final class FactionFleetDoctrines {
      */
     public static float computeFleetPriorityScore(CampaignFleetAPI fleet) {
         if (fleet == null || fleet.isPlayerFleet()) return -1f;
-        float score = fleet.getFleetPoints();
+        float score = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         if (isStoryOrSpecialFleet(fleet)) {
             score += 100000f;
         }
@@ -1766,7 +1767,9 @@ public final class FactionFleetDoctrines {
         Collections.sort(sortedEligible, new Comparator<FleetMemberAPI>() {
             @Override
             public int compare(FleetMemberAPI a, FleetMemberAPI b) {
-                return Float.compare(b.getDeploymentPointsCost(), a.getDeploymentPointsCost());
+                return Float.compare(
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
             }
         });
 

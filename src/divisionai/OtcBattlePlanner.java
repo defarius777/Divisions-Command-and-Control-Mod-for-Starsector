@@ -491,20 +491,24 @@ public class OtcBattlePlanner {
                     || cand.underDirectWaypointOrder) continue;
             if (cand.archetype == null
                     || cand.archetype.isCarrierArchetype()
-                    || cand.archetype == DivisionArchetype.SERVICE_GROUP
-                    || cand.archetype == DivisionArchetype.FRIGATE_DIVISION
-                    || cand.archetype == DivisionArchetype.MISSILE_FRIGATE_DIVISION
-                    || cand.archetype == DivisionArchetype.PHASE_DIVISION) {
+                    || cand.archetype.isMissileArchetype()
+                    || cand.archetype.isPhaseArchetype()
+                    || cand.archetype.isFrigateArchetype()
+                    || cand.archetype == DivisionArchetype.SERVICE_GROUP) {
                 continue;
             }
             if (cand.avgFluxLevel >= 0.68f || cand.effectiveHpRatio < 0.45f) continue;
+            float candAnvil = cand.anvilDurability > 100f ? cand.anvilDurability : cand.totalEffectiveHp;
+            if (candAnvil < 36000f) continue;
             float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
             float dist = DivisionUiWidgets.distance(cand.centroid, tPos);
             if (dist > 1750f * rScale) continue;
 
-            float score = -(dist / rScale) + (1f - cand.avgFluxLevel) * 420f + cand.effectiveHpRatio * 280f;
-            if (cand.archetype != null && cand.archetype.isBattleshipArchetype()) score += 450f;
-            else if (cand.archetype == DivisionArchetype.CRUISER_DIVISION) score += 300f;
+            // Score by absolute physical Anvil Durability (armor DR + shield/hull sustain), not % EHP or hull-size enum!
+            float anvilScore = Math.min(950f, candAnvil * 0.0055f);
+            float score = -(dist / rScale) + (1f - cand.avgFluxLevel) * 420f + anvilScore;
+            if (cand.isDurableLineAnvil()) score += 220f;
+            if (cand.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT) score -= 350f;
             if (score > bestScore) {
                 bestScore = score;
                 best = cand;
@@ -1006,15 +1010,17 @@ public class OtcBattlePlanner {
 
             // Do not send a small Destroyer/Frigate division to commit suicide inside a deep multi-division
             // U-shaped crossfire pocket where combined friendly strength would still be heavily overmatched (< 0.55x).
-            boolean isLightReinforcer = d.totalFpStrength <= 26f
+            float dTsf = d.tsfCombatPower > 1f ? d.tsfCombatPower : d.totalFpStrength;
+            boolean isLightReinforcer = dTsf <= 26f
                     && (d.archetype == DivisionArchetype.DESTROYER_DIVISION
                     || d.archetype == DivisionArchetype.MISSILE_DESTROYER_DIVISION
                     || d.archetype == DivisionArchetype.FRIGATE_DIVISION
                     || d.archetype == DivisionArchetype.MISSILE_FRIGATE_DIVISION);
             if (isLightReinforcer && crisis.localEnemyStrength > 36f) {
-                float combinedRatio = (crisis.localFriendlyStrength + d.totalFpStrength) / Math.max(1f, crisis.localEnemyStrength);
-                float minCombined = (crisis.totalFpStrength >= 24f) ? 0.40f : 0.52f;
-                float minCordonCombined = (crisis.totalFpStrength >= 24f) ? 0.50f : 0.68f;
+                float combinedRatio = (crisis.localFriendlyStrength + dTsf) / Math.max(1f, crisis.localEnemyStrength);
+                float crisisTsf = crisis.tsfCombatPower > 1f ? crisis.tsfCombatPower : crisis.totalFpStrength;
+                float minCombined = (crisisTsf >= 24f) ? 0.40f : 0.52f;
+                float minCordonCombined = (crisisTsf >= 24f) ? 0.50f : 0.68f;
                 if (combinedRatio < minCombined || (crisis.crossfireCordonIndex >= 0.45f && combinedRatio < minCordonCombined)) {
                     continue;
                 }
@@ -2587,17 +2593,21 @@ public class OtcBattlePlanner {
 
             boolean ventingIsWarshipLine = venting.archetype != null && !venting.archetype.isLightSkirmisherArchetype();
             boolean ventingIsHeavyLine = venting.archetype != null && venting.archetype.isHeavyLineArchetype();
+            float ventingMaxAnvil = venting.maxAnvilDurability > 100f ? venting.maxAnvilDurability : venting.maxEffectiveHp;
             DivisionState bestCover = null;
             float bestScore = -Float.MAX_VALUE;
             for (DivisionState cand : active) {
                 if (cand == venting || cand == myGroup.mainEffortDivision || tasked.contains(cand)) continue;
-                if (cand.archetype.isCarrierArchetype() || cand.archetype == DivisionArchetype.SERVICE_GROUP) continue;
-                // Anti-Meatshield Gate: never order fragile frigates/phase packs or standoff missile boats to step in
-                // front of a venting Destroyer/Cruiser/Capital division to tank heavy gunfire!
+                if (cand.archetype.isCarrierArchetype()
+                        || cand.archetype.isPhaseArchetype()
+                        || cand.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+                // Anti-Meatshield Gate: never order fragile frigates/phase packs, standoff missile boats, or thin-skinned
+                // battlecruisers to step in front of a heavier division to tank gunfire!
                 if (ventingIsWarshipLine && (cand.archetype.isLightSkirmisherArchetype() || cand.archetype.isMissileArchetype())) {
                     continue;
                 }
-                if (ventingIsHeavyLine && !cand.archetype.isHeavyLineArchetype() && cand.totalFpStrength < venting.totalFpStrength * 0.65f) {
+                float candLiveAnvil = cand.anvilDurability > 100f ? cand.anvilDurability : cand.totalEffectiveHp;
+                if (ventingIsHeavyLine && candLiveAnvil < Math.min(88000f, ventingMaxAnvil * 0.56f)) {
                     continue;
                 }
                 if (cand.currentIntent.isWithdrawalOrBreakout()) continue;
@@ -2607,7 +2617,9 @@ public class OtcBattlePlanner {
                 float screenDist = (idealScreenPt != null)
                         ? DivisionUiWidgets.distance(cand.centroid, idealScreenPt)
                         : dist;
-                float score = -(screenDist / rScale) * 0.55f + cand.totalFpStrength * 5f - cand.avgFluxLevel * 300f;
+                float anvilUnits = candLiveAnvil / 1950f;
+                float score = -(screenDist / rScale) * 0.55f + anvilUnits * 4.5f - cand.avgFluxLevel * 300f;
+                if (cand.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT) score -= 220f;
                 if (venting.coveringFriendDivision == cand) score += 440f;
                 if (score > bestScore) {
                     bestScore = score;

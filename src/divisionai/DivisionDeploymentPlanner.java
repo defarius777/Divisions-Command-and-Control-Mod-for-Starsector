@@ -877,7 +877,7 @@ public final class DivisionDeploymentPlanner {
             PermanentDivisionSpec pSpec = (p.getId() != null) ? divisionByMemberId.get(p.getId()) : null;
             if (pSpec == null || !divId.equals(pSpec.id)) continue;
             bucketPeersInDiv++;
-            totalFp += p.getFleetPointCost();
+            totalFp += ShipCapabilityProfile.computeFleetMemberPhysicalStrength(p);
             peerDpCosts.add(Float.valueOf(p.getDeploymentPointsCost()));
             PersonAPI cap = p.getCaptain();
             if (cap != null && !cap.isDefault()) {
@@ -991,8 +991,10 @@ public final class DivisionDeploymentPlanner {
             Collections.sort(group, new Comparator<FleetMemberAPI>() {
                 @Override
                 public int compare(FleetMemberAPI a, FleetMemberAPI b) {
-                    int fpCmp = Float.compare(b.getFleetPointCost(), a.getFleetPointCost());
-                    if (fpCmp != 0) return fpCmp;
+                    int capCmp = Float.compare(
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
+                    if (capCmp != 0) return capCmp;
                     return String.valueOf(a.getId()).compareTo(String.valueOf(b.getId()));
                 }
             });

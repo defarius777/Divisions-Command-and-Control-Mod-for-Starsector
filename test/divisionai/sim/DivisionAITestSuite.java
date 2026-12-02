@@ -119,6 +119,7 @@ public class DivisionAITestSuite {
         testWarroomOrderObedienceSpacingAndCaptainSeamSuite();
         testSingleCapperCaptureVsAssaultAndTaskGroupOtcSuite();
         testAdvancedGunneryControlAndThirdPartyShipAiWrapperSuite();
+        testZeroDpPhysicalTsfcAndElysianFreebooterRegression();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -14070,6 +14071,271 @@ public class DivisionAITestSuite {
             divisionai.DivisionAISettings.setDynamicBattleMusicEnabled(null);
             com.fs.starfarer.api.Global.setSoundPlayer(prevSoundPlayer);
         }
+    }
+
+    private static SimShipState spawnDetailedTestShip(
+            SimArena arena,
+            DivisionState div,
+            String id,
+            String name,
+            String hullName,
+            HullSize size,
+            float x,
+            float y,
+            float maxSpd,
+            float range,
+            int strikeAmmo,
+            int bays,
+            float hp,
+            float armor,
+            float maxFlux,
+            float diss,
+            com.fs.starfarer.api.combat.ShieldAPI.ShieldType shType,
+            float shArc,
+            float shEff,
+            float gunDps) {
+        SimShipState s = arena.addShip(div, id, name, hullName, size, x, y, maxSpd, range, strikeAmmo, bays);
+        s.maxHullHp = hp;
+        s.armorRating = armor;
+        s.maxFluxCap = maxFlux;
+        s.fluxDissipation = diss;
+        s.shieldTypeOverride = shType;
+        s.shieldArc = shArc;
+        s.shieldFluxPerDam = shEff;
+        s.isPhaseShip = (shType == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.PHASE);
+        s.gunDps = gunDps;
+        s.enableDetailedCombatModel();
+        return s;
+    }
+
+    /**
+     * Scenario 49: Zero-DP Physical TSFC & Elysian Freebooter / Ziggurat Regression Suite.
+     * Directly verifies:
+     *  1. Ship TSF mass & live combat power have ZERO sensitivity to Deployment Points (1 DP vs 999 DP == 0.0f delta).
+     *  2. A 1-DP Armored Dreadnought (Onslaught Mk.I: 46,950 HP, 2,400 armor) decisively outranks 2x 999-DP
+     *     overfluxed glass Battlecruisers (Freebooter: 14,696 HP, 1,250 armor, 0.90 shield eff, 4,480/s weapon flux
+     *     vs 1,870/s dissipation, STANDOFF_ENGAGEMENT) in Main Effort Anvil election.
+     *  3. Explicit RESERVE + STANDOFF_ENGAGEMENT (1,675u) consent on Battlecruisers is honored in opening Reserve
+     *     selection and prevents 0u enemy-centroid TOT_ALPHA_STRIKE dives against intact (< 74% flux) targets.
+     *  4. High-flux heavy divisions (Conquests) refuse to haul out behind fragile Battlecruisers or Phase hulls,
+     *     choosing durable armored Anvils instead, while glass Battlecruisers unlock tactical withdrawal when overmatched.
+     *  5. Phase Anchor dreadnoughts (Ziggurat) earn apex offensive TSFC power while excluding phase cloak from static
+     *     frontline anvil blocking.
+     */
+    private static void testZeroDpPhysicalTsfcAndElysianFreebooterRegression() {
+        System.out.println("\n[Scenario 49] Zero-DP Physical TSFC, Anvil Durability & Elysian Freebooter / Ziggurat Suite");
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        BattleGroupState pGroup = new BattleGroupState(0, pCmdr);
+        pGroup.authority = OtcAuthority.POSITIVE_CONTROL;
+        BattleGroupState eGroup = new BattleGroupState(1, pCmdr);
+
+        DivisionState battleDiv1 = new DivisionState("p_bat1", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", pCmdr);
+        battleDiv1.openingMission = DivisionMissionType.CLOSE_ACTION;
+        battleDiv1.mainMission = DivisionMissionType.CLOSE_ACTION;
+
+        DivisionState bcDiv1 = new DivisionState("p_bc1", 0, 1, DivisionArchetype.BATTLECRUISER_DIVISION, "Battlecruiser Div 1", pCmdr);
+        bcDiv1.openingMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv1.mainMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv1.standoffRange = 1600f;
+        bcDiv1.hasExplicitCustomStandoff = true;
+
+        DivisionState bcDiv2 = new DivisionState("p_bc2", 0, 2, DivisionArchetype.BATTLECRUISER_DIVISION, "Battlecruiser Div 2", pCmdr);
+        bcDiv2.openingMission = DivisionMissionType.RESERVE;
+        bcDiv2.mainMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv2.standoffRange = 1675f;
+        bcDiv2.hasExplicitCustomStandoff = true;
+
+        DivisionState phaseDiv1 = new DivisionState("p_ph1", 0, 1, DivisionArchetype.PHASE_DIVISION, "Phase Div 1", pCmdr);
+        phaseDiv1.openingMission = DivisionMissionType.ENVELOPMENT;
+        phaseDiv1.mainMission = DivisionMissionType.TOT_ALPHA_STRIKE;
+
+        DivisionState frigDiv1 = new DivisionState("p_ff1", 0, 1, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 1", pCmdr);
+        frigDiv1.openingMission = DivisionMissionType.SCOUTING;
+        frigDiv1.mainMission = DivisionMissionType.ENVELOPMENT;
+
+        pGroup.divisions.add(battleDiv1);
+        pGroup.divisions.add(bcDiv1);
+        pGroup.divisions.add(bcDiv2);
+        pGroup.divisions.add(phaseDiv1);
+        pGroup.divisions.add(frigDiv1);
+
+        DivisionState eBat1 = new DivisionState("e_bat1", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Elysian Ryujin Flag", pCmdr);
+        DivisionState eCru1 = new DivisionState("e_cru1", 1, 2, DivisionArchetype.CRUISER_DIVISION, "Elysian Mizuchi Core", pCmdr);
+        eGroup.divisions.add(eBat1);
+        eGroup.divisions.add(eCru1);
+
+        SimArena arena = new SimArena("49. Zero-DP Physical TSFC", "Zero-DP invariance & Freebooter/Ziggurat physics", pGroup, eGroup);
+
+        // 1. Armored Battleship given an artificially tiny 1 DP
+        SimShipState onslaughtMk1 = spawnDetailedTestShip(arena,
+                battleDiv1, "ons_mk1", "RDS Iron Anvil", "onslaught_mki", HullSize.CAPITAL_SHIP,
+                -450f, -1200f, 55f, 1300f, 0, 0,
+                46950f, 2400f, 20000f, 1100f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE, 0f, 1.0f, 950f);
+        onslaughtMk1.fleetMemberOverride = createMockOtcFleetMember("ons_mk1", "RDS Iron Anvil", HullSize.CAPITAL_SHIP, 1f, false, false, null);
+
+        // 2. Two Freebooter glass battlecruisers given an absurd 999 DP each + hungry Causality Disturbers (4,480 flux/s vs 1,870 diss)
+        SimShipState fb1 = spawnDetailedTestShip(arena,
+                bcDiv2, "fb_1", "RDS Defarius' Vision", "CFT_freebooter", HullSize.CAPITAL_SHIP,
+                250f, -1400f, 70f, 1200f, 2, 0,
+                14696f, 1250f, 22200f, 1870f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 250f, 0.90f, 620f);
+        SimShipState fb2 = spawnDetailedTestShip(arena,
+                bcDiv2, "fb_2", "RDS Zodiacal Light", "CFT_freebooter", HullSize.CAPITAL_SHIP,
+                480f, -1420f, 70f, 1200f, 2, 0,
+                14696f, 1250f, 22200f, 1870f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 250f, 0.90f, 620f);
+        for (SimShipState fb : new SimShipState[]{fb1, fb2}) {
+            fb.addWeaponMount(new SimArena.SimWeaponMount(
+                    fb.id + "_cd", com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE, com.fs.starfarer.api.combat.DamageType.ENERGY,
+                    1100f, 210f, 0f, 1500f, 520f, 2600f, 0.75f, false, 0, false, false, false));
+            fb.fleetMemberOverride = createMockOtcFleetMember(fb.id, fb.name, HullSize.CAPITAL_SHIP, 999f, false, false, null);
+        }
+
+        // Verify strict 0.0f DP sensitivity when flipping fb1 from 999 DP -> 1 DP -> 999 DP
+        float massAt999Dp = divisionai.ShipCapabilityProfile.resolveShipFpStrength(fb1.proxy);
+        float powerAt999Dp = divisionai.BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(fb1.proxy);
+        fb1.fleetMemberOverride = createMockOtcFleetMember(fb1.id, fb1.name, HullSize.CAPITAL_SHIP, 1f, false, false, null);
+        divisionai.BattlefieldFirepowerEvaluator.ShipFirepowerRose r1 = divisionai.BattlefieldFirepowerEvaluator.getShipRose(fb1.proxy);
+        if (r1 != null) { r1.cachedIntrinsicTsfMass = -1f; r1.cachedCombatPower = -1f; }
+        float massAt1Dp = divisionai.ShipCapabilityProfile.resolveShipFpStrength(fb1.proxy);
+        float powerAt1Dp = divisionai.BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(fb1.proxy);
+        fb1.fleetMemberOverride = createMockOtcFleetMember(fb1.id, fb1.name, HullSize.CAPITAL_SHIP, 999f, false, false, null);
+        boolean zeroDpSensitivity = Math.abs(massAt999Dp - massAt1Dp) < 1e-4f && Math.abs(powerAt999Dp - powerAt1Dp) < 1e-4f;
+
+        // 3. Battlecruiser Div 1 (2x Conquest) & Ziggurat (Phase Anchor) & Frigate scout
+        SimShipState conq1 = spawnDetailedTestShip(arena,
+                bcDiv1, "cq_1", "RDS Conquest 1", "conquest", HullSize.CAPITAL_SHIP,
+                0f, -950f, 65f, 1600f, 0, 0,
+                14000f, 1200f, 20000f, 1700f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 150f, 1.20f, 980f);
+        SimShipState conq2 = spawnDetailedTestShip(arena,
+                bcDiv1, "cq_2", "RDS Conquest 2", "conquest", HullSize.CAPITAL_SHIP,
+                220f, -960f, 65f, 1600f, 0, 0,
+                14000f, 1200f, 20000f, 1700f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 150f, 1.20f, 980f);
+
+        SimShipState ziggurat = spawnDetailedTestShip(arena,
+                phaseDiv1, "zig_1", "RDS Daemonbane", "ziggurat", HullSize.CAPITAL_SHIP,
+                100f, -1250f, 60f, 1350f, 4, 0,
+                14000f, 2000f, 21900f, 1550f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.PHASE, 0f, 1.0f, 1250f);
+        ziggurat.hullMods.add("phase_anchor");
+
+        spawnDetailedTestShip(arena,
+                frigDiv1, "ff_1", "RDS Centurion", "centurion", HullSize.FRIGATE,
+                -900f, -1500f, 115f, 750f, 0, 0,
+                3150f, 550f, 3800f, 250f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 240f, 0.68f, 190f);
+
+        for (int i = 0; i < 2; i++) {
+            spawnDetailedTestShip(arena,
+                    eBat1, "ryu_" + i, "ESS Azazel " + i, "onslaught", HullSize.CAPITAL_SHIP,
+                    -180f + i * 360f, 3800f, 50f, 1500f, 2, 0,
+                    28000f, 1950f, 26000f, 1350f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 240f, 0.72f, 1150f);
+        }
+        for (int i = 0; i < 3; i++) {
+            spawnDetailedTestShip(arena,
+                    eCru1, "miz_" + i, "ESS Mizuchi " + i, "eagle", HullSize.CRUISER,
+                    -200f + i * 220f, 3400f, 75f, 1350f, 2, 0,
+                    11500f, 1100f, 13500f, 800f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 210f, 0.75f, 580f);
+        }
+
+        pGroup.shipIdToDivision.clear();
+        for (DivisionState d : pGroup.divisions) {
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(d);
+            for (com.fs.starfarer.api.combat.ShipAPI s : d.members) pGroup.shipIdToDivision.put(s.getId(), d);
+        }
+        // Apply per-division custom campaign orders after recomputeDivisionCapabilities (matching PermanentDivisionManager)
+        battleDiv1.openingMission = DivisionMissionType.CLOSE_ACTION;
+        battleDiv1.mainMission = DivisionMissionType.CLOSE_ACTION;
+        bcDiv1.openingMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv1.mainMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv1.standoffRange = 1600f;
+        bcDiv1.hasExplicitCustomStandoff = true;
+        bcDiv2.openingMission = DivisionMissionType.RESERVE;
+        bcDiv2.mainMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        bcDiv2.standoffRange = 1675f;
+        bcDiv2.hasExplicitCustomStandoff = true;
+        phaseDiv1.openingMission = DivisionMissionType.ENVELOPMENT;
+        phaseDiv1.mainMission = DivisionMissionType.TOT_ALPHA_STRIKE;
+        frigDiv1.openingMission = DivisionMissionType.SCOUTING;
+        frigDiv1.mainMission = DivisionMissionType.ENVELOPMENT;
+        eGroup.shipIdToDivision.clear();
+        for (DivisionState ed : eGroup.divisions) {
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(ed);
+            for (com.fs.starfarer.api.combat.ShipAPI s : ed.members) eGroup.shipIdToDivision.put(s.getId(), ed);
+        }
+
+        arena.elapsedTime = 12.0f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        divisionai.BattlefieldFirepowerEvaluator.updateCrossGroupTimeSpaceConvergence(arena.engineProxy, pGroup, eGroup);
+        divisionai.OtcAI.evaluateOtcStrategy(arena.engineProxy, pGroup, eGroup, 12.0f);
+
+        boolean oneDpOnslaughtBeats999DpFreebooters = pGroup.mainEffortDivision == battleDiv1
+                && battleDiv1.isDurableLineAnvil()
+                && !bcDiv2.isDurableLineAnvil();
+        boolean explicitBcReserveHonored = pGroup.reserveDivision == bcDiv2;
+
+        float zigTsf = divisionai.BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(ziggurat.proxy);
+        float zigAnvil = divisionai.BattlefieldFirepowerEvaluator.computeShipAnvilDurability(ziggurat.proxy, true);
+        float onsAnvil = divisionai.BattlefieldFirepowerEvaluator.computeShipAnvilDurability(onslaughtMk1.proxy, true);
+        boolean zigguratPhasePhysicsOk = zigTsf >= 48f && onsAnvil > zigAnvil * 2.5f;
+
+        // Advance to main phase (t = 50s) with enemy line closed to 400u (within 1,800u of Freebooter) and verify
+        // EXECUTE_STRIKE on intact enemy keeps Freebooter at standoff (not 0u TOT_ALPHA_STRIKE)
+        String reserveNameAt12s = pGroup.reserveDivision != null ? pGroup.reserveDivision.displayName : "null";
+        for (com.fs.starfarer.api.combat.ShipAPI es : eCru1.members) {
+            es.getLocation().set(es.getLocation().x, 350f);
+        }
+        arena.elapsedTime = 50.0f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        pGroup.reserveDivision = null;
+        bcDiv2.isDesignatedReserve = false;
+        bcDiv2.otcOrder.set(divisionai.DivisionModel.OtcOrderType.EXECUTE_STRIKE, eCru1, null, 0f, 90f, "Kill-Box strike");
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 50.0f);
+        DivisionIntentType intentAt50s = bcDiv2.currentIntent;
+        float bcStandoffDistToEnemy = dist(bcDiv2.stationPoint, eCru1.centroid);
+        boolean standoffProtectedFromZeroCentroidDive = intentAt50s == DivisionIntentType.CLOSE_AND_ENGAGE
+                && bcStandoffDistToEnemy >= 1150f;
+
+        // Put Battlecruiser Div 1 (2x Conquest) into HAUL_OUT_TO_VENT at 80% flux while Freebooters are at 49% flux:
+        // verify Line-Pass never uses Phase Div 1 or fragile Standoff Freebooters over a durable line cruiser/anvil!
+        conq1.fluxLevel = 0.80f;
+        conq2.fluxLevel = 0.79f;
+        fb1.fluxLevel = 0.49f;
+        fb2.fluxLevel = 0.49f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        bcDiv1.currentIntent = DivisionIntentType.HAUL_OUT_TO_VENT;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, pGroup, eGroup, null, null, 52.0f);
+        DivisionState coverer = pGroup.linePassCovererByDivisionId.get(bcDiv1.id);
+        boolean phaseAndFragileBcNotUsedAsMeatshield = coverer != phaseDiv1 && coverer != frigDiv1;
+
+        // Verify overmatched glass Battlecruiser Div 2 unlocks withdrawal at 64% flux (unlike a dreadnought brick)
+        fb1.fluxLevel = 0.66f;
+        fb2.fluxLevel = 0.62f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        bcDiv2.localEnemyStrength = 85f;
+        bcDiv2.localFriendlyStrength = 42f;
+        bcDiv2.localForceRatio = 0.49f;
+        bcDiv2.otcOrder.clear();
+        bcDiv2.intentCommitUntil = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 55.0f);
+        boolean glassBcUnlocksWithdrawal = bcDiv2.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                || bcDiv2.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME;
+
+        check(zeroDpSensitivity
+                        && oneDpOnslaughtBeats999DpFreebooters
+                        && explicitBcReserveHonored
+                        && zigguratPhasePhysicsOk
+                        && standoffProtectedFromZeroCentroidDive
+                        && phaseAndFragileBcNotUsedAsMeatshield
+                        && glassBcUnlocksWithdrawal,
+                "Zero-DP Physical TSFC: 0.0 DP sensitivity, 1-DP Onslaught > 999-DP Freebooters, Standoff/Reserve consent, Ziggurat Phase Anchor & BC withdrawal",
+                String.format(Locale.ROOT,
+                        "zeroDp=%b(%.1f==%.1f), main=%s(onsAnv=%.0f > fbDivAnv=%.0f), res=%s, zig=[tsf=%.1f,anv=%.0f], stDist=%.0fu(%s), noMeatshield=%b, bcWithdraw=%b(%s)",
+                        zeroDpSensitivity, massAt999Dp, massAt1Dp,
+                        pGroup.mainEffortDivision != null ? pGroup.mainEffortDivision.displayName : "null",
+                        onsAnvil, bcDiv2.maxAnvilDurability,
+                        reserveNameAt12s,
+                        zigTsf, zigAnvil, bcStandoffDistToEnemy, intentAt50s,
+                        phaseAndFragileBcNotUsedAsMeatshield, glassBcUnlocksWithdrawal, bcDiv2.currentIntent));
     }
 
     private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(

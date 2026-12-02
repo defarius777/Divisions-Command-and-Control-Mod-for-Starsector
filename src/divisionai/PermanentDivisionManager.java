@@ -5937,8 +5937,10 @@ public class PermanentDivisionManager {
         Collections.sort(unassigned, new Comparator<FleetMemberAPI>() {
             @Override
             public int compare(FleetMemberAPI a, FleetMemberAPI b) {
-                int dpCmp = Float.compare(b.getDeploymentPointsCost(), a.getDeploymentPointsCost());
-                if (dpCmp != 0) return dpCmp;
+                int capCmp = Float.compare(
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
+                if (capCmp != 0) return capCmp;
                 int famCmp = resolveCanonicalHullFamilyKey(a).compareTo(resolveCanonicalHullFamilyKey(b));
                 if (famCmp != 0) return famCmp;
                 return resolveExactHullKey(a).compareTo(resolveExactHullKey(b));
@@ -6042,7 +6044,9 @@ public class PermanentDivisionManager {
                 @Override
                 public int compare(List<FleetMemberAPI> a, List<FleetMemberAPI> b) {
                     if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
-                    return Float.compare(b.get(0).getDeploymentPointsCost(), a.get(0).getDeploymentPointsCost());
+                    return Float.compare(
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b.get(0)),
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a.get(0)));
                 }
             });
 
@@ -6167,7 +6171,9 @@ public class PermanentDivisionManager {
                     DoctrineHullCategory cA = classifyHullCategory(a, sortDocRef);
                     DoctrineHullCategory cB = classifyHullCategory(b, sortDocRef);
                     if (cA != cB) return Integer.compare(cA.ordinal(), cB.ordinal());
-                    return Float.compare(b.getDeploymentPointsCost(), a.getDeploymentPointsCost());
+                    return Float.compare(
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                            ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
                 }
             });
 
@@ -7551,7 +7557,9 @@ public class PermanentDivisionManager {
         Collections.sort(eligible, new Comparator<FleetMemberAPI>() {
             @Override
             public int compare(FleetMemberAPI a, FleetMemberAPI b) {
-                return Float.compare(b.getDeploymentPointsCost(), a.getDeploymentPointsCost());
+                return Float.compare(
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
             }
         });
 
@@ -7624,7 +7632,7 @@ public class PermanentDivisionManager {
 
     public static float computeFlagshipCandidateScore(FleetMemberAPI m, boolean preferCarrierFlagship) {
         if (m == null) return -1f;
-        float score = m.getDeploymentPointsCost();
+        float score = ShipCapabilityProfile.computeFleetMemberSurvivabilityScore(m);
         if (m.isFlagship()) {
             // The Fleet Flagship always takes highest priority so it is seeded into Division 1 and leads its division
             score += 5000f;
@@ -7670,7 +7678,8 @@ public class PermanentDivisionManager {
             float maxDp = 0f;
             float maxFs = -1f;
             for (FleetMemberAPI m : grp) {
-                if (m.getDeploymentPointsCost() > maxDp) maxDp = m.getDeploymentPointsCost();
+                float mCap = ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
+                if (mCap > maxDp) maxDp = mCap;
                 float fs = computeFlagshipCandidateScore(m, false);
                 if (fs > maxFs) maxFs = fs;
             }

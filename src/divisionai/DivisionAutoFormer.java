@@ -1534,7 +1534,7 @@ public class DivisionAutoFormer {
                     if (m == null || !PermanentDivisionManager.isEligibleFleetMember(m)) continue;
                     if (battleGroup.side == 0 && isAlliedGroup && !m.isAlly()) continue;
                     if (m.getId() != null && !countedMemberIds.add(m.getId())) continue;
-                    float fp = Math.max(1f, m.getFleetPointCost());
+                    float fp = Math.max(1f, ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m));
                     DivisionArchetype arch = PermanentDivisionManager.classifyFleetMemberArchetype(
                             m, resolveDoctrineForBattleGroup(battleGroup, isAlliedGroup));
                     totalFp += fp;

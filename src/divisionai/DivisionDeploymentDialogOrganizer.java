@@ -2309,11 +2309,14 @@ public class DivisionDeploymentDialogOrganizer {
             }
         }
         FleetMemberAPI best = null;
-        float bestDp = -1f;
+        float bestSurv = -1f;
         for (FleetMemberAPI m : all) {
-            if (m != null && m.getDeploymentPointsCost() > bestDp) {
-                bestDp = m.getDeploymentPointsCost();
-                best = m;
+            if (m != null) {
+                float surv = ShipCapabilityProfile.computeFleetMemberSurvivabilityScore(m);
+                if (surv > bestSurv) {
+                    bestSurv = surv;
+                    best = m;
+                }
             }
         }
         return best;

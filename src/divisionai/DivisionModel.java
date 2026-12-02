@@ -618,6 +618,8 @@ public class DivisionModel {
         public float totalEffectiveHp;
         public float maxEffectiveHp;
         public float effectiveHpRatio = 1.0f;
+        public float anvilDurability;
+        public float maxAnvilDurability;
         public float localFriendlyStrength;
         public float localEnemyStrength;
         public float localForceRatio; // TSF-synthesized local combat power ratio (Time x Space x Firepower)
@@ -982,6 +984,36 @@ public class DivisionModel {
                 }
             }
             return false;
+        }
+
+        /**
+         * Returns true only when this division possesses real frontline damage-soaking physics
+         * (armor DR + sustainable shield/hull pool) rather than relying on coarse hull-size or DP tags.
+         * Excludes carriers, missile boats, phase ships, civilian auxiliaries, and fragile glass battlecruisers.
+         */
+        public boolean isDurableLineAnvil() {
+            if (archetype == null
+                    || (archetype.isCarrierArchetype() && !archetype.isBattlecarrierArchetype())
+                    || archetype.isMissileArchetype()
+                    || archetype.isPhaseArchetype()
+                    || archetype.isFrigateArchetype()
+                    || archetype.isDestroyerArchetype()
+                    || archetype == DivisionArchetype.SERVICE_GROUP) {
+                return false;
+            }
+            int activeShips = Math.max(1, ableMemberCount > 0 ? ableMemberCount : coreMemberCount);
+            if (maxAnvilDurability <= 1f) {
+                return archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                        || archetype == DivisionArchetype.BATTLECARRIER_DIVISION
+                        || archetype == DivisionArchetype.CRUISER_DIVISION;
+            }
+            float avgMaxAnvil = maxAnvilDurability / activeShips;
+            if (archetype.isFastStrikeArchetype()) {
+                // Fast Battlecruisers / Strike Cruisers qualify as durable anvils ONLY if built like actual armored dreadnoughts
+                return maxAnvilDurability >= 165000f && avgMaxAnvil >= 82000f;
+            }
+            return (maxAnvilDurability >= 68000f && avgMaxAnvil >= 38000f)
+                    || (activeShips >= 3 && maxAnvilDurability >= 115000f && avgMaxAnvil >= 34000f);
         }
     }
 

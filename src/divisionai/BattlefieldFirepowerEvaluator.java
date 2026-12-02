@@ -250,6 +250,8 @@ public class BattlefieldFirepowerEvaluator {
         public float directFireFraction = 1.0f; // [0..1] direct-fire non-missile share (subject to friendly-hull occlusion)
         public float cachedFullArmorIntegrity = -1f; // [0.08..1.0] O(1) cached full-grid armor integrity for Space EHP
         public float cachedCombatPower = -1f;
+        public float cachedIntrinsicTsfMass = -1f;
+        public float cachedWeaponFluxPerSec = -1f;
         public float cachedPowerFlux = -1f;
         public float cachedPowerHull = -1f;
         public boolean cachedPowerOvl = false;
@@ -1946,20 +1948,20 @@ public class BattlefieldFirepowerEvaluator {
             ShipAPI ship,
             ShipFirepowerRose rose,
             List<WeaponAPI> wList) {
-        float baseFp = ShipCapabilityProfile.resolveShipFpStrength(ship);
+        float intrinsicMass = computeIntrinsicShipTsfMass(ship);
         float readiness = Math.max(0.30f, ship.getHullLevel() * (1.15f - 0.55f * ship.getFluxLevel()));
         float ehpStrength = computeShipEffectiveHp(ship) / 1550f;
         float liveFp = computeShipLiveFirepowerScore(ship, false);
         float maxFp = Math.max(5f, computeShipLiveFirepowerScore(ship, true));
         float weaponReadinessMod = clampVal(liveFp / maxFp, 0.12f, 1.0f);
 
-        // On real Starsector ships (with populated weapon mounts), blend actual weapon lethality (liveFp / 13.5f)
-        // with hull-class baseline; on lightweight headless SimArena mocks (<= 1 dummy weapon), preserve baseline FP scale.
-        boolean hasDetailedWeapons = wList != null && wList.size() >= 3;
+        // Pure physical firepower term: on ships with >= 2 combat weapons or carrier wings, use 100% measured
+        // weapon + strike-craft lethality (zero DP!); on 1-weapon SimArena mocks, use physical intrinsic TSF mass.
+        boolean hasDetailedWeapons = (wList != null && wList.size() >= 2) || ship.getNumFighterBays() > 0;
         float measuredFirepowerFp = liveFp / 13.5f;
-        float baselineFirepowerFp = baseFp * readiness * weaponReadinessMod;
+        float baselineFirepowerFp = intrinsicMass * readiness * weaponReadinessMod;
         float firepowerTerm = hasDetailedWeapons
-                ? (measuredFirepowerFp * 0.65f + baselineFirepowerFp * 0.35f)
+                ? Math.max(measuredFirepowerFp, baselineFirepowerFp * 0.55f)
                 : Math.max(baselineFirepowerFp, measuredFirepowerFp * 0.50f);
 
         // Space reach factor from cached ShipFirepowerRose max sector range
@@ -1983,6 +1985,87 @@ public class BattlefieldFirepowerEvaluator {
         float crippledMod = crippled ? 0.72f : 1.0f;
 
         return (float) Math.sqrt(Math.max(0.25f, firepowerTerm) * spaceTerm) * timeMult * crippledMod;
+    }
+
+    /**
+     * Computes a ship's full-health intrinsic physical TSF combat mass on a ~[4..85] scale purely from
+     * real Effective HP (hull + armor DR + flux-pressured shield/phase pool), weapon + strike-craft lethality,
+     * reach, and ungoverned speed — completely independent of Deployment Points (DP).
+     */
+    public static float computeIntrinsicShipTsfMass(ShipAPI ship) {
+        if (ship == null) return 5f;
+        ShipFirepowerRose rose = getShipRose(ship);
+        if (rose != null && rose.cachedIntrinsicTsfMass > 0f) {
+            return rose.cachedIntrinsicTsfMass;
+        }
+        HullSize size = ship.getHullSize() != null ? ship.getHullSize() : HullSize.FRIGATE;
+        if (size == HullSize.FIGHTER) return 2f;
+
+        float maxEhp = computeShipMaxEffectiveHp(ship);
+        float wepScore = 0f;
+        float maxReach = 850f;
+        List<WeaponAPI> wList = ship.getAllWeapons();
+        if (wList != null && !wList.isEmpty()) {
+            for (int i = 0, n = wList.size(); i < n; i++) {
+                WeaponAPI w = wList.get(i);
+                if (!isUsableCombatWeapon(w) || w.isPermanentlyDisabled()) continue;
+                float r = w.getRange();
+                if (r <= 50f) continue;
+                wepScore += computeWeaponBaseAntiShipScore(w);
+                if (r > maxReach && classifyWeaponFire(w) != FireClassification.POINT_DEFENSE) {
+                    maxReach = r;
+                }
+            }
+        }
+        int bays = Math.max(0, ship.getNumFighterBays());
+        if (bays > 0) {
+            wepScore += bays * 145f;
+            if (!VoidstrikeCoordinator.isCarrierFighterRangeZeroedByHullmod(ship)) {
+                maxReach = Math.max(maxReach, 2400f);
+            }
+        }
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)
+                && ship.getVariant() != null
+                && ship.getVariant().hasHullMod("phase_anchor")) {
+            wepScore *= 1.28f;
+        }
+        // Minimal headless mocks with 0 or 1 baseline gun: derive baseline firepower from physical hull class
+        float minBaselineFpScore;
+        switch (size) {
+            case CAPITAL_SHIP: minBaselineFpScore = 44f; break;
+            case CRUISER:      minBaselineFpScore = 22.5f; break;
+            case DESTROYER:    minBaselineFpScore = 11.2f; break;
+            default:           minBaselineFpScore = 4.9f; break;
+        }
+        float fpTerm = (wList != null && wList.size() >= 2) || bays > 0
+                ? Math.max(2.0f, wepScore / 13.5f)
+                : Math.max(minBaselineFpScore, wepScore / 13.5f);
+
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(null);
+        float reachFactor = clampVal(0.84f + maxReach / (3600f * Math.max(1f, wScale)), 0.84f, 1.24f);
+        float ehpTerm = Math.max(1.0f, (maxEhp / 1950f) * reachFactor);
+        float rawSpd = Math.max(20f, ShipCaptainAI.resolveUngovernedMaxSpeed(ship));
+        float spdDenom = 560f * Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale() * 0.58f);
+        float timeMod = clampVal(0.86f + rawSpd / spdDenom, 0.82f, 1.18f);
+
+        float mass = (float) Math.sqrt(fpTerm * ehpTerm) * timeMod;
+        com.fs.starfarer.api.combat.ShipHullSpecAPI spec = ship.getHullSpec();
+        if (spec != null && spec.getHints() != null) {
+            java.util.EnumSet<com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints> hints = spec.getHints();
+            boolean isCiv = hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.CIVILIAN)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.FREIGHTER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.TANKER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.LINER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.TRANSPORT);
+            if (isCiv && !ShipCapabilityProfile.isCombatFreighterHull(spec)) {
+                mass = Math.max(2.5f, mass * 0.25f);
+            }
+        }
+        mass = Math.max(3.0f, mass);
+        if (rose != null) {
+            rose.cachedIntrinsicTsfMass = mass;
+        }
+        return mass;
     }
 
     public static boolean isPhaseShip(ShipAPI ship) {
@@ -2313,7 +2396,7 @@ public class BattlefieldFirepowerEvaluator {
             for (com.fs.starfarer.api.fleet.FleetMemberAPI rm : enemyFm.getReservesCopy()) {
                 if (rm == null || rm.isFighterWing() || rm.isCivilian()) continue;
                 resCount++;
-                resFp += Math.max(4f, rm.getFleetPointCost());
+                resFp += ShipCapabilityProfile.computeFleetMemberPhysicalStrength(rm);
             }
         }
         myGroup.enemyUndeployedReserveCount = resCount;
@@ -2508,6 +2591,9 @@ public class BattlefieldFirepowerEvaluator {
         int bays = ship.getNumFighterBays();
         if (bays > 0) {
             score += bays * 135f * fluxMult;
+        }
+        if (isPhaseShip && ship.getVariant() != null && ship.getVariant().hasHullMod("phase_anchor")) {
+            score *= 1.28f;
         }
         return Math.max(5f, score);
     }
@@ -2783,22 +2869,26 @@ public class BattlefieldFirepowerEvaluator {
                 effectiveLineShips++;
             }
         }
-        // In a 2-ship division on combat maps (or any light/phase/carrier pair), pulling one hull 750u+ into a rear
+        // In a 2-ship division on combat maps (or any non-anvil/light/phase/carrier pair), pulling one hull 750u+ into a rear
         // relief rank leaves its lone partner to take 100% of enemy focus fire alone; require genuinely high flux stress!
         DivisionArchetype arch = div.archetype;
-        boolean nonCapitalTwoShipPair = effectiveLineShips <= 2
-                && (arch == null || !arch.isBattleshipArchetype())
+        boolean nonDurableAnvilPair = effectiveLineShips <= 2
+                && !div.isDurableLineAnvil()
                 && (engine == null || engine.getMapHeight() >= 11500f);
         boolean fragileTwoShipPair = effectiveLineShips <= 2
-                && (nonCapitalTwoShipPair
+                && (nonDurableAnvilPair
                 || (arch != null && (arch.isLightSkirmisherArchetype()
                 || arch.isDestroyerArchetype()
                 || arch.isCarrierArchetype()))
-                || div.totalFpStrength < 28f);
+                || div.maxAnvilDurability < 75000f);
         if (fragileTwoShipPair) {
             enterReliefFlux = Math.max(enterReliefFlux, 0.72f);
             enterReliefHardFlux = Math.max(enterReliefHardFlux, 0.60f);
         }
+
+        float avgShipMaxAnvil = div.maxAnvilDurability > 1f
+                ? (div.maxAnvilDurability / Math.max(1, effectiveLineShips))
+                : 0f;
 
         int frontCount = 0;
         int reliefCount = 0;
@@ -2850,7 +2940,20 @@ public class BattlefieldFirepowerEvaluator {
                     && flux >= 0.50f
                     && !m.isCapital();
 
+            // Within mixed divisions (e.g. Onslaught + lighter Cruiser, or Amaterasu + glass Conquest),
+            // rotate physically fragile members out earlier while heavier anvil hulls stay in the front rank longer!
+            float durabilityFluxOffset = 0f;
+            if (effectiveLineShips >= 2 && avgShipMaxAnvil > 1000f) {
+                float shipMaxAnvil = computeShipAnvilDurability(m, true);
+                if (shipMaxAnvil < avgShipMaxAnvil * 0.72f) {
+                    durabilityFluxOffset = -0.07f;
+                } else if (shipMaxAnvil > avgShipMaxAnvil * 1.25f) {
+                    durabilityFluxOffset = +0.06f;
+                }
+            }
+
             float shipEnterFlux = enterReliefFlux
+                    + durabilityFluxOffset
                     + (shieldlessTank && m.getHullLevel() >= 0.62f && armorIntegrity >= 0.52f ? 0.12f : 0f)
                     - (narrowShieldInCordon ? 0.08f : 0f);
             float effectiveStressFlux = phaseHull ? Math.max(flux, hardFrac * 1.25f) : flux;
@@ -3439,7 +3542,7 @@ public class BattlefieldFirepowerEvaluator {
         float maxArmorEhp = armorRating * 7.5f * (1.0f + armorRating / 550f);
         float armorEhp = maxOnly ? maxArmorEhp : (maxArmorEhp * armorIntegrity);
 
-        // 3. Shield Effective HP (Remaining Flux Capacity / Shield Flux-per-Damage * Arc Coverage)
+        // 3. Shield Effective HP (Flux Buffer after Weapon Soft-Flux Pressure + Hard-Flux Dissipation / Shield Eff * Arc)
         FluxTrackerAPI ft = ship.getFluxTracker();
         float maxFlux = (ft != null && ft.getMaxFlux() > 1f) ? ft.getMaxFlux() : defaultMaxFlux;
         float fluxLevel = maxOnly ? 0f : clampVal(ship.getFluxLevel(), 0f, 1f);
@@ -3449,6 +3552,15 @@ public class BattlefieldFirepowerEvaluator {
                 ? Math.max(ft.getCurrFlux(), maxFlux * fluxLevel)
                 : (maxFlux * fluxLevel));
         boolean ovldOrVent = !maxOnly && ft != null && ft.isOverloadedOrVenting();
+        com.fs.starfarer.api.combat.MutableShipStatsAPI mStats = ship.getMutableStats();
+        float diss = (mStats != null && mStats.getFluxDissipation() != null && mStats.getFluxDissipation().getModifiedValue() > 1f)
+                ? mStats.getFluxDissipation().getModifiedValue()
+                : ((ship.getHullSpec() != null && ship.getHullSpec().getFluxDissipation() > 1f)
+                ? ship.getHullSpec().getFluxDissipation()
+                : (maxFlux * 0.05f));
+        float hardDissFrac = (mStats != null && mStats.getHardFluxDissipationFraction() != null)
+                ? clampVal(mStats.getHardFluxDissipationFraction().getModifiedValue(), 0f, 0.65f)
+                : 0f;
 
         ShieldAPI sh = ship.getShield();
         float shieldEhp = 0f;
@@ -3456,14 +3568,21 @@ public class BattlefieldFirepowerEvaluator {
             if (!ovldOrVent) {
                 float fluxPerDam = sh.getFluxPerPointOfDamage() > 0.05f ? sh.getFluxPerPointOfDamage() : 1.0f;
                 float arc = sh.getArc() > 0f ? sh.getArc() : 180f;
-                float arcFactor = clampVal(0.60f + 0.40f * (arc / 240f), 0.60f, 1.15f);
-                float remFlux = Math.max(0f, maxFlux - currFlux);
-                shieldEhp = (remFlux / fluxPerDam) * arcFactor;
+                float arcFactor = clampVal(0.42f + 0.58f * (arc / 240f), 0.44f, 1.15f);
+                float wepFluxSec = resolveCachedWeaponFluxPerSec(ship);
+                float netSoftPressure = Math.max(0f, wepFluxSec * 0.62f - diss);
+                float effectiveMaxPool = Math.max(maxFlux * 0.35f, maxFlux - netSoftPressure * 5.0f);
+                float remFlux = maxOnly
+                        ? effectiveMaxPool
+                        : Math.max(0f, Math.min(maxFlux - currFlux, effectiveMaxPool * (1.0f - fluxLevel * 0.85f)));
+                float hardBleedPool = diss * hardDissFrac * 10.0f * (maxOnly ? 1.0f : (1.0f - fluxLevel * 0.35f));
+                shieldEhp = ((remFlux + hardBleedPool) / fluxPerDam) * arcFactor;
             }
         } else if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
             if (!ovldOrVent) {
                 float remFlux = Math.max(0f, maxFlux - currFlux);
-                shieldEhp = remFlux * 1.25f;
+                boolean hasPhaseAnchor = ship.getVariant() != null && ship.getVariant().hasHullMod("phase_anchor");
+                shieldEhp = remFlux * (hasPhaseAnchor ? 1.45f : 1.15f);
             }
         } else if (sh == null && ship.getHullSpec() == null && size != HullSize.FIGHTER) {
             // Headless SimArena mock ship without explicit ShieldAPI mock: estimate baseline shield capacity from flux
@@ -3474,6 +3593,84 @@ public class BattlefieldFirepowerEvaluator {
         }
 
         return Math.max(100f, currHull + armorEhp + shieldEhp);
+    }
+
+    private static float resolveCachedWeaponFluxPerSec(ShipAPI ship) {
+        if (ship == null) return 0f;
+        ShipFirepowerRose rose = (ship.getId() != null) ? rosesByShipId.get(ship.getId()) : null;
+        if (rose != null && rose.cachedWeaponFluxPerSec >= 0f) {
+            return rose.cachedWeaponFluxPerSec;
+        }
+        float fluxSec = 0f;
+        List<WeaponAPI> weapons = ship.getAllWeapons();
+        if (weapons != null) {
+            for (int i = 0, n = weapons.size(); i < n; i++) {
+                WeaponAPI w = weapons.get(i);
+                if (w == null || w.isDecorative() || w.isPermanentlyDisabled()) continue;
+                if (w.getType() == WeaponAPI.WeaponType.MISSILE) continue;
+                WeaponAPI.DerivedWeaponStatsAPI d = w.getDerivedStats();
+                if (d != null && d.getSustainedFluxPerSecond() > 0f) {
+                    boolean isPd = classifyWeaponFire(w) == FireClassification.POINT_DEFENSE;
+                    fluxSec += d.getSustainedFluxPerSecond() * (isPd ? 0.30f : 1.0f);
+                }
+            }
+        }
+        if (rose != null) {
+            rose.cachedWeaponFluxPerSec = fluxSec;
+        }
+        return fluxSec;
+    }
+
+    /**
+     * Computes a ship's frontline Anvil Durability (damage-soaking capacity when holding a battle line or
+     * covering a friendly division's withdrawal).
+     *  - Heavily rewards real structural HP + nonlinear Armor DR + sustainable low-flux-per-dam shields.
+     *  - Excludes Phase Cloak flux pool from frontline blocking (phased hulls let enemy shots pass straight through
+     *    into ships behind them!).
+     *  - Discounts unarmored civilian hulls.
+     */
+    public static float computeShipAnvilDurability(ShipAPI ship, boolean maxOnly) {
+        if (ship == null || (!maxOnly && (!ship.isAlive() || ship.isHulk()))) return 0f;
+        HullSize size = ship.getHullSize() != null ? ship.getHullSize() : HullSize.FRIGATE;
+        if (size == HullSize.FIGHTER) return 200f;
+
+        float totalEhp = maxOnly ? computeShipMaxEffectiveHp(ship) : computeShipEffectiveHp(ship);
+        com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
+        float defaultArmor = (size == HullSize.CAPITAL_SHIP ? 1400f : (size == HullSize.CRUISER ? 900f : (size == HullSize.DESTROYER ? 550f : 300f)));
+        float armorRating = (grid != null && grid.getArmorRating() > 0f)
+                ? grid.getArmorRating()
+                : ((ship.getHullSpec() != null && ship.getHullSpec().getArmorRating() > 0f)
+                ? ship.getHullSpec().getArmorRating()
+                : defaultArmor);
+        float armorIntegrity = maxOnly ? 1.0f : computeShipArmorIntegrityRatio(ship);
+        float armorEhp = armorRating * 7.5f * (1.0f + armorRating / 550f) * armorIntegrity;
+
+        float anvil;
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
+            // Phase ships cannot physically screen allies while phased; only structural hull + armor count as anvil mass
+            float maxHull = ship.getMaxHitpoints() > 1f ? ship.getMaxHitpoints() : 5000f;
+            float currHull = maxOnly ? maxHull : Math.min(maxHull, Math.max(100f, ship.getHitpoints() > 1f ? ship.getHitpoints() : maxHull * ship.getHullLevel()));
+            anvil = (currHull + armorEhp) * 0.55f;
+        } else {
+            // Extra weight on real armor DR so dreadnought bricks (Onslaught/Dominator) outrank thin-skinned cruisers/BCs
+            anvil = totalEhp + armorEhp * 0.25f;
+        }
+        com.fs.starfarer.api.combat.ShipHullSpecAPI spec = ship.getHullSpec();
+        if (spec != null && spec.getHints() != null) {
+            java.util.EnumSet<com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints> hints = spec.getHints();
+            boolean isCiv = hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.CIVILIAN)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.FREIGHTER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.TANKER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.LINER)
+                    || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.TRANSPORT);
+            if (isCiv && !ShipCapabilityProfile.isCombatFreighterHull(spec)) {
+                anvil *= 0.15f;
+            }
+        }
+        if (!maxOnly && ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
+            anvil *= 0.35f;
+        }
+        return Math.max(100f, anvil);
     }
 
     // =========================================================================
@@ -3516,6 +3713,8 @@ public class BattlefieldFirepowerEvaluator {
         float wingRangeAccum = 0f;
         float totalCurrEhp = 0f;
         float totalMaxEhp = 0f;
+        float totalCurrAnvil = 0f;
+        float totalMaxAnvil = 0f;
 
         for (ShipAPI s : alive) {
             if (div.detachedStragglerIds.contains(s.getId()) && div.coreMemberCount >= 1) {
@@ -3545,6 +3744,8 @@ public class BattlefieldFirepowerEvaluator {
             }
             totalCurrEhp += computeShipEffectiveHp(s);
             totalMaxEhp += computeShipMaxEffectiveHp(s);
+            totalCurrAnvil += computeShipAnvilDurability(s, false);
+            totalMaxAnvil += computeShipAnvilDurability(s, true);
 
             // Include Strike Craft (FighterWingAPI) in Time & Space base metrics
             List<com.fs.starfarer.api.combat.FighterWingAPI> wings = s.getAllWings();
@@ -3627,6 +3828,8 @@ public class BattlefieldFirepowerEvaluator {
         div.totalEffectiveHp = Math.max(100f, totalCurrEhp);
         div.maxEffectiveHp = Math.max(div.totalEffectiveHp, totalMaxEhp);
         div.effectiveHpRatio = clampVal(div.totalEffectiveHp / Math.max(1f, div.maxEffectiveHp), 0.18f, 1.0f);
+        div.anvilDurability = Math.max(100f, totalCurrAnvil);
+        div.maxAnvilDurability = Math.max(div.anvilDurability, totalMaxAnvil);
 
         float ehpEquivalentStrength = div.totalEffectiveHp / 1600f;
         float ehpDensityRatio = ehpEquivalentStrength / Math.max(4f, div.totalFpStrength);

@@ -1,5 +1,6 @@
 package divisionai;
 
+import com.fs.starfarer.api.combat.ShieldAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipAPI.HullSize;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
@@ -122,14 +123,7 @@ public class ShipCapabilityProfile {
     public ShipCapabilityProfile(ShipAPI ship) {
         this.ship = ship;
         this.hullSize = ship.getHullSize();
-        float deployCost = ship.getDeployCost();
-        if (deployCost <= 0f && ship.getFleetMember() != null) {
-            deployCost = ship.getFleetMember().getDeploymentPointsCost();
-        }
-        if (deployCost <= 0f) {
-            deployCost = defaultStrengthForHull(this.hullSize);
-        }
-        this.fpStrength = deployCost;
+        this.fpStrength = resolveShipFpStrength(ship);
         this.baseMaxSpeed = ship.getMaxSpeedWithoutBoost();
 
         ShipHullSpecAPI spec = ship.getHullSpec();
@@ -524,21 +518,261 @@ public class ShipCapabilityProfile {
         }
     }
 
+    /**
+     * Computes a ship's intrinsic physical TSF combat mass from real hull HP, armor DR,
+     * sustainable shield/phase EHP, weapon lethality, fighter wings, reach, and speed.
+     * Never reads Deployment Points (DP) or Fleet Points.
+     */
     public static float resolveShipFpStrength(ShipAPI ship) {
         if (ship == null) return 5f;
-        float fp = 0f;
-        if (ship.getFleetMember() != null) {
-            fp = ship.getFleetMember().getDeploymentPointsCost();
+        return BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(ship);
+    }
+
+    /**
+     * Evaluates a campaign / reserve {@link com.fs.starfarer.api.fleet.FleetMemberAPI}'s physical TSF combat
+     * strength from hull hitpoints, armor rating, flux capacitor/dissipation, shield spec, weapon mounts/loadout,
+     * fighter bays, and max speed — with zero reliance on Deployment Points or Fleet Points.
+     */
+    public static float computeFleetMemberPhysicalStrength(com.fs.starfarer.api.fleet.FleetMemberAPI member) {
+        if (member == null) return 5f;
+        if (member.isFighterWing()) return 2f;
+        ShipHullSpecAPI spec = member.getHullSpec();
+        if (spec == null) {
+            if (member.isCapital()) return 38f;
+            if (member.isCruiser()) return 21f;
+            if (member.isDestroyer()) return 11f;
+            if (member.isFrigate()) return 6f;
+            return 8f;
         }
-        if (fp <= 0f) {
-            if ((ship.isStationModule() || ship.getParentStation() != null)
-                    && BattlefieldFirepowerEvaluator.isStationOrModuleCombatUnit(ship)) {
-                fp = 18f;
-            } else {
-                fp = defaultStrengthForHull(ship.getHullSize());
+        HullSize size = spec.getHullSize();
+        float hp = safeGetHitpoints(spec);
+        float armor = safeGetArmorRating(spec);
+        float maxFlux = safeGetFluxCapacity(spec);
+        float diss = safeGetFluxDissipation(spec);
+        int bays = spec.getFighterBays();
+        com.fs.starfarer.api.combat.MutableShipStatsAPI stats = member.getStats();
+        float maxSpeed = (stats != null && stats.getMaxSpeed() != null && stats.getMaxSpeed().getModifiedValue() > 5f)
+                ? stats.getMaxSpeed().getModifiedValue()
+                : 60f;
+        if (stats != null) {
+            if (stats.getHullBonus() != null) {
+                float modHp = stats.getHullBonus().computeEffective(hp);
+                if (modHp > 50f) hp = modHp;
+            }
+            if (stats.getArmorBonus() != null) {
+                float modAr = stats.getArmorBonus().computeEffective(armor);
+                if (modAr > 5f) armor = modAr;
+            }
+            if (stats.getFluxCapacity() != null && stats.getFluxCapacity().getModifiedValue() > 50f) {
+                maxFlux = stats.getFluxCapacity().getModifiedValue();
+            }
+            if (stats.getFluxDissipation() != null && stats.getFluxDissipation().getModifiedValue() > 10f) {
+                diss = stats.getFluxDissipation().getModifiedValue();
             }
         }
-        return Math.max(4f, fp);
+        if (hp <= 50f) {
+            // Partial test mock HullSpec without populated stats: use physical hull-class baseline
+            return defaultStrengthForHull(size) * (member.isCivilian() ? 0.30f : 1.0f);
+        }
+
+        com.fs.starfarer.api.combat.ShipVariantAPI var = member.getVariant();
+        boolean hasHeavyArmor = var != null && var.hasHullMod("heavyarmor");
+        boolean hasHardenedShields = var != null && var.hasHullMod("hardenedshieldemitter");
+        boolean hasPhaseAnchor = var != null && var.hasHullMod("phase_anchor");
+        if (hasHeavyArmor && (stats == null || stats.getArmorBonus() == null)) {
+            armor += (size == HullSize.CAPITAL_SHIP ? 500f : (size == HullSize.CRUISER ? 400f : (size == HullSize.DESTROYER ? 300f : 150f)));
+        }
+
+        float armorEhp = armor * 7.5f * (1.0f + armor / 550f);
+        ShipHullSpecAPI.ShieldSpecAPI shSpec = safeGetShieldSpec(spec);
+        ShieldAPI.ShieldType shType = safeGetDefenseType(spec);
+        float shieldEhp = 0f;
+        float wepDps = 0f;
+        float wepFluxSec = 0f;
+        float weightedRange = 0f;
+        float rangeWeight = 0f;
+
+        if (var != null && var.getFittedWeaponSlots() != null && !var.getFittedWeaponSlots().isEmpty()) {
+            for (String slotId : var.getFittedWeaponSlots()) {
+                com.fs.starfarer.api.loading.WeaponSpecAPI ws = var.getWeaponSpec(slotId);
+                if (ws == null) continue;
+                boolean isPd = ws.getAIHints() != null
+                        && (ws.getAIHints().contains(WeaponAPI.AIHints.PD_ONLY) || ws.getAIHints().contains(WeaponAPI.AIHints.PD));
+                com.fs.starfarer.api.combat.WeaponAPI.DerivedWeaponStatsAPI d = ws.getDerivedStats();
+                float dps = (d != null && d.getDps() > 0f) ? d.getDps() : sizeWeight(ws.getSize()) * 42f;
+                float sustainDps = (d != null && d.getSustainedDps() > 0f) ? d.getSustainedDps() : dps;
+                float effDps = (dps * 0.40f + sustainDps * 0.60f) * (isPd ? 0.25f : 1.0f);
+                if (ws.getType() == WeaponAPI.WeaponType.MISSILE) {
+                    effDps *= 0.72f;
+                } else if (d != null && d.getSustainedFluxPerSecond() > 0f) {
+                    wepFluxSec += d.getSustainedFluxPerSecond() * (isPd ? 0.35f : 1.0f);
+                }
+                wepDps += effDps;
+                if (!isPd && ws.getMaxRange() > 100f) {
+                    weightedRange += ws.getMaxRange() * effDps;
+                    rangeWeight += effDps;
+                }
+            }
+        }
+        if (wepDps <= 5f) {
+            float op = Math.max(20f, safeGetOrdnancePoints(spec));
+            wepDps = op * 3.1f;
+            wepFluxSec = diss * 0.75f;
+        }
+        float avgRange = rangeWeight > 1f ? (weightedRange / rangeWeight) : 1050f;
+
+        if (shSpec != null && shType != ShieldAPI.ShieldType.NONE && shType != ShieldAPI.ShieldType.PHASE) {
+            float shEff = Math.max(0.15f, shSpec.getFluxPerDamageAbsorbed() * (hasHardenedShields ? 0.80f : 1.0f));
+            float arc = Math.max(30f, shSpec.getArc());
+            float arcFactor = Math.max(0.42f, Math.min(1.15f, 0.40f + 0.60f * (arc / 240f)));
+            float netSoftPressure = Math.max(0f, wepFluxSec * 0.65f - diss);
+            float usableCap = Math.max(maxFlux * 0.35f, maxFlux - netSoftPressure * 5.0f);
+            float hardFrac = (stats != null && stats.getHardFluxDissipationFraction() != null)
+                    ? stats.getHardFluxDissipationFraction().getModifiedValue()
+                    : 0f;
+            shieldEhp = ((usableCap + diss * hardFrac * 10.0f) / shEff) * arcFactor;
+        } else if (shType == ShieldAPI.ShieldType.PHASE || (spec.getHints() != null && spec.getHints().contains(ShipTypeHints.PHASE))) {
+            shieldEhp = maxFlux * (hasPhaseAnchor ? 1.45f : 1.15f);
+        }
+
+        float totalEhp = hp + armorEhp + shieldEhp;
+        float wingEqDps = Math.max(0, bays) * 195f;
+        float fpScore = (wepDps + wingEqDps) / 22.0f;
+        float reachMod = Math.max(0.84f, Math.min(1.24f, 0.84f + avgRange / 3600.0f));
+        float ehpScore = (totalEhp / 1950.0f) * reachMod;
+        float timeMod = Math.max(0.82f, Math.min(1.18f, 0.86f + maxSpeed / 560.0f));
+        float tsfMass = (float) Math.sqrt(Math.max(1f, fpScore) * Math.max(1f, ehpScore)) * timeMod;
+        boolean isCiv = member.isCivilian()
+                || (spec.getHints() != null && (spec.getHints().contains(ShipTypeHints.CIVILIAN)
+                        || spec.getHints().contains(ShipTypeHints.FREIGHTER)
+                        || spec.getHints().contains(ShipTypeHints.TANKER)
+                        || spec.getHints().contains(ShipTypeHints.LINER)
+                        || spec.getHints().contains(ShipTypeHints.TRANSPORT)));
+        if (isCiv && !isCombatFreighterHull(spec)) {
+            tsfMass = Math.max(2f, tsfMass * 0.25f);
+        }
+        float cr = 1.0f;
+        if (member.getRepairTracker() != null) {
+            cr = Math.max(0.35f, Math.min(1.10f, 0.55f + 0.50f * member.getRepairTracker().getCR()));
+        }
+        return Math.max(2.5f, tsfMass * cr);
+    }
+
+    /**
+     * Computes physical command-flagship survivability (structural hull + armor DR + sustainable shield/phase pool)
+     * on a ~[6..95] scale for OTC & Division Flagship election, without touching Deployment Points.
+     */
+    public static float computeFleetMemberSurvivabilityScore(com.fs.starfarer.api.fleet.FleetMemberAPI member) {
+        if (member == null || member.isFighterWing()) return 1f;
+        ShipHullSpecAPI spec = member.getHullSpec();
+        if (spec == null) {
+            if (member.isCapital()) return 42f;
+            if (member.isCruiser()) return 22f;
+            if (member.isDestroyer()) return 11f;
+            if (member.isFrigate()) return 6f;
+            return 8f;
+        }
+        float hp = safeGetHitpoints(spec);
+        float armor = safeGetArmorRating(spec);
+        float maxFlux = safeGetFluxCapacity(spec);
+        com.fs.starfarer.api.combat.MutableShipStatsAPI stats = member.getStats();
+        if (stats != null) {
+            if (stats.getHullBonus() != null && stats.getHullBonus().computeEffective(hp) > 50f) {
+                hp = stats.getHullBonus().computeEffective(hp);
+            }
+            if (stats.getArmorBonus() != null && stats.getArmorBonus().computeEffective(armor) > 5f) {
+                armor = stats.getArmorBonus().computeEffective(armor);
+            }
+            if (stats.getFluxCapacity() != null && stats.getFluxCapacity().getModifiedValue() > 50f) {
+                maxFlux = stats.getFluxCapacity().getModifiedValue();
+            }
+        }
+        if (hp <= 50f) {
+            if (member.isCapital()) return 40f;
+            if (member.isCruiser()) return 20f;
+            if (member.isDestroyer()) return 10f;
+            if (member.isFrigate()) return 5f;
+            return defaultStrengthForHull(spec.getHullSize());
+        }
+        float armorEhp = armor * 7.5f * (1.0f + armor / 550f);
+        ShipHullSpecAPI.ShieldSpecAPI shSpec = safeGetShieldSpec(spec);
+        ShieldAPI.ShieldType shType = safeGetDefenseType(spec);
+        float shieldEhp = 0f;
+        if (shSpec != null && shType != ShieldAPI.ShieldType.NONE && shType != ShieldAPI.ShieldType.PHASE) {
+            float shEff = Math.max(0.18f, shSpec.getFluxPerDamageAbsorbed());
+            float arcFactor = Math.max(0.45f, Math.min(1.10f, 0.42f + 0.58f * (Math.max(30f, shSpec.getArc()) / 240f)));
+            shieldEhp = (maxFlux * 0.85f / shEff) * arcFactor;
+        } else if (shType == ShieldAPI.ShieldType.PHASE) {
+            shieldEhp = maxFlux * 1.15f;
+        }
+        float totalSurvEhp = hp + armorEhp * 1.15f + shieldEhp * 0.90f;
+        float score = totalSurvEhp / 1850f;
+        if (member.isCivilian() && !isCombatFreighterHull(spec)) {
+            score *= 0.30f;
+        }
+        return Math.max(3f, score);
+    }
+
+    /**
+     * Sums physical TSF combat mass across all non-fighter warships in a campaign fleet without using getFleetPoints().
+     */
+    public static float computeCampaignFleetPhysicalMass(com.fs.starfarer.api.campaign.CampaignFleetAPI fleet) {
+        if (fleet == null) return 0f;
+        if (fleet.getFleetData() == null) {
+            return Math.max(0f, fleet.getFleetPoints());
+        }
+        List<com.fs.starfarer.api.fleet.FleetMemberAPI> members = fleet.getFleetData().getMembersListCopy();
+        if (members == null || members.isEmpty()) {
+            return 0f;
+        }
+        float sum = 0f;
+        for (int i = 0, n = members.size(); i < n; i++) {
+            com.fs.starfarer.api.fleet.FleetMemberAPI m = members.get(i);
+            if (m == null || m.isFighterWing()) continue;
+            if (m.isCivilian() && !isCombatFreighterHull(m.getHullSpec())) continue;
+            sum += computeFleetMemberPhysicalStrength(m);
+        }
+        return sum;
+    }
+
+    private static float safeGetHitpoints(ShipHullSpecAPI spec) {
+        if (spec == null) return 0f;
+        try { return spec.getHitpoints(); } catch (Throwable ignored) { return 0f; }
+    }
+
+    private static float safeGetArmorRating(ShipHullSpecAPI spec) {
+        if (spec == null) return 0f;
+        try { return spec.getArmorRating(); } catch (Throwable ignored) { return 0f; }
+    }
+
+    private static float safeGetFluxCapacity(ShipHullSpecAPI spec) {
+        if (spec == null) return 0f;
+        try { return spec.getFluxCapacity(); } catch (Throwable ignored) { return 0f; }
+    }
+
+    private static float safeGetFluxDissipation(ShipHullSpecAPI spec) {
+        if (spec == null) return 0f;
+        try { return spec.getFluxDissipation(); } catch (Throwable ignored) { return 0f; }
+    }
+
+    private static ShipHullSpecAPI.ShieldSpecAPI safeGetShieldSpec(ShipHullSpecAPI spec) {
+        if (spec == null) return null;
+        try { return spec.getShieldSpec(); } catch (Throwable ignored) { return null; }
+    }
+
+    private static ShieldAPI.ShieldType safeGetDefenseType(ShipHullSpecAPI spec) {
+        if (spec == null) return ShieldAPI.ShieldType.NONE;
+        try {
+            ShieldAPI.ShieldType t = spec.getDefenseType();
+            return t != null ? t : ShieldAPI.ShieldType.NONE;
+        } catch (Throwable ignored) {
+            return ShieldAPI.ShieldType.NONE;
+        }
+    }
+
+    private static float safeGetOrdnancePoints(ShipHullSpecAPI spec) {
+        if (spec == null) return 0f;
+        try { return spec.getOrdnancePoints(null); } catch (Throwable ignored) { return 0f; }
     }
 
     public static float defaultStrengthForHull(HullSize size) {

@@ -294,6 +294,7 @@ public class OtcAI {
         float sumVx = 0f;
         float sumVy = 0f;
         float weightSum = 0f;
+        float stressWeightSum = 0f;
         float fluxSum = 0f;
         float maxFlux = 0f;
         float hullSum = 0f;
@@ -338,9 +339,13 @@ public class OtcAI {
             weightSum += w;
 
             float fl = s.getFluxLevel();
-            fluxSum += fl * w;
+            float hl = s.getHullLevel();
+            // Vulnerability-boosted telemetry weight so a stressed/damaged ship is never masked by a fresh wingman
+            float stressW = w * (1.0f + fl * 0.55f + (1.0f - hl) * 0.65f);
+            fluxSum += fl * stressW;
             if (!shipUnable[i] && fl > maxFlux) maxFlux = fl;
-            hullSum += s.getHullLevel() * w;
+            hullSum += hl * stressW;
+            stressWeightSum += stressW;
 
             if (!shipUnable[i]) {
                 ShipwideAIFlags flags = s.getAIFlags();
@@ -367,10 +372,10 @@ public class OtcAI {
 
         computeCoreClusterAndStragglers(div, alive, weights, sumX, sumY, sumVx, sumVy, weightSum);
 
-        float denomW = Math.max(1e-4f, weightSum);
-        div.avgFluxLevel = fluxSum / denomW;
+        float denomStressW = Math.max(1e-4f, stressWeightSum);
+        div.avgFluxLevel = fluxSum / denomStressW;
         div.maxMemberFluxLevel = maxFlux;
-        div.avgHullLevel = hullSum / denomW;
+        div.avgHullLevel = hullSum / denomStressW;
         div.hasShipNeedingHelp = needsHelp;
         div.shipNeedingHelp = helpShip;
         div.usableStrikeAmmoCount = strikeAmmo;
@@ -1152,16 +1157,20 @@ public class OtcAI {
 
     public static float getVisibleFpForSide(CombatEngineAPI engine, int observerSide, DivisionState div) {
         if (div == null) return 0f;
-        if (observerSide == div.side || engine == null) return div.totalFpStrength;
+        float ownStrength = div.tsfCombatPower > 1f ? div.tsfCombatPower : div.totalFpStrength;
+        if (observerSide == div.side || engine == null) return ownStrength;
         FogOfWarAPI fog = engine.getFogOfWar(observerSide);
-        if (fog == null) return div.totalFpStrength;
+        if (fog == null) return ownStrength;
         float fpSum = 0f;
         List<ShipAPI> members = div.members;
         for (int i = 0, n = members.size(); i < n; i++) {
             ShipAPI s = members.get(i);
             if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
             if (fog.isVisible(s)) {
-                float w = ShipCapabilityProfile.resolveShipFpStrength(s);
+                float w = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
+                if (w <= 0.5f) {
+                    w = ShipCapabilityProfile.resolveShipFpStrength(s);
+                }
                 fpSum += DivisionState.isShipUnable(s) ? (w * 0.20f) : w;
             }
         }
@@ -1587,16 +1596,26 @@ public class OtcAI {
         // Reserve management: hold a mobile reserve during approach or while enjoying a clear force advantage,
         // but commit the reserve immediately once the main battle line is in violent contact against an equal/superior force
         // so we never fight 4v5 outnumbered while 20% of the fleet watches from the rear.
-        // In pursuit battles (INTERCEPTION or REARGUARD_ACTION), never hold an idle rear reserve!
+        // Do NOT prematurely burn reserveCommitted just because a lone forward scout frigate brushed enemy screen!
         boolean reservePlay = myGroup.isPlayEnabled(OtcPlay.RESERVE_AND_GENERAL_CHASE) && myGroup.authority.allowsRetasking();
-        boolean frontlineInCloseFight = (minContactDist < 1850f * wScale || myGroup.fleetEngagementLevel >= 0.26f)
-                && (otcForceRatio <= 1.18f || worstLocalRatio < 0.98f || myGroup.fleetEngagementLevel >= 0.38f);
+        boolean genuineLineContact = myGroup.fleetEngagementLevel >= 0.26f
+                || crisis
+                || (minContactDist < 1650f * wScale && hasEndangeredMainOrWing);
+        boolean frontlineInCloseFight = genuineLineContact
+                && (otcForceRatio <= 1.18f || crisis || myGroup.fleetEngagementLevel >= 0.38f);
         if ((frontlineInCloseFight || isPursuitInterception || isRearguardEscape) && myGroup.reserveDivision != null) {
             myGroup.reserveCommitted = true;
         }
+        boolean explicitOpeningReserve = bestReserveCandidate != null
+                && DivisionCommanderAI.resolveActiveMission(bestReserveCandidate, now) == DivisionMissionType.RESERVE;
         boolean holdReserve;
         if (isPursuitInterception || isRearguardEscape) {
             holdReserve = false;
+        } else if (explicitOpeningReserve) {
+            holdReserve = !myGroup.reserveCommitted
+                    && !frontlineInCloseFight
+                    && nextPhase != BattlePhase.FIGHTING_RETIREMENT
+                    && nextPhase != BattlePhase.GENERAL_CHASE;
         } else if (reservePlay) {
             holdReserve = !myGroup.reserveCommitted
                     && !frontlineInCloseFight
@@ -2387,9 +2406,17 @@ public class OtcAI {
     }
 
     private static float computeMainEffortCandidateScore(BattleGroupState myGroup, DivisionState div, float now) {
-        float mainScore = div.totalFpStrength * (1.2f - 0.5f * div.avgFluxLevel);
+        // Score Main Effort / Battle-Line Anvil from real physical Anvil Durability (armor DR + sustainable shield/hull EHP)
+        // and live TSFC combat power — NEVER from Deployment Points or blind hull-size archetype multipliers!
+        float liveTsf = div.tsfCombatPower > 1f ? div.tsfCombatPower : div.totalFpStrength;
+        float anvilUnits = div.anvilDurability > 100f
+                ? (div.anvilDurability / 1950f)
+                : (div.totalEffectiveHp > 100f ? (div.totalEffectiveHp / 1950f) : liveTsf);
+        float mainScore = (anvilUnits * 0.72f + liveTsf * 0.48f) * (1.20f - 0.50f * div.avgFluxLevel);
+
         DivisionArchetype arch = div.archetype;
         boolean hasAbleNonCarrierCombatDiv = false;
+        boolean hasOtherDurableLineAnvilDiv = false;
         if (myGroup != null && myGroup.divisions != null) {
             for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
                 DivisionState other = myGroup.divisions.get(i);
@@ -2398,16 +2425,28 @@ public class OtcAI {
                         && !other.archetype.isCarrierArchetype()
                         && other.archetype != DivisionArchetype.SERVICE_GROUP) {
                     hasAbleNonCarrierCombatDiv = true;
-                    break;
+                }
+                if (other != div && other.isDurableLineAnvil()) {
+                    hasOtherDurableLineAnvilDiv = true;
                 }
             }
         }
-        if (arch != null && arch.isBattleshipArchetype()) {
+        int activeShips = Math.max(1, div.ableMemberCount > 0 ? div.ableMemberCount : div.coreMemberCount);
+        float avgShipMaxAnvil = div.maxAnvilDurability / activeShips;
+        boolean isCapitalBrickAnvil = div.isDurableLineAnvil() && avgShipMaxAnvil >= 68000f;
+        if (isCapitalBrickAnvil) {
             mainScore = mainScore * 2.05f + 25f;
+        } else if (div.isDurableLineAnvil()) {
+            mainScore *= 1.40f;
+        } else if (arch != null && arch.isMissileArchetype()) {
+            mainScore *= (hasOtherDurableLineAnvilDiv ? 0.52f : 0.78f);
+        } else if (arch != null && arch.isFastStrikeArchetype()) {
+            // Fast Battlecruisers / Strike Cruisers without dreadnought durability should flank/standoff, not tank the line
+            mainScore *= (hasOtherDurableLineAnvilDiv ? 0.72f : 1.05f);
         } else if (arch != null && arch.isCruiserArchetype() && !arch.isPhaseArchetype()) {
-            mainScore *= 1.35f;
+            mainScore *= 1.25f;
         } else if (arch != null && arch.isPhaseArchetype()) {
-            mainScore *= 0.48f;
+            mainScore *= 0.42f;
         } else if (arch != null && arch.isCarrierArchetype()) {
             // Pure carriers / carrier standoff divisions must NEVER become the G. Wedge vanguard spearhead
             // while any non-carrier warship division (Destroyer/Frigate/Cruiser/Battleship) is combat-effective!
@@ -2418,13 +2457,19 @@ public class OtcAI {
             } else {
                 mainScore *= (hasAbleNonCarrierCombatDiv ? 0.05f : 0.12f);
             }
+        } else if (arch == DivisionArchetype.SERVICE_GROUP) {
+            mainScore *= 0.04f;
         }
         DivisionMissionType mission = DivisionCommanderAI.resolveActiveMission(div, now);
         if (mission == DivisionMissionType.ENVELOPMENT
                 || mission == DivisionMissionType.SCREEN
                 || mission == DivisionMissionType.RESERVE
                 || mission == DivisionMissionType.SCOUTING) {
-            mainScore *= 0.6f;
+            mainScore *= 0.55f;
+        } else if (mission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                || div.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT) {
+            // Respect explicit Standoff configuration when another durable line anvil can hold the line!
+            mainScore *= (hasOtherDurableLineAnvilDiv ? 0.50f : 0.92f);
         }
         if (div == myGroup.mainEffortDivision) {
             mainScore *= 1.15f;
@@ -2454,21 +2499,29 @@ public class OtcAI {
         for (DivisionState div : myGroup.divisions) {
             if (div == null || !div.isAbleCombatEffective() || isDivisionUnderPlayerOverride(div)) continue;
             if (div == strongestLineDiv
-                    || (div.archetype != null && div.archetype.isBattleshipArchetype())
-                    || div.archetype == DivisionArchetype.CRUISER_DIVISION
-                    || div.archetype == DivisionArchetype.MISSILE_CRUISER_DIVISION
-                    || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION
-                    || (div.archetype != null && div.archetype.isCarrierArchetype())) {
+                    || (div.archetype != null && div.archetype.isCarrierArchetype())
+                    || div.archetype == DivisionArchetype.SERVICE_GROUP) {
                 continue;
             }
             DivisionMissionType divMission = DivisionCommanderAI.resolveActiveMission(div, now);
-            if (divMission != DivisionMissionType.RESERVE) {
-                // Consent: never hijack divisions explicitly assigned to Envelopment, Screen, or Scouting into
+            boolean explicitReserve = (divMission == DivisionMissionType.RESERVE);
+            // Honor explicit player/doctrine RESERVE missions on any warship division (including Battlecruisers!);
+            // only exclude heavy line divisions from automatic opportunistic reserve drafting when not assigned to RESERVE.
+            if (!explicitReserve) {
+                if (div.isDurableLineAnvil()
+                        || (div.archetype != null && div.archetype.isBattleshipArchetype())
+                        || div.archetype == DivisionArchetype.CRUISER_DIVISION
+                        || div.archetype == DivisionArchetype.MISSILE_CRUISER_DIVISION
+                        || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION) {
+                    continue;
+                }
+                // Consent: never hijack divisions explicitly assigned to Envelopment, Screen, Scouting, or Standoff into
                 // Reserve unless their mission is RESERVE (prevents yanking a Scouting Destroyer division backward at t=1.5s!)
                 if (activeDivCount < 4
                         || divMission == DivisionMissionType.ENVELOPMENT
                         || divMission == DivisionMissionType.SCREEN
-                        || divMission == DivisionMissionType.SCOUTING) {
+                        || divMission == DivisionMissionType.SCOUTING
+                        || divMission == DivisionMissionType.STANDOFF_ENGAGEMENT) {
                     continue;
                 }
             }
@@ -2476,9 +2529,10 @@ public class OtcAI {
             float distFactor = (distToEnemy < Float.MAX_VALUE * 0.5f) ? (distToEnemy * 0.001f) : 2.0f;
             float timeRefRadius = 2400f * CombatPhysicsProfile.getWeaponRangeScale(engine);
             float timeFreedomBonus = div.timeFreedomFactor * 0.85f + (div.effectiveTimeRadius / timeRefRadius) * 0.45f;
-            float reserveScore = distFactor + (div.isFastFlanker ? 1.5f : 0.8f) + timeFreedomBonus - div.avgFluxLevel;
-            if (divMission == DivisionMissionType.RESERVE) {
-                reserveScore += 5f;
+            float speedBonus = Math.min(1.4f, Math.max(0f, (div.weightedTimeSpeed - 55f) / 65f));
+            float reserveScore = distFactor + (div.isFastFlanker ? 1.5f : 0.8f) + speedBonus + timeFreedomBonus - div.avgFluxLevel;
+            if (explicitReserve) {
+                reserveScore += 6.5f;
             }
             if (div == myGroup.reserveDivision) {
                 reserveScore += 1.5f;
@@ -4110,7 +4164,7 @@ public class OtcAI {
         float reserveFp = 0f;
         for (FleetMemberAPI rm : myFm.getReservesCopy()) {
             if (rm == null || rm.isFighterWing() || rm.isCivilian()) continue;
-            reserveFp += Math.max(4f, rm.getFleetPointCost());
+            reserveFp += ShipCapabilityProfile.computeFleetMemberPhysicalStrength(rm);
         }
         return reserveFp;
     }

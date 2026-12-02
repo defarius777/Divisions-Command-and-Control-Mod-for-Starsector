@@ -1011,8 +1011,12 @@ public class SimArena {
                 new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
                 (p, m, a) -> {
                     String n = m.getName();
-                    if ("getFleetPointCost".equals(n)) return fpCost;
+                    if ("getFleetPointCost".equals(n) || "getDeploymentPointsCost".equals(n)) return (float) fpCost;
                     if ("isFighterWing".equals(n) || "isCivilian".equals(n)) return Boolean.FALSE;
+                    if ("isCapital".equals(n)) return fpCost >= 28;
+                    if ("isCruiser".equals(n)) return fpCost >= 14 && fpCost < 28;
+                    if ("isDestroyer".equals(n)) return fpCost >= 9 && fpCost < 14;
+                    if ("isFrigate".equals(n)) return fpCost < 9;
                     Class<?> rt = m.getReturnType();
                     if (rt == boolean.class) return false;
                     if (rt == int.class) return 0;

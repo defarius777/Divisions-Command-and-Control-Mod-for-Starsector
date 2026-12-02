@@ -323,13 +323,19 @@ public class DivisionOtcCommandManager {
     private static float scoreMemberForLargestShipOtc(FleetMemberAPI m) {
         if (m == null) return -1e9f;
         float score = 0f;
-        ShipAPI.HullSize hs = (m.getHullSpec() != null) ? m.getHullSpec().getHullSize() : null;
-        if (hs == ShipAPI.HullSize.CAPITAL_SHIP) score += 40000f;
-        else if (hs == ShipAPI.HullSize.CRUISER) score += 30000f;
-        else if (hs == ShipAPI.HullSize.DESTROYER) score += 20000f;
-        else if (hs == ShipAPI.HullSize.FRIGATE) score += 10000f;
+        if (m.isCapital()) score += 40000f;
+        else if (m.isCruiser()) score += 30000f;
+        else if (m.isDestroyer()) score += 20000f;
+        else if (m.isFrigate()) score += 10000f;
+        else {
+            ShipAPI.HullSize hs = (m.getHullSpec() != null) ? m.getHullSpec().getHullSize() : null;
+            if (hs == ShipAPI.HullSize.CAPITAL_SHIP) score += 40000f;
+            else if (hs == ShipAPI.HullSize.CRUISER) score += 30000f;
+            else if (hs == ShipAPI.HullSize.DESTROYER) score += 20000f;
+            else if (hs == ShipAPI.HullSize.FRIGATE) score += 10000f;
+        }
 
-        score += Math.max(0f, m.getDeploymentPointsCost()) * 100f;
+        score += ShipCapabilityProfile.computeFleetMemberSurvivabilityScore(m) * 100f;
         if (isCivilianMember(m)) {
             score -= 50000f;
         }
@@ -1604,13 +1610,13 @@ public class DivisionOtcCommandManager {
         }
         try {
             if (s.getFleetMember() != null) {
-                return Math.max(1f, s.getFleetMember().getFleetPointCost());
+                return Math.max(1f, ShipCapabilityProfile.computeFleetMemberSurvivabilityScore(s.getFleetMember()));
             }
         } catch (Throwable ignored) {
         }
         try {
-            if (s.getHullSpec() != null) {
-                return Math.max(1f, s.getHullSpec().getFleetPoints());
+            if (s.getHullSize() != null) {
+                return ShipCapabilityProfile.defaultStrengthForHull(s.getHullSize());
             }
         } catch (Throwable ignored) {
         }

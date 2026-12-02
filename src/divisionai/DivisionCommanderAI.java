@@ -943,7 +943,9 @@ public class DivisionCommanderAI {
                 && div.effectiveHpRatio < 0.64f && div.localForceRatio < 0.82f
                 && (div.avgFluxLevel >= 0.48f || (div.ableMemberCount <= 2 && div.maxMemberFluxLevel >= 0.64f))));
 
-        boolean isHeavyLineDiv = div.archetype != null && div.archetype.isHeavyLineArchetype();
+        // Gate withdrawal suppression by REAL physical frontline durability (isDurableLineAnvil), NOT coarse hull size!
+        // Fragile Battlecruisers, Strike Cruisers, Missile Capitals, and Phase Cruisers withdraw when overmatched/fluxed.
+        boolean isHeavyLineDiv = div.isDurableLineAnvil();
         boolean skirmishWithdrawDiscipline = myGroup != null
                 && myGroup.engagementDiscipline == PermanentDivisionManager.EngagementDiscipline.SKIRMISH_WITHDRAW
                 && !isHeavyLineDiv
@@ -1000,11 +1002,13 @@ public class DivisionCommanderAI {
             highFluxPressure = false;
         }
         // Item C: If our division is actively delivering strong in-range firepower and trading favorably
-        // (and is NOT trapped in an L/U crossfire pocket or multi-ship extraction crisis), do not sacrifice gun uptime!
+        // (and is NOT locally TSF-overmatched, trapped in an L/U crossfire pocket, or in a multi-ship extraction crisis),
+        // do not sacrifice gun uptime!
         if (highFluxPressure
                 && !inCrossfireCordon
                 && !loneFrigateOvermatched
                 && !multiShipExtractionNeeded
+                && div.localForceRatio >= 0.78f
                 && div.inRangeFirepowerScore > 40f
                 && div.firepowerExchangeRatio >= 0.85f
                 && div.avgFluxLevel < div.commander.rotationFluxThreshold
@@ -1548,17 +1552,18 @@ public class DivisionCommanderAI {
                     && (div.archetype.isCarrierArchetype() || !otcCoverer.archetype.isCarrierArchetype())) {
                 candidateFriend = otcCoverer;
             }
-            boolean divIsCapital = div.archetype != null && div.archetype.isBattleshipArchetype();
             boolean divIsHeavyLine = div.archetype != null && div.archetype.isHeavyLineArchetype();
-            boolean candTooLightForCover = divIsHeavyLine && candidateFriend != null
+            float divMaxAnvil = div.maxAnvilDurability > 100f ? div.maxAnvilDurability : div.maxEffectiveHp;
+            float candLiveAnvil = candidateFriend != null
+                    ? (candidateFriend.anvilDurability > 100f ? candidateFriend.anvilDurability : candidateFriend.totalEffectiveHp)
+                    : 0f;
+            boolean candTooLightForCover = candidateFriend != null
+                    && ((candidateFriend.archetype != null && candidateFriend.archetype.isPhaseArchetype())
+                    || (divIsHeavyLine
                     && (((candidateFriend.archetype != null && candidateFriend.archetype.isLightSkirmisherArchetype())
-                    && candidateFriend.totalFpStrength < div.totalFpStrength * 0.85f)
-                    || candidateFriend.totalFpStrength < div.totalFpStrength * 0.60f
-                    || (divIsCapital
-                    && candidateFriend.archetype != null
-                    && (candidateFriend.archetype.isDestroyerArchetype()
-                    || candidateFriend.archetype == DivisionArchetype.MISSILE_CRUISER_DIVISION)
-                    && candidateFriend.totalFpStrength < div.totalFpStrength * 0.85f));
+                    && candLiveAnvil < divMaxAnvil * 0.75f)
+                    || candLiveAnvil < Math.min(85000f, divMaxAnvil * 0.55f)))
+                    || (!divIsHeavyLine && candLiveAnvil < divMaxAnvil * 0.50f));
             if (candidateFriend != null
                     && !candTooLightForCover
                     && candidateFriend.isAbleCombatEffective()
@@ -1590,7 +1595,9 @@ public class DivisionCommanderAI {
             boolean isLightOrRamDiv = (div.archetype != null
                     && (div.archetype.isLightSkirmisherArchetype() || div.archetype.isDestroyerArchetype()))
                     || div.ramCapableMemberCount >= 1;
-            boolean isCapitalAnvilDiv = div.archetype != null && div.archetype.isBattleshipArchetype();
+            boolean isCapitalAnvilDiv = div.isDurableLineAnvil()
+                    && div.archetype != null
+                    && (div.archetype.isBattleshipArchetype() || div.archetype.isBattlecarrierArchetype());
             if (ventBehindFriend == null
                     && !isLightOrRamDiv
                     && !fightingRetirementVent
@@ -2836,8 +2843,15 @@ public class DivisionCommanderAI {
                         || !div.hasMissileStrikeCapability
                         || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION
                         || div.archetype == DivisionArchetype.BATTLECRUISER_DIVISION) {
-                    boolean targetCollapsingExec = target.avgFluxLevel >= 0.58f || target.avgHullLevel < 0.58f;
-                    if (targetCollapsingExec || (now >= 18f && div.localEnemyStrength >= 12f && div.localForceRatio >= 1.15f)) {
+                    boolean explicitStandoffPosture = activeMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                            || div.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                            || (div.hasExplicitCustomStandoff
+                            && div.standoffRange >= 1200f * CombatPhysicsProfile.getWeaponRangeScale(engine));
+                    boolean targetCollapsingExec = explicitStandoffPosture
+                            ? (target.avgFluxLevel >= 0.74f || target.avgHullLevel < 0.42f)
+                            : (target.avgFluxLevel >= 0.58f || target.avgHullLevel < 0.58f);
+                    if (targetCollapsingExec
+                            || (!explicitStandoffPosture && now >= 18f && div.localEnemyStrength >= 12f && div.localForceRatio >= 1.15f)) {
                         div.currentIntent = DivisionIntentType.TOT_ALPHA_STRIKE;
                         div.stationPoint.set(OtcAI.getVisibleCentroidForSide(engine, div.side, target));
                     } else {
@@ -8024,7 +8038,8 @@ public class DivisionCommanderAI {
                 if (s.getOwner() == div.side || s.getOwner() == 100) continue;
                 if (fog != null && !fog.isVisible(s)) continue;
                 if (distance(s.getLocation(), objLoc) <= enemyHoldRadius) {
-                    enemyPadStrength += Math.max(2f, s.getFleetMember() != null ? s.getFleetMember().getFleetPointCost() : getApproxHullFp(s));
+                    float padPower = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
+                    enemyPadStrength += Math.max(2f, padPower > 0.5f ? padPower : ShipCapabilityProfile.resolveShipFpStrength(s));
                     if (s.isCruiser() || s.isCapital() || s.isStation()) {
                         heavyEnemyOnPad = true;
                     }

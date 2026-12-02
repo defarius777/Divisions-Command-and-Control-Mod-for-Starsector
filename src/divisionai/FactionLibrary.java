@@ -548,12 +548,13 @@ public final class FactionLibrary {
             }
         }
 
+        float fleetMass = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         if (mem != null) {
             if (mem.getBoolean(MemFlags.MEMORY_KEY_WAR_FLEET)) {
                 return FleetRoleCategory.WAR_FLEET;
             }
             if (mem.getBoolean(MemFlags.MEMORY_KEY_PATROL_FLEET)) {
-                return fleet.getFleetPoints() >= 110
+                return fleetMass >= 110f
                         ? FleetRoleCategory.WAR_FLEET
                         : FleetRoleCategory.PATROL_PICKET;
             }
@@ -575,7 +576,7 @@ public final class FactionLibrary {
         }
         if (name.contains("picket") || name.contains("scout") || name.contains("fast patrol")
                 || name.contains("patrol")) {
-            return fleet.getFleetPoints() >= 110
+            return fleetMass >= 110f
                     ? FleetRoleCategory.WAR_FLEET
                     : FleetRoleCategory.PATROL_PICKET;
         }
