@@ -115,6 +115,8 @@ public class TsfcWarroomRenderer {
     public static final String SPACE_ICON_PATH = "graphics/icons/warroom/icon_overlay_space.png";
     public static final String TIME_ICON_PATH = "graphics/icons/warroom/icon_overlay_time.png";
     public static final String CONVERGENCE_ICON_PATH = "graphics/icons/warroom/icon_overlay_convergence.png";
+    public static final float WARROOM_ICON_RIPPLE_DURATION = 1.35f;
+    static final Color WARROOM_ICON_IDLE_TINT = new Color(170, 222, 255, 255);
 
     // Urgent Comms Pop-Up Modal geometry (centered on Command View Window)
     public static final float COMMS_MODAL_W = 460f;
@@ -138,9 +140,13 @@ public class TsfcWarroomRenderer {
         spaceOverlayVisible = false;
         timeOverlayVisible = false;
         convergenceOverlayVisible = false;
+        lastMouseX = -1f;
+        lastMouseY = -1f;
         lastToggleRealTime = -10f;
         uiLabelCache.clear();
         uiLabelLastTextCache.clear();
+        uiLabelWidthCache.clear();
+        uiLabelHeightCache.clear();
     }
 
     public static boolean isOverlayVisible() {
@@ -206,7 +212,11 @@ public class TsfcWarroomRenderer {
 
     public static void processInputEvents(CombatEngineAPI engine, List<InputEventAPI> events) {
         if (events == null || Global.getSettings() == null) return;
-        if (!BattlefieldFirepowerEvaluator.isCommandViewWindowActive(engine)) return;
+        if (!BattlefieldFirepowerEvaluator.isCommandViewWindowActive(engine)) {
+            lastMouseX = -1f;
+            lastMouseY = -1f;
+            return;
+        }
         float screenW = Global.getSettings().getScreenWidth();
         float screenH = Global.getSettings().getScreenHeight();
         float btnX = getOverlayButtonX(screenW);
@@ -2076,6 +2086,15 @@ public class TsfcWarroomRenderer {
         boolean showConvergenceBtn = DivisionOtcCommandManager.hasAlphaCoreInPlayerFleet(engine);
         int buttonCount = showConvergenceBtn ? 4 : 3;
 
+        try {
+            if (org.lwjgl.input.Mouse.isCreated()) {
+                float scaleMult = Math.max(0.1f, Global.getSettings().getScreenScaleMult());
+                lastMouseX = org.lwjgl.input.Mouse.getX() / scaleMult;
+                lastMouseY = org.lwjgl.input.Mouse.getY() / scaleMult;
+            }
+        } catch (Throwable ignored) {
+        }
+
         String[] iconPaths = new String[]{
                 TIME_ICON_PATH,
                 SPACE_ICON_PATH,
@@ -2089,16 +2108,27 @@ public class TsfcWarroomRenderer {
                 convergenceOverlayVisible
         };
 
+        int hoveredIdx = getHoveredWarroomOverlayButtonIndex(
+                lastMouseX, lastMouseY, screenW, screenH, showConvergenceBtn);
+
         for (int idx = 0; idx < buttonCount; idx++) {
             float btnY = getOverlayButtonY(screenH, idx);
             boolean active = activeStates[idx];
-            boolean hovered = (lastMouseX >= btnX - 2f && lastMouseX <= btnX + BTN_WIDTH + 2f
-                    && lastMouseY >= btnY - 2f && lastMouseY <= btnY + BTN_HEIGHT + 2f);
+            boolean hovered = (idx == hoveredIdx);
             renderSingleWarroomSquareIconButton(btnX, btnY, iconPaths[idx], active, hovered, fade);
         }
 
         if (DivisionOtcCommandManager.pendingCommsAlphaCoreShip != null) {
             renderUrgentAlphaCoreCommsModal(engine, screenW, screenH, fade);
+        } else if (hoveredIdx >= 0 && hoveredIdx < buttonCount) {
+            renderWarroomOverlayButtonTooltip(
+                    hoveredIdx,
+                    btnX,
+                    getOverlayButtonY(screenH, hoveredIdx),
+                    activeStates[hoveredIdx],
+                    screenW,
+                    screenH,
+                    fade);
         }
     }
 
@@ -2513,32 +2543,41 @@ public class TsfcWarroomRenderer {
             GL11.glEnd();
         }
 
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
-        GL11.glColor4f(1f, 1f, 1f, 1f);
-
-        // 5. Render the pure graphical Warroom icon centered inside the 32x32 square cavity (NO text)
-        try {
-            SpriteAPI iconSprite = warroomBtnSpriteCache.get(iconPath);
-            if (iconSprite == null || iconSprite.getTextureId() <= 0) {
-                iconSprite = Global.getSettings().getSprite(iconPath);
-                if (iconSprite != null && iconSprite.getTextureId() > 0) {
-                    warroomBtnSpriteCache.put(iconPath, iconSprite);
+        // 5. Render the animated 1.35s continuous ripple Warroom icon inside the 32x32 square cavity (NO text):
+        //    Time & Space use Transparent Overlap; Firepower & Convergence use Top-Down Cutout Occlusion.
+        float animElapsedSec = ((System.nanoTime() / 1_000_000L) % 1350000L) * 0.001f;
+        if (!renderAnimatedTsfcWarroomIcon(x + 18f, y + 17f, BTN_ICON_SIZE, iconPath, active, hovered, fade, animElapsedSec)) {
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            GL11.glColor4f(1f, 1f, 1f, 1f);
+            try {
+                SpriteAPI iconSprite = warroomBtnSpriteCache.get(iconPath);
+                if (iconSprite == null || iconSprite.getTextureId() <= 0) {
+                    iconSprite = Global.getSettings().getSprite(iconPath);
+                    if (iconSprite != null && iconSprite.getTextureId() > 0) {
+                        warroomBtnSpriteCache.put(iconPath, iconSprite);
+                    }
                 }
-            }
-            if (iconSprite != null) {
-                iconSprite.setSize(BTN_ICON_SIZE, BTN_ICON_SIZE);
-                if (active) {
-                    iconSprite.setColor(new Color(225, 252, 255, 255));
-                } else if (hovered) {
-                    iconSprite.setColor(new Color(200, 238, 255, 255));
-                } else {
-                    // Matches exact vanilla Full Assault / Full Retreat icon tint RGB(170, 222, 255, 255)
-                    iconSprite.setColor(new Color(170, 222, 255, 255));
+                if (iconSprite != null) {
+                    float prevCx = iconSprite.getCenterX();
+                    float prevCy = iconSprite.getCenterY();
+                    iconSprite.setSize(BTN_ICON_SIZE, BTN_ICON_SIZE);
+                    iconSprite.setCenter(BTN_ICON_SIZE * 0.5f, BTN_ICON_SIZE * 0.5f);
+                    if (active) {
+                        iconSprite.setColor(new Color(225, 252, 255, 255));
+                    } else if (hovered) {
+                        iconSprite.setColor(new Color(200, 238, 255, 255));
+                    } else {
+                        iconSprite.setColor(WARROOM_ICON_IDLE_TINT);
+                    }
+                    iconSprite.setAlphaMult(fade);
+                    iconSprite.renderAtCenter(x + 18f, y + 17f);
+                    iconSprite.setCenter(prevCx, prevCy);
                 }
-                iconSprite.setAlphaMult(fade);
-                iconSprite.renderAtCenter(x + 18f, y + 17f);
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
+        } else {
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            GL11.glColor4f(1f, 1f, 1f, 1f);
         }
     }
 
@@ -2604,6 +2643,443 @@ public class TsfcWarroomRenderer {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static final String[][] WARROOM_OVERLAY_TOOLTIP_SPECS = new String[][]{
+            new String[]{
+                    "TIME OVERLAY",
+                    "Shows division mobility reach and reaction windows.",
+                    "Indicates how fast formations close, flank, or disengage."
+            },
+            new String[]{
+                    "SPACE OVERLAY",
+                    "Shows controlled and contested battle space.",
+                    "Highlights hull footprints, standoff zones, and lanes."
+            },
+            new String[]{
+                    "FIREPOWER OVERLAY",
+                    "Shows directional weapon arcs across range bands.",
+                    "Highlights sustained, burst, alpha, and crossfire zones."
+            },
+            new String[]{
+                    "CONVERGENCE OVERLAY",
+                    "Synthesizes Time, Space, and Firepower into strike windows.",
+                    "Highlights synchronized kill zones for Convergence OTC."
+            }
+    };
+
+    public static String[] getWarroomOverlayTooltipLines(int buttonIndex) {
+        if (buttonIndex < 0 || buttonIndex >= WARROOM_OVERLAY_TOOLTIP_SPECS.length) {
+            return null;
+        }
+        return WARROOM_OVERLAY_TOOLTIP_SPECS[buttonIndex];
+    }
+
+    public static boolean isWarroomIconCutoutLayered(int buttonIndex) {
+        // Time (0) and Space (1) use Transparent Overlap; Firepower (2) and Convergence (3) use Top-Down Cutout Occlusion.
+        return buttonIndex == 2 || buttonIndex == 3;
+    }
+
+    public static int getHoveredWarroomOverlayButtonIndex(
+            float mouseX,
+            float mouseY,
+            float screenW,
+            float screenH,
+            boolean showConvergenceBtn) {
+        if (mouseX < 0f || mouseY < 0f) return -1;
+        if (DivisionOtcCommandManager.pendingCommsAlphaCoreShip != null) return -1;
+        float btnX = getOverlayButtonX(screenW);
+        if (mouseX < btnX - 2f || mouseX > btnX + BTN_WIDTH + 2f) return -1;
+        int maxButtons = showConvergenceBtn ? 4 : 3;
+        for (int idx = 0; idx < maxButtons; idx++) {
+            float btnY = getOverlayButtonY(screenH, idx);
+            if (mouseY >= btnY - 2f && mouseY <= btnY + BTN_HEIGHT + 2f) {
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    private static float evalRaisedCosineKernel(float dist) {
+        if (dist >= 1.0f) return 0.0f;
+        return 0.5f * (1.0f + (float) Math.cos(Math.PI * dist));
+    }
+
+    public static float computeWarroomIconStepWeight(int step, int totalTiers, float elapsedSec) {
+        if (totalTiers <= 0 || step < 0 || step >= totalTiers) return 0f;
+        float mod = elapsedSec % WARROOM_ICON_RIPPLE_DURATION;
+        if (mod < 0f) mod += WARROOM_ICON_RIPPLE_DURATION;
+        float u = mod / WARROOM_ICON_RIPPLE_DURATION;
+        float span = totalTiers + 0.35f;
+        float wavePos = u * span;
+        float w1 = evalRaisedCosineKernel(Math.abs(step - wavePos));
+        float w2 = evalRaisedCosineKernel(Math.abs((step + span) - wavePos));
+        float w3 = evalRaisedCosineKernel(Math.abs((step - span) - wavePos));
+        return Math.max(w1, Math.max(w2, w3));
+    }
+
+    static boolean renderAnimatedTsfcWarroomIcon(
+            float cx,
+            float cy,
+            float iconSize,
+            String iconPath,
+            boolean active,
+            boolean hovered,
+            float fade,
+            float elapsedSec) {
+        if (iconPath == null || fade <= 0.01f) return false;
+
+        int iconType;
+        if (TIME_ICON_PATH.equals(iconPath)) {
+            iconType = 0;
+        } else if (SPACE_ICON_PATH.equals(iconPath)) {
+            iconType = 1;
+        } else if (FIREPOWER_ICON_PATH.equals(iconPath)) {
+            iconType = 2;
+        } else if (CONVERGENCE_ICON_PATH.equals(iconPath)) {
+            iconType = 3;
+        } else {
+            return false;
+        }
+
+        float bgR, bgG, bgB;
+        float fgR, fgG, fgB;
+        float stateScale;
+        if (active) {
+            bgR = 0.06f; bgG = 0.18f; bgB = 0.25f;
+            fgR = 225f / 255f; fgG = 252f / 255f; fgB = 1.00f;
+            stateScale = 1.00f;
+        } else if (hovered) {
+            bgR = 0.05f; bgG = 0.11f; bgB = 0.15f;
+            fgR = 200f / 255f; fgG = 238f / 255f; fgB = 1.00f;
+            stateScale = 0.92f;
+        } else {
+            bgR = 10f / 255f; bgG = 14f / 255f; bgB = 17f / 255f;
+            fgR = 170f / 255f; fgG = 222f / 255f; fgB = 1.00f;
+            stateScale = 0.80f;
+        }
+
+        float iconLeft = cx - iconSize * 0.5f;
+        float iconBottom = cy - iconSize * 0.5f;
+        float svgScale = iconSize / 64.0f;
+        float uiScale = 1.0f;
+        try {
+            if (Global.getSettings() != null) {
+                uiScale = Math.max(1.0f, Global.getSettings().getScreenScaleMult());
+            }
+        } catch (Throwable ignored) {
+        }
+
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glEnable(GL11.GL_LINE_SMOOTH);
+        GL11.glHint(GL11.GL_LINE_SMOOTH_HINT, GL11.GL_NICEST);
+
+        switch (iconType) {
+            case 0: {
+                // Time: 4 diagonal circles (Small BR step 0 -> Large TL step 3), Transparent Overlap
+                drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 21.0f, 21.0f, 17.0f, 2.6f,
+                        computeWarroomIconStepWeight(3, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 32.0f, 32.0f, 13.0f, 2.6f,
+                        computeWarroomIconStepWeight(2, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 41.5f, 41.5f, 9.2f, 2.7f,
+                        computeWarroomIconStepWeight(1, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 50.0f, 50.0f, 5.8f, 2.8f,
+                        computeWarroomIconStepWeight(0, 4, elapsedSec), stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                break;
+            }
+            case 1: {
+                // Space: Flanks (step 0) -> Mid (step 1) -> Center (step 2), Transparent Overlap
+                float w2 = computeWarroomIconStepWeight(2, 3, elapsedSec);
+                float w1 = computeWarroomIconStepWeight(1, 3, elapsedSec);
+                float w0 = computeWarroomIconStepWeight(0, 3, elapsedSec);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 15.0f, 15.0f, 34.0f, 34.0f, 2.2f, 2.6f,
+                        w2, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 7.0f, 21.0f, 19.0f, 22.0f, 1.8f, 2.6f,
+                        w1, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 38.0f, 21.0f, 19.0f, 22.0f, 1.8f, 2.6f,
+                        w1, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 2.0f, 26.0f, 11.0f, 12.0f, 1.5f, 2.7f,
+                        w0, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 51.0f, 26.0f, 11.0f, 12.0f, 1.5f, 2.7f,
+                        w0, stateScale, fade, false, bgR, bgG, bgB, fgR, fgG, fgB);
+                break;
+            }
+            case 2: {
+                // Firepower: Core (step 0) -> Mid (step 1) -> Outer (step 2), Top-Down Cutout Occlusion
+                drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
+                        32.0f, 58.0f, 3.0f, 7.0f, 61.0f, 7.0f, 2.6f,
+                        computeWarroomIconStepWeight(2, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
+                        32.0f, 58.0f, 15.0f, 19.0f, 49.0f, 19.0f, 2.7f,
+                        computeWarroomIconStepWeight(1, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
+                        32.0f, 58.0f, 25.0f, 31.0f, 39.0f, 31.0f, 2.8f,
+                        computeWarroomIconStepWeight(0, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                break;
+            }
+            case 3: {
+                // Convergence: Triangle (step 0) -> Square (step 1) -> Circle (step 2), Top-Down Cutout Occlusion
+                drawWarroomTierCircle(iconLeft, iconBottom, svgScale, uiScale, 32.0f, 32.0f, 27.5f, 2.5f,
+                        computeWarroomIconStepWeight(2, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierRoundedRect(iconLeft, iconBottom, svgScale, uiScale, 16.0f, 16.0f, 32.0f, 32.0f, 1.4f, 2.3f,
+                        computeWarroomIconStepWeight(1, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                drawWarroomTierTriangle(iconLeft, iconBottom, svgScale, uiScale,
+                        32.0f, 21.5f, 21.8f, 41.5f, 42.2f, 41.5f, 2.2f,
+                        computeWarroomIconStepWeight(0, 3, elapsedSec), stateScale, fade, true, bgR, bgG, bgB, fgR, fgG, fgB);
+                break;
+            }
+            default:
+                return false;
+        }
+
+        GL11.glDisable(GL11.GL_LINE_SMOOTH);
+        GL11.glLineWidth(1.0f);
+        return true;
+    }
+
+    private static void applyWarroomTierColor(
+            float weight,
+            float stateScale,
+            float fade,
+            boolean cutoutOpaque,
+            boolean isStroke,
+            float bgR, float bgG, float bgB,
+            float fgR, float fgG, float fgB) {
+        float minA = isStroke ? 0.28f : 0.06f;
+        float maxA = isStroke ? 1.00f : 0.94f;
+        float alpha = (minA + (maxA - minA) * weight) * stateScale;
+        if (cutoutOpaque) {
+            float r = bgR + (fgR - bgR) * alpha;
+            float g = bgG + (fgG - bgG) * alpha;
+            float b = bgB + (fgB - bgB) * alpha;
+            GL11.glColor4f(r, g, b, fade);
+        } else {
+            GL11.glColor4f(fgR, fgG, fgB, alpha * fade);
+        }
+    }
+
+    private static void drawWarroomTierCircle(
+            float iconLeft, float iconBottom, float svgScale, float uiScale,
+            float svgCx, float svgCy, float svgR, float svgStrokeW,
+            float weight, float stateScale, float fade, boolean cutoutOpaque,
+            float bgR, float bgG, float bgB, float fgR, float fgG, float fgB) {
+        float cx = iconLeft + svgCx * svgScale;
+        float cy = iconBottom + (64.0f - svgCy) * svgScale;
+        float r = svgR * svgScale;
+
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, false, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_TRIANGLE_FAN);
+        GL11.glVertex2f(cx, cy);
+        for (int i = 0; i <= 36; i++) {
+            int k = (i == 36) ? 0 : i;
+            GL11.glVertex2f(cx + UNIT_COS_36[k] * r, cy + UNIT_SIN_36[k] * r);
+        }
+        GL11.glEnd();
+
+        GL11.glLineWidth(Math.max(1.0f, svgStrokeW * svgScale * uiScale));
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, true, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_LINE_LOOP);
+        for (int i = 0; i < 36; i++) {
+            GL11.glVertex2f(cx + UNIT_COS_36[i] * r, cy + UNIT_SIN_36[i] * r);
+        }
+        GL11.glEnd();
+    }
+
+    private static void drawWarroomTierRoundedRect(
+            float iconLeft, float iconBottom, float svgScale, float uiScale,
+            float svgX, float svgY, float svgW, float svgH, float svgRx, float svgStrokeW,
+            float weight, float stateScale, float fade, boolean cutoutOpaque,
+            float bgR, float bgG, float bgB, float fgR, float fgG, float fgB) {
+        float x0 = iconLeft + svgX * svgScale;
+        float x1 = iconLeft + (svgX + svgW) * svgScale;
+        float y1 = iconBottom + (64.0f - svgY) * svgScale;
+        float y0 = iconBottom + (64.0f - (svgY + svgH)) * svgScale;
+        float rad = Math.min(svgRx * svgScale, Math.min(x1 - x0, y1 - y0) * 0.45f);
+        float midX = (x0 + x1) * 0.5f;
+        float midY = (y0 + y1) * 0.5f;
+
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, false, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_TRIANGLE_FAN);
+        GL11.glVertex2f(midX, midY);
+        emitWarroomRoundedRectPerimeter(x0, y0, x1, y1, rad, true);
+        GL11.glEnd();
+
+        GL11.glLineWidth(Math.max(1.0f, svgStrokeW * svgScale * uiScale));
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, true, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_LINE_LOOP);
+        emitWarroomRoundedRectPerimeter(x0, y0, x1, y1, rad, false);
+        GL11.glEnd();
+    }
+
+    private static void emitWarroomRoundedRectPerimeter(
+            float x0, float y0, float x1, float y1, float rad, boolean closeLoop) {
+        float trX = x1 - rad, trY = y1 - rad;
+        float tlX = x0 + rad, tlY = y1 - rad;
+        float blX = x0 + rad, blY = y0 + rad;
+        float brX = x1 - rad, brY = y0 + rad;
+        for (int i = 0; i <= 9; i += 3) {
+            GL11.glVertex2f(trX + UNIT_COS_36[i] * rad, trY + UNIT_SIN_36[i] * rad);
+        }
+        for (int i = 9; i <= 18; i += 3) {
+            GL11.glVertex2f(tlX + UNIT_COS_36[i] * rad, tlY + UNIT_SIN_36[i] * rad);
+        }
+        for (int i = 18; i <= 27; i += 3) {
+            GL11.glVertex2f(blX + UNIT_COS_36[i] * rad, blY + UNIT_SIN_36[i] * rad);
+        }
+        for (int i = 27; i <= 33; i += 3) {
+            GL11.glVertex2f(brX + UNIT_COS_36[i] * rad, brY + UNIT_SIN_36[i] * rad);
+        }
+        GL11.glVertex2f(brX + UNIT_COS_36[0] * rad, brY + UNIT_SIN_36[0] * rad);
+        if (closeLoop) {
+            GL11.glVertex2f(trX + UNIT_COS_36[0] * rad, trY + UNIT_SIN_36[0] * rad);
+        }
+    }
+
+    private static void drawWarroomTierTriangle(
+            float iconLeft, float iconBottom, float svgScale, float uiScale,
+            float sx1, float sy1, float sx2, float sy2, float sx3, float sy3, float svgStrokeW,
+            float weight, float stateScale, float fade, boolean cutoutOpaque,
+            float bgR, float bgG, float bgB, float fgR, float fgG, float fgB) {
+        float x1 = iconLeft + sx1 * svgScale;
+        float y1 = iconBottom + (64.0f - sy1) * svgScale;
+        float x2 = iconLeft + sx2 * svgScale;
+        float y2 = iconBottom + (64.0f - sy2) * svgScale;
+        float x3 = iconLeft + sx3 * svgScale;
+        float y3 = iconBottom + (64.0f - sy3) * svgScale;
+
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, false, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_TRIANGLES);
+        GL11.glVertex2f(x1, y1);
+        GL11.glVertex2f(x2, y2);
+        GL11.glVertex2f(x3, y3);
+        GL11.glEnd();
+
+        float lw = Math.max(1.0f, svgStrokeW * svgScale * uiScale);
+        GL11.glLineWidth(lw);
+        applyWarroomTierColor(weight, stateScale, fade, cutoutOpaque, true, bgR, bgG, bgB, fgR, fgG, fgB);
+        GL11.glBegin(GL11.GL_LINE_LOOP);
+        GL11.glVertex2f(x1, y1);
+        GL11.glVertex2f(x2, y2);
+        GL11.glVertex2f(x3, y3);
+        GL11.glEnd();
+    }
+
+    static void renderWarroomOverlayButtonTooltip(
+            int buttonIdx,
+            float btnX,
+            float btnY,
+            boolean active,
+            float screenW,
+            float screenH,
+            float fade) {
+        String[] spec = getWarroomOverlayTooltipLines(buttonIdx);
+        if (spec == null || spec.length < 3 || fade <= 0.05f) return;
+
+        String titleText = spec[0];
+        String line1Text = spec[1];
+        String line2Text = spec[2];
+        String statusText = active ? "[ON]" : "[OFF]";
+
+        Color titleColor = active ? new Color(225, 252, 255, 255) : new Color(185, 232, 255, 255);
+        Color statusColor = active ? new Color(110, 245, 165, 255) : new Color(145, 182, 202, 255);
+        Color bodyColor = new Color(212, 236, 248, 255);
+
+        String kTitle = "wr_tip_hdr_" + buttonIdx;
+        String kStatus = "wr_tip_st_" + buttonIdx + (active ? "_on" : "_off");
+        String kLine1 = "wr_tip_l1_" + buttonIdx;
+        String kLine2 = "wr_tip_l2_" + buttonIdx;
+
+        LabelAPI titleLbl = getCachedLabel(kTitle, titleText, Fonts.ORBITRON_12, titleColor);
+        LabelAPI statusLbl = getCachedLabel(kStatus, statusText, Fonts.ORBITRON_12, statusColor);
+        LabelAPI line1Lbl = getCachedLabel(kLine1, line1Text, Fonts.DEFAULT_SMALL, bodyColor);
+        LabelAPI line2Lbl = getCachedLabel(kLine2, line2Text, Fonts.DEFAULT_SMALL, bodyColor);
+        if (titleLbl == null || line1Lbl == null || line2Lbl == null) return;
+
+        float titleW = getCachedUiLabelWidth(kTitle, titleLbl, titleText);
+        float titleH = getCachedUiLabelHeight(kTitle, titleLbl, titleText);
+        float statusW = statusLbl != null ? getCachedUiLabelWidth(kStatus, statusLbl, statusText) : 0f;
+        float statusH = statusLbl != null ? getCachedUiLabelHeight(kStatus, statusLbl, statusText) : titleH;
+        float line1W = getCachedUiLabelWidth(kLine1, line1Lbl, line1Text);
+        float line2W = getCachedUiLabelWidth(kLine2, line2Lbl, line2Text);
+
+        float padX = 12f;
+        float headerBandH = 24f;
+        float bodyBandH = 46f;
+        float boxH = headerBandH + bodyBandH;
+        float contentW = Math.max(titleW + 20f + statusW, Math.max(line1W, line2W));
+        float boxW = Math.round(contentW + padX * 2f);
+
+        float boxX = Math.max(12f, Math.round(btnX - 10f - boxW));
+        float boxY = Math.round(btnY + (BTN_SQUARE_H - boxH) * 0.5f);
+        if (boxY < 12f) boxY = 12f;
+        if (boxY + boxH > screenH - 12f) boxY = screenH - boxH - 12f;
+
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+
+        GL11.glBegin(GL11.GL_QUADS);
+        // Drop shadow
+        GL11.glColor4f(0.01f, 0.02f, 0.04f, 0.76f * fade);
+        GL11.glVertex2f(boxX - 4f, boxY - 4f);
+        GL11.glVertex2f(boxX + boxW + 4f, boxY - 4f);
+        GL11.glVertex2f(boxX + boxW + 4f, boxY + boxH + 4f);
+        GL11.glVertex2f(boxX - 4f, boxY + boxH + 4f);
+
+        // Main dark Warroom tooltip body
+        GL11.glColor4f(8f / 255f, 14f / 255f, 20f / 255f, 0.96f * fade);
+        GL11.glVertex2f(boxX, boxY);
+        GL11.glVertex2f(boxX + boxW, boxY);
+        GL11.glVertex2f(boxX + boxW, boxY + boxH);
+        GL11.glVertex2f(boxX, boxY + boxH);
+
+        // Header strip
+        GL11.glColor4f(0.08f, 0.23f, 0.33f, (active ? 0.88f : 0.72f) * fade);
+        GL11.glVertex2f(boxX + 1f, boxY + bodyBandH);
+        GL11.glVertex2f(boxX + boxW - 1f, boxY + bodyBandH);
+        GL11.glVertex2f(boxX + boxW - 1f, boxY + boxH - 1f);
+        GL11.glVertex2f(boxX + 1f, boxY + boxH - 1f);
+        GL11.glEnd();
+
+        // Outer border & header separator
+        GL11.glLineWidth(1.2f);
+        if (active) {
+            GL11.glColor4f(0.42f, 0.90f, 1.00f, 0.95f * fade);
+        } else {
+            GL11.glColor4f(0.35f, 0.72f, 0.88f, 0.92f * fade);
+        }
+        GL11.glBegin(GL11.GL_LINE_LOOP);
+        GL11.glVertex2f(boxX, boxY);
+        GL11.glVertex2f(boxX + boxW, boxY);
+        GL11.glVertex2f(boxX + boxW, boxY + boxH);
+        GL11.glVertex2f(boxX, boxY + boxH);
+        GL11.glEnd();
+
+        GL11.glLineWidth(1.0f);
+        GL11.glColor4f(0.24f, 0.56f, 0.72f, 0.65f * fade);
+        GL11.glBegin(GL11.GL_LINES);
+        GL11.glVertex2f(boxX + 1f, boxY + bodyBandH);
+        GL11.glVertex2f(boxX + boxW - 1f, boxY + bodyBandH);
+        GL11.glEnd();
+
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+
+        float headerMidY = boxY + bodyBandH + headerBandH * 0.5f;
+        drawLabelCached(kTitle, titleLbl, titleText, boxX + padX, Math.round(headerMidY - titleH * 0.5f), fade);
+        if (statusLbl != null) {
+            drawLabelCached(
+                    kStatus,
+                    statusLbl,
+                    statusText,
+                    Math.round(boxX + boxW - padX - statusW),
+                    Math.round(headerMidY - statusH * 0.5f),
+                    fade);
+        }
+        drawLabelCached(kLine1, line1Lbl, line1Text, boxX + padX, boxY + 25f, fade);
+        drawLabelCached(kLine2, line2Lbl, line2Text, boxX + padX, boxY + 7f, fade);
     }
 
     private static void renderScratchDirectionalGradient(

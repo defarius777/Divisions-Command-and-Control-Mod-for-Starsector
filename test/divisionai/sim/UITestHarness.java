@@ -202,6 +202,7 @@ public class UITestHarness {
                         TsfcWarroomRenderer.BTN_WIDTH, TsfcWarroomRenderer.BTN_RIGHT_MARGIN,
                         yTime, ySpace, yFirepower, hiddenWhenCmdViewClosed && shownWhenCmdViewOpen));
 
+        auditAnimatedWarroomTsfcIconsAndHoverTooltips(res);
         auditEnumSuccinctnessAndClarity(res);
         auditUISourceFilesAndButtonBudgets(res);
         auditMegaModdedCampaignPerfAndSaveRemovalSafety(res);
@@ -210,6 +211,90 @@ public class UITestHarness {
             exportUIPreviewHtml(previewHtmlOut, res);
         }
         return res;
+    }
+
+    private static void auditAnimatedWarroomTsfcIconsAndHoverTooltips(UIAuditResult res) {
+        // 1. Verify 1.35s continuous ripple periodicity, Origin -> Outward ordering, and opacity handoff
+        boolean periodOk = Math.abs(TsfcWarroomRenderer.WARROOM_ICON_RIPPLE_DURATION - 1.35f) < 1e-5f;
+        boolean wrapContinuousOk = true;
+        for (int nTiers : new int[]{3, 4}) {
+            for (int step = 0; step < nTiers; step++) {
+                float wStart = TsfcWarroomRenderer.computeWarroomIconStepWeight(step, nTiers, 0.0f);
+                float wEnd = TsfcWarroomRenderer.computeWarroomIconStepWeight(
+                        step, nTiers, TsfcWarroomRenderer.WARROOM_ICON_RIPPLE_DURATION);
+                if (Math.abs(wStart - wEnd) > 1e-4f) {
+                    wrapContinuousOk = false;
+                }
+            }
+        }
+        // Step 0 peaks at t = 0.0s; Step 1 peaks at t = 1.35 * (1 / 3.35); Step 2 peaks at t = 1.35 * (2 / 3.35)
+        float tPeak0 = 0.0f;
+        float tPeak1 = 1.35f * (1.0f / 3.35f);
+        float tPeak2 = 1.35f * (2.0f / 3.35f);
+        boolean rippleHandoffOk = TsfcWarroomRenderer.computeWarroomIconStepWeight(0, 3, tPeak0) > 0.99f
+                && TsfcWarroomRenderer.computeWarroomIconStepWeight(1, 3, tPeak0) < 0.01f
+                && TsfcWarroomRenderer.computeWarroomIconStepWeight(1, 3, tPeak1) > 0.99f
+                && TsfcWarroomRenderer.computeWarroomIconStepWeight(0, 3, tPeak1) < 0.01f
+                && TsfcWarroomRenderer.computeWarroomIconStepWeight(2, 3, tPeak2) > 0.99f
+                && TsfcWarroomRenderer.computeWarroomIconStepWeight(1, 3, tPeak2) < 0.01f;
+
+        // 2. Verify Transparent Overlap on Time (0) & Space (1) vs Top-Down Cutout Occlusion on Firepower (2) & Convergence (3)
+        boolean layeringModeOk = !TsfcWarroomRenderer.isWarroomIconCutoutLayered(0)
+                && !TsfcWarroomRenderer.isWarroomIconCutoutLayered(1)
+                && TsfcWarroomRenderer.isWarroomIconCutoutLayered(2)
+                && TsfcWarroomRenderer.isWarroomIconCutoutLayered(3);
+
+        // 3. Verify Warroom button hover hit-testing & pure-ASCII content-agnostic tooltips
+        float screenW = 1920f;
+        float screenH = 1080f;
+        float btnCenterX = TsfcWarroomRenderer.getOverlayButtonX(screenW) + TsfcWarroomRenderer.BTN_SQUARE_W * 0.5f;
+        BattlefieldFirepowerEvaluator.resetForNewBattle();
+        boolean hoverHitTestOk = TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 0) + 16f, screenW, screenH, false) == 0
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 1) + 16f, screenW, screenH, false) == 1
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 2) + 16f, screenW, screenH, false) == 2
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, false) == -1
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, true) == 3;
+
+        boolean tooltipsValidAndAsciiOk = (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(-1) == null)
+                && (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(4) == null);
+        for (int idx = 0; idx < 4; idx++) {
+            String[] lines = TsfcWarroomRenderer.getWarroomOverlayTooltipLines(idx);
+            if (lines == null || lines.length != 3) {
+                tooltipsValidAndAsciiOk = false;
+                continue;
+            }
+            for (String s : lines) {
+                if (s == null || s.trim().isEmpty() || s.length() > 68 || s.contains("%")
+                        || s.toLowerCase(Locale.ROOT).contains("alpha core")) {
+                    tooltipsValidAndAsciiOk = false;
+                } else {
+                    for (int c = 0; c < s.length(); c++) {
+                        if (s.charAt(c) > 127) {
+                            tooltipsValidAndAsciiOk = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        res.record(
+                periodOk && wrapContinuousOk && rippleHandoffOk
+                        && layeringModeOk && hoverHitTestOk && tooltipsValidAndAsciiOk,
+                "Warroom Animated 1.35s Continuous TSFC Icons (Transparent T/S + Cutout F/C) & Hover Tooltips",
+                String.format(
+                        Locale.ROOT,
+                        "period=%.2fs, wrapCont=%b, rippleHandoff=%b, transTS_cutFC=%b, hoverHit=%b, asciiTooltips=%b",
+                        TsfcWarroomRenderer.WARROOM_ICON_RIPPLE_DURATION,
+                        wrapContinuousOk,
+                        rippleHandoffOk,
+                        layeringModeOk,
+                        hoverHitTestOk,
+                        tooltipsValidAndAsciiOk));
     }
 
     private static void auditDeploymentWindowGeometry(UIAuditResult res) {
