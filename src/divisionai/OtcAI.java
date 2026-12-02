@@ -315,9 +315,10 @@ public class OtcAI {
         for (int i = 0; i < alive.size(); i++) {
             ShipAPI s = alive.get(i);
             float baseW = ShipCapabilityProfile.resolveShipFpStrength(s);
+            boolean manualPlayerShip = isPlayerManuallyPiloting(engine, s);
             boolean decoupledManualFlagship = divUnderPlayerSpatialOrder
                     && aiControlledInDiv >= 1
-                    && isPlayerManuallyPiloting(engine, s);
+                    && manualPlayerShip;
             boolean decoupledIndivDirectOrder = !divUnderPlayerSpatialOrder
                     && alive.size() >= 2
                     && div.directOrderShipIds != null
@@ -340,21 +341,28 @@ public class OtcAI {
 
             float fl = s.getFluxLevel();
             float hl = s.getHullLevel();
-            // Vulnerability-boosted telemetry weight so a stressed/damaged ship is never masked by a fresh wingman
-            float stressW = w * (1.0f + fl * 0.55f + (1.0f - hl) * 0.65f);
-            fluxSum += fl * stressW;
-            if (!shipUnable[i] && fl > maxFlux) maxFlux = fl;
-            hullSum += hl * stressW;
-            stressWeightSum += stressW;
+            // Do not let a manually piloted player flagship's voluntary phase/weapon flux cycling inflate the AI
+            // wingmen's division-wide withdrawal telemetry when AI-controlled ships exist in the division!
+            boolean excludeManualFromAiStress = manualPlayerShip && aiControlledInDiv >= 1;
+            if (!excludeManualFromAiStress) {
+                // Vulnerability-boosted telemetry weight so a stressed/damaged ship is never masked by a fresh wingman
+                float stressW = w * (1.0f + fl * 0.55f + (1.0f - hl) * 0.65f);
+                fluxSum += fl * stressW;
+                if (!shipUnable[i] && fl > maxFlux) maxFlux = fl;
+                hullSum += hl * stressW;
+                stressWeightSum += stressW;
+            }
 
             if (!shipUnable[i]) {
-                ShipwideAIFlags flags = s.getAIFlags();
-                if (flags != null && (flags.hasFlag(AIFlags.NEEDS_HELP) || flags.hasFlag(AIFlags.IN_CRITICAL_DPS_DANGER))) {
-                    needsHelp = true;
-                    helpShip = s;
-                } else if (fl >= 0.84f || s.getHullLevel() <= 0.45f) {
-                    needsHelp = true;
-                    if (helpShip == null) helpShip = s;
+                if (!excludeManualFromAiStress) {
+                    ShipwideAIFlags flags = s.getAIFlags();
+                    if (flags != null && (flags.hasFlag(AIFlags.NEEDS_HELP) || flags.hasFlag(AIFlags.IN_CRITICAL_DPS_DANGER))) {
+                        needsHelp = true;
+                        helpShip = s;
+                    } else if (fl >= 0.84f || s.getHullLevel() <= 0.45f) {
+                        needsHelp = true;
+                        if (helpShip == null) helpShip = s;
+                    }
                 }
                 strikeAmmo += countUsableStrikeAmmo(s);
             }

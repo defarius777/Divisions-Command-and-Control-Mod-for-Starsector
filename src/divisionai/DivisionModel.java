@@ -741,6 +741,7 @@ public class DivisionModel {
 
         public AssignmentTargetAPI activeWaypoint;
         public AssignmentInfo activeAssignment;
+        public float lastIntentEvaluatedTime = -100f;
         public float lastIntentChangeTime = -100f;
         public float lastLogAnnouncementTime = -100f;
         public String lastLoggedSignature = "";

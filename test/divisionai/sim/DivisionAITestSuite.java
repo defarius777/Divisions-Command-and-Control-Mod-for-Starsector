@@ -120,6 +120,7 @@ public class DivisionAITestSuite {
         testSingleCapperCaptureVsAssaultAndTaskGroupOtcSuite();
         testAdvancedGunneryControlAndThirdPartyShipAiWrapperSuite();
         testZeroDpPhysicalTsfcAndElysianFreebooterRegression();
+        testElysianPostBattleC2AndNomenclatureFixes();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -14336,6 +14337,282 @@ public class DivisionAITestSuite {
                         reserveNameAt12s,
                         zigTsf, zigAnvil, bcStandoffDistToEnemy, intentAt50s,
                         phaseAndFragileBcNotUsedAsMeatshield, glassBcUnlocksWithdrawal, bcDiv2.currentIntent));
+    }
+
+    /**
+     * Scenario 50: Post-Battle Elysian C2 & Nomenclature Regression Suite
+     * Verifies all four fixes exposed by the Starsector Testing 0.98a-RC8 Elysian & Pirate battles:
+     *   1. Manual player flagship (Ziggurat) voluntary high flux does not trigger AI wingmen HAUL_OUT_TO_VENT,
+     *      and Phase Div 1 never assigns fragile Strike Frigate Div 2 as a line-passing meatshield coverer.
+     *   2. OtcOrder version refreshes do not reset lastIntentChangeTime when intent is unchanged (0 false rapidFlips),
+     *      and TRADE_SPACE_FOR_TIME carries hysteresis so target flicker cannot oscillate intents every < 3.0s.
+     *   3. Locally overmatched low-flux (< 28% avg flux) pickets select TRADE_SPACE_FOR_TIME instead of HAUL_OUT_TO_VENT.
+     *   4. Origin-aware Convergence OTC & modded faction radio callsigns: Onslaught Mk.I -> DERELICT COMMAND/WARDEN,
+     *      Remnant Radiant -> ORDO COGITATOR/MASTER, non-TT hull + Alpha Core -> CONVERGENCE NEXUS/MASTER,
+     *      zea_elysians Conv -> NEURAL NEXUS/PRIME, and zea_elysians human OTC -> Elysian Command (not Luddic Command).
+     */
+    private static void testElysianPostBattleC2AndNomenclatureFixes() {
+        System.out.println("\n[Scenario 50] Post-Battle Elysian C2 & Origin-Aware Convergence Nomenclature Suite");
+
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        BattleGroupState pGroup = new BattleGroupState(0, pCmdr);
+        pGroup.authority = OtcAuthority.POSITIVE_CONTROL;
+        BattleGroupState eGroup = new BattleGroupState(1, pCmdr);
+        pGroup.useConvergence = true;
+        eGroup.factionId = "zea_elysians";
+
+        DivisionState battleDiv1 = new DivisionState("p50_bat1", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", pCmdr);
+        DivisionState phaseDiv1 = new DivisionState("p50_pha1", 0, 2, DivisionArchetype.PHASE_DIVISION, "Phase Div 1", pCmdr);
+        DivisionState strikeFrig2 = new DivisionState("p50_ff2", 0, 3, DivisionArchetype.FRIGATE_DIVISION, "Strike Frigate Div 2", pCmdr);
+        pGroup.divisions.add(battleDiv1);
+        pGroup.divisions.add(phaseDiv1);
+        pGroup.divisions.add(strikeFrig2);
+
+        DivisionState eBat1 = new DivisionState("e50_bat1", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Order Capital Group I", pCmdr);
+        DivisionState ePicket = new DivisionState("e50_ff1", 1, 2, DivisionArchetype.FRIGATE_DIVISION, "Vigil Outrider Picket XXI", pCmdr);
+        eGroup.divisions.add(eBat1);
+        eGroup.divisions.add(ePicket);
+
+        SimArena arena = new SimArena("50. Elysian C2 & Nomenclature", "Manual player telemetry, coverer guard, rapidFlips=0, low-flux shadow & callsigns", pGroup, eGroup);
+
+        SimShipState onsMk1 = spawnDetailedTestShip(arena,
+                battleDiv1, "ons_star", "RDS Star Sector", "onslaught_mki", HullSize.CAPITAL_SHIP,
+                -600f, -1800f, 55f, 1300f, 2, 0,
+                46950f, 2400f, 20000f, 1100f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE, 0f, 1.0f, 950f);
+
+        // Phase Div 1: Manually piloted player Ziggurat at 89% flux + healthy AI Doom wingman at 16% flux
+        SimShipState zigPlayer = spawnDetailedTestShip(arena,
+                phaseDiv1, "zig_p", "RDS Daemonbane", "ziggurat", HullSize.CAPITAL_SHIP,
+                120f, -200f, 60f, 1350f, 4, 0,
+                14000f, 2000f, 21900f, 1550f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.PHASE, 0f, 1.0f, 1250f);
+        zigPlayer.hullMods.add("phase_anchor");
+        zigPlayer.shipAI = null;
+        arena.playerShip = zigPlayer.proxy;
+        arena.uiAutopilotOn = false;
+
+        SimShipState aiDoom = spawnDetailedTestShip(arena,
+                phaseDiv1, "doom_ai", "RDS Wraith", "doom", HullSize.CRUISER,
+                260f, -500f, 75f, 1100f, 2, 0,
+                9500f, 1100f, 12500f, 750f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.PHASE, 0f, 1.0f, 620f);
+
+        // Strike Frigate Div 2 positioned close behind Phase Div 1 (so naive distance checks would tempt using it as coverer!)
+        SimShipState brawler1 = spawnDetailedTestShip(arena,
+                strikeFrig2, "br_1", "RDS Sabre 1", "brawler_tritachyon", HullSize.FRIGATE,
+                180f, -780f, 130f, 750f, 1, 0,
+                2500f, 400f, 3600f, 260f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 220f, 0.70f, 240f);
+        SimShipState brawler2 = spawnDetailedTestShip(arena,
+                strikeFrig2, "br_2", "RDS Sabre 2", "brawler_tritachyon", HullSize.FRIGATE,
+                260f, -800f, 130f, 750f, 1, 0,
+                2500f, 400f, 3600f, 260f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 220f, 0.70f, 240f);
+
+        // Enemy Heavy Division (2x ESS Azazel) & Low-Flux Overmatched Picket
+        SimShipState eAzazel = spawnDetailedTestShip(arena,
+                eBat1, "ez_1", "ESS Azazel 1", "onslaught", HullSize.CAPITAL_SHIP,
+                120f, 50f, 55f, 1500f, 2, 0,
+                29000f, 1950f, 26000f, 1350f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 240f, 0.72f, 1200f);
+        SimShipState eAzazel2 = spawnDetailedTestShip(arena,
+                eBat1, "ez_2", "ESS Azazel 2", "onslaught", HullSize.CAPITAL_SHIP,
+                260f, 60f, 55f, 1500f, 2, 0,
+                29000f, 1950f, 26000f, 1350f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 240f, 0.72f, 1200f);
+        SimShipState elysianFrig = spawnDetailedTestShip(arena,
+                ePicket, "ef_1", "ESS Vigil", "centurion", HullSize.FRIGATE,
+                -550f, -950f, 120f, 750f, 1, 0,
+                3100f, 550f, 3800f, 250f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 240f, 0.68f, 190f);
+
+        for (DivisionState d : pGroup.divisions) {
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(d);
+            for (com.fs.starfarer.api.combat.ShipAPI s : d.members) pGroup.shipIdToDivision.put(s.getId(), d);
+        }
+        for (DivisionState ed : eGroup.divisions) {
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(ed);
+            for (com.fs.starfarer.api.combat.ShipAPI s : ed.members) eGroup.shipIdToDivision.put(s.getId(), ed);
+        }
+        pGroup.mainEffortDivision = battleDiv1;
+        pGroup.activeFleetFlagship = onsMk1.proxy;
+
+        // --- Fix 1A: Manual player Ziggurat at 89% flux does NOT poison AI wingman's division telemetry ---
+        zigPlayer.fluxLevel = 0.89f;
+        aiDoom.fluxLevel = 0.16f;
+        arena.elapsedTime = 45.0f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        boolean manualPlayerExcludedFromAiStress = phaseDiv1.avgFluxLevel < 0.25f
+                && phaseDiv1.maxMemberFluxLevel < 0.25f
+                && !phaseDiv1.hasShipNeedingHelp;
+
+        // --- Fix 1B: When AI Doom actually spikes to 84% flux and Phase Div 1 vents, Strike Frigate Div 2 is NEVER assigned as coverer ---
+        aiDoom.fluxLevel = 0.84f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        phaseDiv1.currentIntent = DivisionIntentType.HAUL_OUT_TO_VENT;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, pGroup, eGroup, null, null, 46.0f);
+        DivisionState phaseCoverer = pGroup.linePassCovererByDivisionId.get(phaseDiv1.id);
+        phaseDiv1.otcOrder.clear();
+        phaseDiv1.intentCommitUntil = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 46.5f);
+        boolean frigatesNeverCoverPhaseDiv = phaseCoverer != strikeFrig2
+                && phaseDiv1.targetFriendlyDivision != strikeFrig2;
+
+        // --- Fix 2: OtcOrder refreshes with unchanged intent do NOT reset lastIntentChangeTime or inflate rapidFlipAuditCount ---
+        strikeFrig2.rapidFlipAuditCount = 0;
+        brawler1.fluxLevel = 0.10f;
+        brawler2.fluxLevel = 0.10f;
+        onsMk1.location.set(150f, -300f);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        strikeFrig2.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+        strikeFrig2.otcOrder.set(divisionai.DivisionModel.OtcOrderType.FLANK, ePicket, null, 1f, 90f, "OTC flank");
+        strikeFrig2.intentCommitUntil = -100f;
+        strikeFrig2.lastIntentEvaluatedTime = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 50.0f);
+        float firstChangeTime = strikeFrig2.lastIntentChangeTime;
+        // Refresh OTC order version 2.2s later with same FLANK -> WORK_FLANK intent; timestamp must NOT reset to 52.2s!
+        strikeFrig2.otcOrder.set(divisionai.DivisionModel.OtcOrderType.FLANK, ePicket, null, 1f, 95f, "OTC flank refresh");
+        strikeFrig2.lastIntentEvaluatedTime = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 52.2f);
+        float afterUnchangedRefreshTime = strikeFrig2.lastIntentChangeTime;
+        // Legitimate intent change at 54.0s (4.0s after 50.0s, > 3.0s window!) when isolated in front of ESS Azazel:
+        // Move Battle Div 1 & Phase Div 1 > 3,500u away so Strike Frigate Div 2 is genuinely isolated at 700u from ESS Azazel!
+        onsMk1.location.set(-3600f, -3800f);
+        zigPlayer.location.set(-3800f, -3900f);
+        aiDoom.location.set(-3900f, -4000f);
+        brawler1.location.set(160f, -650f);
+        brawler2.location.set(220f, -660f);
+        eAzazel.location.set(120f, 50f);
+        eAzazel2.location.set(260f, 60f);
+        elysianFrig.location.set(-600f, 3200f);
+        eBat1.engagementLevel = 0f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        eBat1.engagementLevel = 0f;
+        pGroup.strikePlan = null;
+        strikeFrig2.localEnemyStrength = 95f;
+        strikeFrig2.localFriendlyStrength = 18f;
+        strikeFrig2.localForceRatio = 0.19f;
+        strikeFrig2.otcOrder.clear();
+        strikeFrig2.intentCommitUntil = -100f;
+        strikeFrig2.lastIntentEvaluatedTime = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, pGroup, eGroup, 54.0f);
+        boolean rapidFlipTimestampAndHysteresisOk = Math.abs(firstChangeTime - 50.0f) < 1e-3f
+                && Math.abs(afterUnchangedRefreshTime - 50.0f) < 1e-3f
+                && strikeFrig2.rapidFlipAuditCount == 0
+                && strikeFrig2.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                && strikeFrig2.intentCommitUntil >= 56.4f;
+
+        // --- Fix 3: Low-flux (6% intact and 24% bruised loneFrigateOvermatched) pickets choose TRADE_SPACE_FOR_TIME, NOT HAUL_OUT_TO_VENT ---
+        // Place ESS Azazel in eGroup's northern rear (-600, +1600) and ESS Vigil at (-600, -400) facing Battle Div 1 (-600, -1150)
+        // north of all pGroup units so ESS Vigil has an unobstructed northern retreat lane (not encircled)!
+        onsMk1.location.set(-600f, -1150f);
+        brawler1.location.set(160f, -1450f);
+        brawler2.location.set(220f, -1460f);
+        eAzazel.location.set(-600f, 1600f);
+        eAzazel2.location.set(-450f, 1620f);
+        elysianFrig.location.set(-600f, -400f);
+        elysianFrig.fluxLevel = 0.06f;
+        elysianFrig.hullLevel = 1.00f;
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        battleDiv1.engagementLevel = 0f;
+        ePicket.localEnemyStrength = 95f;
+        ePicket.localFriendlyStrength = 19f;
+        ePicket.localForceRatio = 0.20f;
+        ePicket.otcOrder.clear();
+        ePicket.intentCommitUntil = -100f;
+        ePicket.lastIntentEvaluatedTime = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, eGroup, pGroup, 60.0f);
+        DivisionIntentType picketIntentAt6Pct = ePicket.currentIntent;
+
+        elysianFrig.fluxLevel = 0.24f;
+        elysianFrig.hullLevel = 0.70f; // triggers loneFrigateOvermatched inside trySelectWithdrawalOrVentIntent!
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        battleDiv1.engagementLevel = 0f;
+        ePicket.localEnemyStrength = 95f;
+        ePicket.localFriendlyStrength = 19f;
+        ePicket.localForceRatio = 0.20f;
+        ePicket.intentCommitUntil = -100f;
+        ePicket.lastIntentEvaluatedTime = -100f;
+        divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, eGroup, pGroup, 64.0f);
+        DivisionIntentType picketIntentAt25Pct = ePicket.currentIntent;
+        boolean lowFluxOvermatchTradesSpace = picketIntentAt6Pct == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                && picketIntentAt25Pct == DivisionIntentType.TRADE_SPACE_FOR_TIME;
+
+        // --- Fix 4: Origin-aware Convergence OTC titles & FactionAPI-first modded faction callsign resolution ---
+        String onsMk1PlayerOtcTitle = divisionai.DivisionNomenclature.resolveBattleGroupOtcTitle(pGroup);
+        SimShipState radiantFlag = spawnDetailedTestShip(arena,
+                battleDiv1, "rad_tt", "TT Radiant", "radiant", HullSize.CAPITAL_SHIP,
+                -700f, -1900f, 65f, 1300f, 2, 0,
+                22000f, 1500f, 26000f, 1600f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 270f, 0.60f, 1350f);
+        pGroup.activeFleetFlagship = radiantFlag.proxy;
+        String radiantPlayerOtcTitle = divisionai.DivisionNomenclature.resolveBattleGroupOtcTitle(pGroup);
+
+        SimShipState conquestFlag = spawnDetailedTestShip(arena,
+                battleDiv1, "conq_mid", "ISS Spear", "conquest", HullSize.CAPITAL_SHIP,
+                -800f, -1950f, 65f, 1500f, 2, 0,
+                14000f, 1200f, 20000f, 1700f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 150f, 1.20f, 980f);
+        pGroup.activeFleetFlagship = conquestFlag.proxy;
+        pGroup.otc = new CommanderProfile(
+                createMockAiCorePerson("alpha_core", "Alpha Core", "graphics/portraits/portrait_ai2b.png", "independent", 8),
+                "Alpha Core");
+        String midlineAlphaCoreTitle = divisionai.DivisionNomenclature.resolveBattleGroupOtcTitle(pGroup);
+
+        eGroup.useConvergence = true;
+        String elysianConvTitle = divisionai.DivisionNomenclature.resolveBattleGroupOtcTitle(eGroup);
+
+        eGroup.useConvergence = false;
+        com.fs.starfarer.api.campaign.SectorAPI prevSector = null;
+        try {
+            prevSector = com.fs.starfarer.api.Global.getSector();
+        } catch (Throwable ignored) {
+        }
+        String elysianHumanTitle;
+        try {
+            final com.fs.starfarer.api.campaign.FactionAPI elysianFac =
+                    (com.fs.starfarer.api.campaign.FactionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.FactionAPI.class},
+                            (p, m, a) -> {
+                                if ("getId".equals(m.getName())) return "zea_elysians";
+                                if ("getDisplayName".equals(m.getName())) return "The Elysians";
+                                if ("getPersonNamePrefix".equals(m.getName())) return "Elysian";
+                                return null;
+                            });
+            com.fs.starfarer.api.campaign.SectorAPI mockSector =
+                    (com.fs.starfarer.api.campaign.SectorAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.SectorAPI.class},
+                            (p, m, a) -> {
+                                if ("getFaction".equals(m.getName()) && a != null && a.length == 1 && "zea_elysians".equals(a[0])) {
+                                    return elysianFac;
+                                }
+                                return null;
+                            });
+            com.fs.starfarer.api.Global.setSector(mockSector);
+            elysianHumanTitle = divisionai.DivisionNomenclature.resolveBattleGroupOtcTitle(eGroup);
+        } finally {
+            try {
+                com.fs.starfarer.api.Global.setSector(prevSector);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        boolean nomenclatureOk = "DERELICT COMMAND/WARDEN".equals(onsMk1PlayerOtcTitle)
+                && "ORDO COGITATOR/MASTER".equals(radiantPlayerOtcTitle)
+                && "CONVERGENCE NEXUS/MASTER".equals(midlineAlphaCoreTitle)
+                && "NEURAL NEXUS/PRIME".equals(elysianConvTitle)
+                && "Elysian Command".equals(elysianHumanTitle);
+
+        check(manualPlayerExcludedFromAiStress
+                        && frigatesNeverCoverPhaseDiv
+                        && rapidFlipTimestampAndHysteresisOk
+                        && lowFluxOvermatchTradesSpace
+                        && nomenclatureOk,
+                "Elysian Post-Battle Fixes: manual Ziggurat telemetry isolated, no frigate coverer, 0 rapidFlips, low-flux TRADE_SPACE_FOR_TIME & origin-aware callsigns",
+                String.format(Locale.ROOT,
+                        "manualExcl=%b(fl=%.2f), noFrigCover=%b(cov=%s), flips=%d(t0=%.1f->%.1f,int=%s), lowFl=[6%%:%s,25%%:%s], titles=[ons=%s,rad=%s,mid=%s,elyConv=%s,elyHum=%s]",
+                        manualPlayerExcludedFromAiStress, phaseDiv1.avgFluxLevel,
+                        frigatesNeverCoverPhaseDiv, phaseCoverer != null ? phaseCoverer.displayName : "null",
+                        strikeFrig2.rapidFlipAuditCount, firstChangeTime, afterUnchangedRefreshTime, strikeFrig2.currentIntent,
+                        picketIntentAt6Pct, picketIntentAt25Pct,
+                        onsMk1PlayerOtcTitle, radiantPlayerOtcTitle, midlineAlphaCoreTitle, elysianConvTitle, elysianHumanTitle));
     }
 
     private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(

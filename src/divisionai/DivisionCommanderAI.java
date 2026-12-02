@@ -138,7 +138,7 @@ public class DivisionCommanderAI {
             boolean playerOrderUrgent = playerObjectiveUrgent || playerWaypointUrgent;
 
             // Re-evaluate on the commander's decision cadence, but hold a committed intent unless something urgent happens
-            boolean cadenceDue = (now - div.lastIntentChangeTime) >= div.commander.decisionCadenceSeconds;
+            boolean cadenceDue = (now - div.lastIntentEvaluatedTime) >= div.commander.decisionCadenceSeconds;
             boolean committed = now < div.intentCommitUntil;
             boolean fullAssaultUrgent = OtcAI.isFullAssaultActive(engine, myGroup)
                     && (div.archetype == null || !div.archetype.isCarrierArchetype())
@@ -182,7 +182,10 @@ public class DivisionCommanderAI {
                 } else {
                     selectDivisionIntent(engine, div, myGroup, enemyGroup, now);
                 }
-                div.lastIntentChangeTime = now;
+                div.lastIntentEvaluatedTime = now;
+                if (div.currentIntent != prevIntent) {
+                    div.lastIntentChangeTime = now;
+                }
                 div.appliedOtcOrderVersion = div.otcOrder.version;
 
                 boolean changed = div.currentIntent != prevIntent
@@ -196,9 +199,13 @@ public class DivisionCommanderAI {
                             || div.activeWaypoint != prevWaypoint) {
                         cancelDivisionMemberManeuvers(engine, div);
                     }
-                    div.intentCommitUntil = isCommittableIntent(div.currentIntent)
-                            ? now + Math.max(3f, div.commander.intentCommitSeconds)
-                            : now;
+                    if (isCommittableIntent(div.currentIntent)) {
+                        div.intentCommitUntil = now + Math.max(3f, div.commander.intentCommitSeconds);
+                    } else if (div.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME && div.currentIntent != prevIntent) {
+                        div.intentCommitUntil = now + 2.5f;
+                    } else {
+                        div.intentCommitUntil = now;
+                    }
                 }
             }
 
@@ -902,11 +909,20 @@ public class DivisionCommanderAI {
         // fighting to the death when their Effective HP or post-ram shields are depleted against heavy resistance!
         boolean isFragileDestroyerDiv = div.archetype != null && div.archetype.isDestroyerArchetype();
         List<ShipAPI> alive = div.getAliveMembers();
+        CombatEngineAPI refEng = VoidstrikeCoordinator.lastVoidstrikeUpdateEngine;
+        int aiAliveCount = 0;
+        for (int i = 0; i < alive.size(); i++) {
+            ShipAPI m = alive.get(i);
+            if (m != null && !OtcAI.isPlayerManuallyPiloting(refEng, m)) {
+                aiAliveCount++;
+            }
+        }
         int endangeredMemberCount = 0;
         int postRamExposedCount = 0;
         for (int i = 0; i < alive.size(); i++) {
             ShipAPI m = alive.get(i);
             if (m == null || !m.isAlive() || m.isHulk()) continue;
+            if (aiAliveCount >= 1 && OtcAI.isPlayerManuallyPiloting(refEng, m)) continue;
             boolean overloaded = m.getFluxTracker() != null && m.getFluxTracker().isOverloadedOrVenting();
             boolean highFluxOrLowHull = m.getFluxLevel() >= 0.66f
                     || (m.getHullLevel() < 0.58f && m.getFluxLevel() >= 0.40f);
@@ -1015,6 +1031,16 @@ public class DivisionCommanderAI {
                 && div.maxMemberFluxLevel < 0.86f) {
             highFluxPressure = false;
         }
+        if (highFluxPressure
+                && isPhaseDiv
+                && !inCrossfireCordon
+                && !loneFrigateOvermatched
+                && div.localForceRatio >= 1.65f
+                && div.avgHullLevel >= 0.65f
+                && div.avgFluxLevel < 0.78f
+                && div.maxMemberFluxLevel < 0.86f) {
+            highFluxPressure = false;
+        }
         boolean canRotateOut = (div != myGroup.mainEffortDivision
                 || (!isHeavyLineDiv && multiShipExtractionNeeded)
                 || div.avgFluxLevel >= 0.75f
@@ -1060,7 +1086,8 @@ public class DivisionCommanderAI {
             String targetLabel,
             String reason,
             float now) {
-        if (div != null && div.currentIntent != null && div.currentIntent != intent && now > 2.0f) {
+        boolean intentChanged = div != null && div.currentIntent != intent;
+        if (div != null && div.currentIntent != null && intentChanged && now > 2.0f) {
             boolean isEmergencyOrPlayerCommand = intent == DivisionIntentType.HAUL_OUT_TO_VENT
                     || intent == DivisionIntentType.BREAK_OFF_AND_RETIRE
                     || intent == DivisionIntentType.RUN_THE_GAUNTLET
@@ -1078,7 +1105,9 @@ public class DivisionCommanderAI {
                 && (intent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                 || (intent != null && intent.isWithdrawalOrBreakout()));
         div.currentIntent = intent;
-        div.lastIntentChangeTime = now;
+        if (intentChanged || div.lastIntentChangeTime <= 0f) {
+            div.lastIntentChangeTime = now;
+        }
         div.underDirectObjectiveOrder = keepDirectObjAcrossSurvival
                 || (intent == DivisionIntentType.TAKE_AND_HOLD
                 && ("under direct orders".equals(reason) || "under assault orders".equals(reason)));
@@ -1538,6 +1567,30 @@ public class DivisionCommanderAI {
                 || (div.crossfireCordonIndex >= 0.40f && div.avgFluxLevel >= 0.30f));
         boolean fightingRetirementVent = (myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT && div.avgFluxLevel >= 0.32f);
         if (isUnderHighFluxPressure(div, myGroup) || stillRotating || fightingRetirementVent) {
+            // Low-flux overmatch guard: if the division has almost no flux (< 28% avg and < 52% max) outside a fleet-wide
+            // Fighting Retirement, it has nothing to vent! Shadow/open range via TRADE_SPACE_FOR_TIME instead of oscillating
+            // in and out of HAUL_OUT_TO_VENT at 6%-25% flux.
+            if (!fightingRetirementVent
+                    && !stillRotating
+                    && div.avgFluxLevel < 0.28f
+                    && div.maxMemberFluxLevel < 0.52f) {
+                if (nearestEnemyDiv != null && nearestEnemyDiv.isCombatEffective()) {
+                    div.targetEnemyDivision = nearestEnemyDiv;
+                    BattlefieldFirepowerEvaluator.computeTradeSpaceForTimeOffset(
+                            engine, div, nearestEnemyDiv, myGroup, div.spaceOffsetVector);
+                    div.stationPoint.set(
+                            div.centroid.x + div.spaceOffsetVector.x,
+                            div.centroid.y + div.spaceOffsetVector.y);
+                    if (prevIntent != DivisionIntentType.TRADE_SPACE_FOR_TIME) {
+                        div.tradeSpaceStartTime = now;
+                    }
+                    String reason = String.format("TSF overmatch (%.2fx), shadowing at low flux (%.0f%%)",
+                            div.localForceRatio, div.avgFluxLevel * 100f);
+                    return commitIntent(engine, div, DivisionIntentType.TRADE_SPACE_FOR_TIME,
+                            nearestEnemyDiv.displayName, reason, now);
+                }
+                return false;
+            }
             DivisionState candidateFriend = (myGroup.mainEffortDivision != null && myGroup.mainEffortDivision != div)
                     ? myGroup.mainEffortDivision
                     : heavyFriendlyToScreen;
@@ -1553,16 +1606,23 @@ public class DivisionCommanderAI {
                 candidateFriend = otcCoverer;
             }
             boolean divIsHeavyLine = div.archetype != null && div.archetype.isHeavyLineArchetype();
+            boolean divIsLightOrDd = div.archetype != null
+                    && (div.archetype.isFrigateArchetype()
+                    || div.archetype.isDestroyerArchetype()
+                    || div.archetype.isLightSkirmisherArchetype())
+                    && div.totalFpStrength < 26f;
+            boolean candIsLightOrDd = candidateFriend != null && candidateFriend.archetype != null
+                    && (candidateFriend.archetype.isFrigateArchetype()
+                    || candidateFriend.archetype.isDestroyerArchetype()
+                    || candidateFriend.archetype.isLightSkirmisherArchetype());
             float divMaxAnvil = div.maxAnvilDurability > 100f ? div.maxAnvilDurability : div.maxEffectiveHp;
             float candLiveAnvil = candidateFriend != null
                     ? (candidateFriend.anvilDurability > 100f ? candidateFriend.anvilDurability : candidateFriend.totalEffectiveHp)
                     : 0f;
             boolean candTooLightForCover = candidateFriend != null
                     && ((candidateFriend.archetype != null && candidateFriend.archetype.isPhaseArchetype())
-                    || (divIsHeavyLine
-                    && (((candidateFriend.archetype != null && candidateFriend.archetype.isLightSkirmisherArchetype())
-                    && candLiveAnvil < divMaxAnvil * 0.75f)
-                    || candLiveAnvil < Math.min(85000f, divMaxAnvil * 0.55f)))
+                    || (!divIsLightOrDd && (candIsLightOrDd || candLiveAnvil < 38000f))
+                    || (divIsHeavyLine && candLiveAnvil < Math.min(85000f, divMaxAnvil * 0.55f))
                     || (!divIsHeavyLine && candLiveAnvil < divMaxAnvil * 0.50f));
             if (candidateFriend != null
                     && !candTooLightForCover
@@ -2347,6 +2407,14 @@ public class DivisionCommanderAI {
         }
 
         if (activeMission == DivisionMissionType.ENVELOPMENT && nearestEnemyDiv != null) {
+            if (div.archetype != null
+                    && div.archetype.isFrigateArchetype()
+                    && div.localForceRatio < 0.68f
+                    && div.localEnemyStrength >= 16f
+                    && shouldStandOffDueToTsfOvermatch(engine, div, nearestEnemyDiv, myGroup, now)) {
+                return applyTsfOvermatchResponse(
+                        engine, div, nearestEnemyDiv, myGroup, prevIntent, strikeCooldownElapsed, missionPhaseTag, now);
+            }
             float missileStrikeHorizon = 4600f * Math.max(1.0f, CombatPhysicsProfile.getWeaponRangeScale(engine) * 0.85f);
             if (strikeCooldownElapsed
                     && soloStrikeAllowed
@@ -2510,6 +2578,16 @@ public class DivisionCommanderAI {
         }
 
         // 11. Torpedo / Strike Division: Harassing torpedo attack or Time-on-Target strike (scaled with weapon envelope)
+        if (div.archetype != null
+                && div.archetype.isFrigateArchetype()
+                && nearestEnemyDiv != null
+                && div.localForceRatio < 0.68f
+                && div.localEnemyStrength >= 16f
+                && shouldStandOffDueToTsfOvermatch(engine, div, nearestEnemyDiv, myGroup, now)) {
+            applyTsfOvermatchResponse(
+                    engine, div, nearestEnemyDiv, myGroup, prevIntent, strikeCooldownElapsed, "", now);
+            return;
+        }
         float oppMissileHorizon = 4600f * Math.max(1.0f, CombatPhysicsProfile.getWeaponRangeScale(engine) * 0.85f);
         if (strikeCooldownElapsed
                 && soloStrikeAllowed
@@ -2692,6 +2770,7 @@ public class DivisionCommanderAI {
             commitIntent(engine, div, DivisionIntentType.TAKE_AND_HOLD,
                     uncapturedObj.getDisplayName(), "advancing without contact", now);
         } else {
+            DivisionIntentType oldFallbackIntent = div.currentIntent;
             div.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
             if (isPursuitBattle) {
                 computePursuitBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
@@ -2707,7 +2786,9 @@ public class DivisionCommanderAI {
                     div.stationPoint.set(div.centroid.x * 0.85f, div.centroid.y + scoutDirY);
                 }
             }
-            div.lastIntentChangeTime = now;
+            if (oldFallbackIntent != DivisionIntentType.CLOSE_AND_ENGAGE || div.lastIntentChangeTime <= 0f) {
+                div.lastIntentChangeTime = now;
+            }
         }
     }
 
@@ -2947,7 +3028,9 @@ public class DivisionCommanderAI {
                     if (task.hasStation) {
                         div.stationPoint.set(task.station);
                     }
-                    div.lastIntentChangeTime = now;
+                    if (div.currentIntent != prevIntent) {
+                        div.lastIntentChangeTime = now;
+                    }
                     DivisionCombatLog.logDivisionIntent(engine, div, target.displayName, "OTC: hold the line on the primary threat", now);
                     return true;
                 }
@@ -3043,7 +3126,9 @@ public class DivisionCommanderAI {
                 return false;
         }
 
-        div.lastIntentChangeTime = now;
+        if (div.currentIntent != prevIntent) {
+            div.lastIntentChangeTime = now;
+        }
         DivisionCombatLog.logDivisionIntent(engine, div, target != null ? target.displayName : "", reason, now);
         return true;
     }
@@ -3189,21 +3274,8 @@ public class DivisionCommanderAI {
         float dist = distance(div.centroid, ePos);
         div.targetEnemyDivision = target;
 
-        // 1. If strike missiles/torpedoes are ready and within strike horizon, harass from standoff rather than brawling!
-        if (div.hasMissileStrikeCapability
-                && div.usableStrikeAmmoCount > 0
-                && strikeCooldownElapsed
-                && div.avgFluxLevel < 0.52f
-                && dist <= 4200f) {
-            div.stationPoint.set(ePos);
-            if (prevIntent != DivisionIntentType.HARASSING_MISSILE_ATTACK) {
-                div.strikeCommittedTimestamp = now;
-            }
-            String reason = String.format("%sTSF ratio %.2fx, standoff strike", prefixTag, div.targetTsfRatio);
-            return commitIntent(engine, div, DivisionIntentType.HARASSING_MISSILE_ATTACK, target.displayName, reason, now);
-        }
-
-        // 2. If already inside the superior target's Space-dominated heavy gun envelope, Trade Space for Time to open range!
+        // 1. If already inside the superior target's Space-dominated heavy gun envelope, Trade Space for Time FIRST
+        // rather than diving toward ePos with a light missile salvo!
         float safeShadowFloor = Math.max(
                 Math.max(1080f, div.standoffRange),
                 Math.max(target.spaceDominatedRadius, target.avgEngageRange) + 220f);
@@ -3218,6 +3290,20 @@ public class DivisionCommanderAI {
             }
             String reason = String.format("%sTSF overmatch (%.2fx), opening range", prefixTag, div.targetTsfRatio);
             return commitIntent(engine, div, DivisionIntentType.TRADE_SPACE_FOR_TIME, target.displayName, reason, now);
+        }
+
+        // 2. If outside the heavy gun ring and strike missiles/torpedoes are ready within strike horizon, harass from standoff!
+        if (div.hasMissileStrikeCapability
+                && div.usableStrikeAmmoCount > 0
+                && strikeCooldownElapsed
+                && div.avgFluxLevel < 0.52f
+                && dist <= 4200f) {
+            div.stationPoint.set(ePos);
+            if (prevIntent != DivisionIntentType.HARASSING_MISSILE_ATTACK) {
+                div.strikeCommittedTimestamp = now;
+            }
+            String reason = String.format("%sTSF ratio %.2fx, standoff strike", prefixTag, div.targetTsfRatio);
+            return commitIntent(engine, div, DivisionIntentType.HARASSING_MISSILE_ATTACK, target.displayName, reason, now);
         }
 
         // 3. Otherwise shadow just outside the enemy's gun envelope, ready to pounce as soon as allies fix/flux it!

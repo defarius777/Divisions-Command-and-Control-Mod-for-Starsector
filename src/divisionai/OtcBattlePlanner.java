@@ -2591,7 +2591,12 @@ public class OtcBattlePlanner {
                 }
             }
 
-            boolean ventingIsWarshipLine = venting.archetype != null && !venting.archetype.isLightSkirmisherArchetype();
+            boolean ventingIsLightOrDd = venting.archetype != null
+                    && (venting.archetype.isFrigateArchetype()
+                    || venting.archetype.isDestroyerArchetype()
+                    || venting.archetype.isLightSkirmisherArchetype())
+                    && venting.totalFpStrength < 26f;
+            boolean ventingIsWarshipLine = !ventingIsLightOrDd;
             boolean ventingIsHeavyLine = venting.archetype != null && venting.archetype.isHeavyLineArchetype();
             float ventingMaxAnvil = venting.maxAnvilDurability > 100f ? venting.maxAnvilDurability : venting.maxEffectiveHp;
             DivisionState bestCover = null;
@@ -2601,12 +2606,18 @@ public class OtcBattlePlanner {
                 if (cand.archetype.isCarrierArchetype()
                         || cand.archetype.isPhaseArchetype()
                         || cand.archetype == DivisionArchetype.SERVICE_GROUP) continue;
-                // Anti-Meatshield Gate: never order fragile frigates/phase packs, standoff missile boats, or thin-skinned
-                // battlecruisers to step in front of a heavier division to tank gunfire!
-                if (ventingIsWarshipLine && (cand.archetype.isLightSkirmisherArchetype() || cand.archetype.isMissileArchetype())) {
+                // Anti-Meatshield Gate: never order Frigates, Destroyers, Phase packs, or Missile boats to step in front
+                // of Cruiser/Capital/Phase-Capital divisions (even when Phase ships have discounted static anvil mass)!
+                boolean candIsLightOrDd = cand.archetype.isFrigateArchetype()
+                        || cand.archetype.isDestroyerArchetype()
+                        || cand.archetype.isLightSkirmisherArchetype();
+                if (ventingIsWarshipLine && (candIsLightOrDd || cand.archetype.isMissileArchetype())) {
                     continue;
                 }
                 float candLiveAnvil = cand.anvilDurability > 100f ? cand.anvilDurability : cand.totalEffectiveHp;
+                if (ventingIsWarshipLine && candLiveAnvil < 38000f) {
+                    continue;
+                }
                 if (ventingIsHeavyLine && candLiveAnvil < Math.min(88000f, ventingMaxAnvil * 0.56f)) {
                     continue;
                 }

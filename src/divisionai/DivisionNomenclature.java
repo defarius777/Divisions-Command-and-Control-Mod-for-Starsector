@@ -111,11 +111,26 @@ public final class DivisionNomenclature {
         }
 
         java.util.Collection<String> hullMods = null;
+        String hullId = "";
+        String hullManufacturer = "";
         try {
             if (member != null && member.getVariant() != null) {
                 hullMods = member.getVariant().getHullMods();
             } else if (ship != null && ship.getVariant() != null) {
                 hullMods = ship.getVariant().getHullMods();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            com.fs.starfarer.api.combat.ShipHullSpecAPI hSpec = null;
+            if (member != null && member.getHullSpec() != null) {
+                hSpec = member.getHullSpec();
+            } else if (ship != null && ship.getHullSpec() != null) {
+                hSpec = ship.getHullSpec();
+            }
+            if (hSpec != null) {
+                if (hSpec.getHullId() != null) hullId = hSpec.getHullId().trim().toLowerCase(Locale.ROOT);
+                if (hSpec.getManufacturer() != null) hullManufacturer = hSpec.getManufacturer().trim().toLowerCase(Locale.ROOT);
             }
         } catch (Throwable ignored) {
         }
@@ -180,25 +195,57 @@ public final class DivisionNomenclature {
             return ConvergenceOrigin.ABYSSAL_LOCUS;
         }
 
-        // 8. Uploaded / Neural Imprint Cores (AoTD Project Charon Theta Core, KoL Project Elysia, RAT Neuro Core)
-        if ("theta_core".equals(coreId) || "zea_elysia_boss_core".equals(coreId) || "rat_neuro_core".equals(coreId)) {
+        // 8. Uploaded / Neural Imprint Cores (AoTD Project Charon Theta Core, KoL Project Elysia / Elysians, RAT Neuro Core)
+        if ("theta_core".equals(coreId)
+                || "zea_elysia_boss_core".equals(coreId)
+                || "rat_neuro_core".equals(coreId)
+                || "zea_elysians".equals(personFaction)
+                || "zea_elysians".equals(groupFaction)
+                || hullId.startsWith("zea_")
+                || hullManufacturer.contains("elysian")) {
             return ConvergenceOrigin.NEURAL_IMPRINT;
         }
 
-        // 9. Domain Explorarium Derelict Automated Warden
-        if ("derelict".equals(personFaction) || "derelict".equals(groupFaction)) {
+        // 9. Domain Explorarium / Old-Guard Derelict Automated Warden (incl. Onslaught Mk.I & Guardian automated dreadnoughts)
+        boolean isDerelictHull = hullId.startsWith("onslaught_mk")
+                || hullId.startsWith("derelict")
+                || "guardian".equals(hullId)
+                || "rampart".equals(hullId)
+                || "berserker".equals(hullId)
+                || "bastillon".equals(hullId)
+                || "warden".equals(hullId)
+                || "sentry".equals(hullId)
+                || "picket".equals(hullId)
+                || "defender".equals(hullId);
+        if ("derelict".equals(personFaction)
+                || "derelict".equals(groupFaction)
+                || isDerelictHull
+                || hullManufacturer.contains("explorarium")
+                || hullManufacturer.contains("domain")) {
             return ConvergenceOrigin.DERELICT_WARDEN;
         }
 
-        // 10. Tri-Tachyon / Remnant / Vanilla Alpha Core
-        if ("alpha_core".equals(coreId)
-                || "remnant".equals(personFaction) || "tritachyon".equals(personFaction)
+        // 10. Tri-Tachyon / Remnant Ordo Cogitator (strictly Tri-Tachyon / [REDACTED] Remnant hulls & factions,
+        // or headless core-only checks where no non-TT hull is present)
+        boolean isRemnantOrTriTachyonHull = hullManufacturer.contains("remnant")
+                || hullManufacturer.contains("tri-tachyon")
+                || "radiant".equals(hullId)
+                || "nova".equals(hullId)
+                || "brilliant".equals(hullId)
+                || "apex".equals(hullId)
+                || "fulgent".equals(hullId)
+                || "scintilla".equals(hullId)
+                || "glimmer".equals(hullId)
+                || "lumen".equals(hullId);
+        boolean hasNonRemnantHullContext = !hullId.isEmpty() && !isRemnantOrTriTachyonHull;
+        if ("remnant".equals(personFaction) || "tritachyon".equals(personFaction)
                 || "remnant".equals(groupFaction) || "tritachyon".equals(groupFaction)
-                || portrait.contains("portrait_ai2")) {
+                || isRemnantOrTriTachyonHull
+                || (!hasNonRemnantHullContext && ("alpha_core".equals(coreId) || portrait.contains("portrait_ai2")))) {
             return ConvergenceOrigin.REMNANT_COGITATOR;
         }
 
-        // 11. Any other modded Convergence AI core/hullmod
+        // 11. Any other modded Convergence AI core/hullmod or non-Tri-Tachyon flagship running an AI core
         return ConvergenceOrigin.GENERIC_CONVERGENCE;
     }
 
@@ -845,7 +892,19 @@ public final class DivisionNomenclature {
             return THREAT_OTC_TITLE;
         }
         if (group.nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_OTC_TITLE;
+            com.fs.starfarer.api.characters.PersonAPI otcPerson =
+                    (group.otc != null) ? group.otc.person : null;
+            com.fs.starfarer.api.combat.ShipAPI flag = group.activeFleetFlagship;
+            com.fs.starfarer.api.fleet.FleetMemberAPI flagMember =
+                    (flag != null) ? flag.getFleetMember() : null;
+            String grpFac = group.factionId != null ? group.factionId.trim().toLowerCase(Locale.ROOT) : "";
+            if ("derelict".equals(grpFac)) {
+                return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
+            }
+            if ("remnant".equals(grpFac)) {
+                return POST_AI_WAR_OTC_TITLE;
+            }
+            return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
         }
         boolean isPlayer = (group.side == 0 && !group.isAlliedAi);
         if (isPlayer) {
@@ -883,14 +942,25 @@ public final class DivisionNomenclature {
                 && !"Allied Fleet Command".equalsIgnoreCase(cmdrName)
                 && !"Allied Command".equalsIgnoreCase(cmdrName)
                 && !"Hostile Command".equalsIgnoreCase(cmdrName);
-        if ("remnant".equals(fId) || "derelict".equals(fId)) {
+        if ("remnant".equals(fId)) {
             return POST_AI_WAR_OTC_TITLE;
+        }
+        if ("derelict".equals(fId)) {
+            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
         }
         if ("threat".equals(fId)) {
             return THREAT_OTC_TITLE;
         }
         if ("dweller".equals(fId) || "omega".equals(fId)) {
             return ABYSSAL_ERROR_TEXT;
+        }
+        if (group.useConvergence) {
+            com.fs.starfarer.api.characters.PersonAPI otcPerson =
+                    (group.otc != null) ? group.otc.person : null;
+            com.fs.starfarer.api.combat.ShipAPI flag = group.activeFleetFlagship;
+            com.fs.starfarer.api.fleet.FleetMemberAPI flagMember =
+                    (flag != null) ? flag.getFleetMember() : null;
+            return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
         }
         if ("hegemony".equals(fId) || "ironshell".equals(fId)) {
             return "Hegemony Command";
@@ -921,6 +991,34 @@ public final class DivisionNomenclature {
         }
         if ("independent".equals(fId) || "mercenary".equals(fId) || "scavengers".equals(fId)) {
             return hasNamedCmdr ? cmdrName : (group.isAlliedAi ? "Allied Command" : "Independent Command");
+        }
+        // Modded factions (e.g. zea_elysians, uaf, scalartech): derive "<Faction> Command" from the live FactionAPI
+        // display name rather than inheriting "Luddic Command" / "Hegemony Command" from a heuristic basePreset!
+        if (!fId.isEmpty()) {
+            try {
+                if (com.fs.starfarer.api.Global.getSector() != null) {
+                    com.fs.starfarer.api.campaign.FactionAPI fac = com.fs.starfarer.api.Global.getSector().getFaction(fId);
+                    if (fac != null && fac.getDisplayName() != null && !fac.getDisplayName().trim().isEmpty()) {
+                        String disp = fac.getDisplayName().trim();
+                        if (disp.regionMatches(true, 0, "the ", 0, 4) && disp.length() > 4) {
+                            disp = disp.substring(4).trim();
+                        }
+                        if (disp.endsWith("ians") && disp.length() > 5) {
+                            disp = disp.substring(0, disp.length() - 1);
+                        }
+                        String lowerDisp = disp.toLowerCase(Locale.ROOT);
+                        if (lowerDisp.endsWith("command")
+                                || lowerDisp.endsWith("authority")
+                                || lowerDisp.endsWith("navarchy")
+                                || lowerDisp.endsWith("control")
+                                || lowerDisp.endsWith("warlord")) {
+                            return disp;
+                        }
+                        return disp + " Command";
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
         }
         FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(fId);
         if (attrs != null && attrs.basePreset != null && attrs.basePreset.defaultOtcTitle != null) {
