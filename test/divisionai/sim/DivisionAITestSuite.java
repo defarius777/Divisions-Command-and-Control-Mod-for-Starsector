@@ -121,6 +121,7 @@ public class DivisionAITestSuite {
         testAdvancedGunneryControlAndThirdPartyShipAiWrapperSuite();
         testZeroDpPhysicalTsfcAndElysianFreebooterRegression();
         testElysianPostBattleC2AndNomenclatureFixes();
+        testModernFullCombatPlugin60HzAndTournamentSmoke();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -428,7 +429,7 @@ public class DivisionAITestSuite {
      * Fire Distribution Only never repositions divisions after deployment.
      */
     private static void testFleetWideAdvanceFormationAndAuthority() {
-        System.out.println("\n--- Fleet-Wide Advance in Formation: Two-Axis Station Keeping & Authority ---");
+        System.out.println("\n--- Scenario 4b: Fleet-Wide Advance in Formation (Two-Axis Station Keeping & Authority) ---");
         CommanderProfile pCmdr = new CommanderProfile(null, "steady");
         CommanderProfile eCmdr = new CommanderProfile(null, "steady");
         BattleGroupState group = new BattleGroupState(0, pCmdr);
@@ -5807,7 +5808,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testPlayerPilotedFighterPostureCycleAndHudLabel() {
-        System.out.println("--- [Test] Player-Piloted 3-State Fighter Posture Cycle (Regroup -> Engage -> Division) & Native HUD Label ---");
+        System.out.println("--- Scenario 19: Player-Piloted 3-State Fighter Posture Cycle (Regroup -> Engage -> Division) & Native HUD Label ---");
         try {
             divisionai.VoidstrikeCoordinator.resetForNewBattle();
             CommanderProfile cmdr = new CommanderProfile(null, "steady");
@@ -6047,7 +6048,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testBattleScopedFightingStyleAndCampaignImmutability() {
-        System.out.println("\n--- Scenario 12: Battle-Scoped Fighting Style, Custom Axis Snapshot & Campaign Immutability ---");
+        System.out.println("\n--- Scenario 18a: Battle-Scoped Fighting Style, Custom Axis Snapshot & Campaign Immutability ---");
         divisionai.PermanentDivisionManager.FleetDoctrineConfig doc = divisionai.PermanentDivisionManager.getFleetDoctrine();
         OtcAuthority savedAuth = doc.getOtcAuthority();
         divisionai.PermanentDivisionManager.FleetWideFormation savedFw = doc.getFleetWideFormation();
@@ -6533,7 +6534,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testWarroomFighterWingCrashGuard() throws Exception {
-        System.out.println("\n--- Regression: Warroom Leaderless Fighter Wing UI Crash Guard (0.98a-RC8 H.advanceImpl NPE) ---");
+        System.out.println("\n--- Scenario 20: Warroom Leaderless Fighter Wing UI Crash Guard (0.98a-RC8 H.advanceImpl NPE) ---");
         final boolean[] f1Alive = {true};
         final boolean[] f2Alive = {true};
         final com.fs.starfarer.api.combat.ShipAPI[] wingLeaderRef = new com.fs.starfarer.api.combat.ShipAPI[1];
@@ -6693,7 +6694,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testAsteroidMiningNullAiAndSymbioticVoidCreatures() {
-        System.out.println("\n--- [Test] Asteroid Mining (wfpasm / Null-AI / Neutral) & Symbiotic Void Creatures (Pods / Packs / Non-Phase Defense) ---");
+        System.out.println("\n--- Scenario 21: Asteroid Mining (wfpasm / Null-AI / Neutral) & Symbiotic Void Creatures (Pods / Packs / Non-Phase Defense) ---");
 
         CommanderProfile pCmdr = new CommanderProfile(null, "steady");
         CommanderProfile enemyCmdr = new CommanderProfile(null, "aggressive");
@@ -6932,7 +6933,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testPreCombatConductOfBattleInstantiationAndFactionDoctrines() {
-        System.out.println("\n--- [Test] Hybrid Pre-Combat Conduct of Battle Instantiator & Faction Doctrine Profiles ---");
+        System.out.println("\n--- Scenario 22: Hybrid Pre-Combat Conduct of Battle Instantiator & Faction Doctrine Profiles ---");
 
         CommanderProfile cmdr = new CommanderProfile(null, "steady");
 
@@ -7060,7 +7061,7 @@ public class DivisionAITestSuite {
     }
 
     private static void testTestingLogForensicsOpenFlotillaStickyCapVentAndDisambig() {
-        System.out.println("\n--- [Test] Testing-Log Forensics: Open Flotilla Cruiser Lead, Sticky CAP, Superiority Vent Guard & Cross-Side Disambiguation ---");
+        System.out.println("\n--- Scenario 23: Testing-Log Forensics (Open Flotilla Cruiser Lead, Sticky CAP, Superiority Vent Guard & Cross-Side Disambiguation) ---");
         CommanderProfile pCmdr = new CommanderProfile(null, "steady");
         CommanderProfile eCmdr = new CommanderProfile(null, "steady");
 
@@ -12473,7 +12474,7 @@ public class DivisionAITestSuite {
      *  6. Upstream mod `AdmiralPluginDelegate` chaining (`ShipMasterySystem` beacon boss) + stateful circuit breaker.
      */
     private static void testDeploymentSoftLockHardeningAndRc9Compatibility() {
-        System.out.println("\n--- Deployment Anti-Soft-Lock Hardening & Starsector 0.98.5a-RC9 Compatibility ---");
+        System.out.println("\n--- Scenario 45b: Deployment Anti-Soft-Lock Hardening & Starsector 0.98.5a-RC9 Compatibility ---");
         try {
             divisionai.DivisionDeploymentPlanner.resetForNewBattle();
 
@@ -13852,7 +13853,7 @@ public class DivisionAITestSuite {
                         "eligible=%b, subRejected=%b, dynPortrait=%b, origins=%b, aspect=[def=%.2f,wide=%.2f]",
                         moddedEligibleOk, subAlphaRejectedOk, dynamicPortraitsOk, originsOk, defaultAspect, wideAspect));
 
-        // --- Scenario 50: BattleMusicControlMode (Auto / Always Division AI / Vanilla or Music Mods) & External Music Handoff ---
+        // --- Scenario 48b: BattleMusicControlMode (Auto / Always Division AI / Vanilla or Music Mods) & External Music Handoff ---
         testBattleMusicControlModesAndExternalModHandoff();
     }
 
@@ -14481,13 +14482,11 @@ public class DivisionAITestSuite {
         eAzazel2.location.set(260f, 60f);
         elysianFrig.location.set(-600f, 3200f);
         eBat1.engagementLevel = 0f;
+        divisionai.BattlefieldFirepowerEvaluator.updateBattlefieldRoses(arena.engineProxy, 54.0f);
         divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
         divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
         eBat1.engagementLevel = 0f;
         pGroup.strikePlan = null;
-        strikeFrig2.localEnemyStrength = 95f;
-        strikeFrig2.localFriendlyStrength = 18f;
-        strikeFrig2.localForceRatio = 0.19f;
         strikeFrig2.otcOrder.clear();
         strikeFrig2.intentCommitUntil = -100f;
         strikeFrig2.lastIntentEvaluatedTime = -100f;
@@ -14496,25 +14495,25 @@ public class DivisionAITestSuite {
                 && Math.abs(afterUnchangedRefreshTime - 50.0f) < 1e-3f
                 && strikeFrig2.rapidFlipAuditCount == 0
                 && strikeFrig2.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
-                && strikeFrig2.intentCommitUntil >= 56.4f;
+                && strikeFrig2.intentCommitUntil >= 56.4f
+                && strikeFrig2.localEnemyStrength > 40f
+                && strikeFrig2.localForceRatio < 0.65f;
 
         // --- Fix 3: Low-flux (6% intact and 24% bruised loneFrigateOvermatched) pickets choose TRADE_SPACE_FOR_TIME, NOT HAUL_OUT_TO_VENT ---
-        // Place ESS Azazel in eGroup's northern rear (-600, +1600) and ESS Vigil at (-600, -400) facing Battle Div 1 (-600, -1150)
-        // north of all pGroup units so ESS Vigil has an unobstructed northern retreat lane (not encircled)!
+        // Place ESS Azazel in eGroup's northern rear (-600, +3200 outside 2300u local grid) and ESS Vigil at (-600, -400)
+        // facing Battle Div 1 (-600, -1150) north of all pGroup units so ESS Vigil's live getAllObjectGrid() ratio is genuinely overmatched!
         onsMk1.location.set(-600f, -1150f);
-        brawler1.location.set(160f, -1450f);
-        brawler2.location.set(220f, -1460f);
-        eAzazel.location.set(-600f, 1600f);
-        eAzazel2.location.set(-450f, 1620f);
+        brawler1.location.set(-350f, -1250f);
+        brawler2.location.set(-280f, -1260f);
+        eAzazel.location.set(-600f, 3200f);
+        eAzazel2.location.set(-450f, 3220f);
         elysianFrig.location.set(-600f, -400f);
         elysianFrig.fluxLevel = 0.06f;
         elysianFrig.hullLevel = 1.00f;
+        divisionai.BattlefieldFirepowerEvaluator.updateBattlefieldRoses(arena.engineProxy, 60.0f);
         divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
         divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
         battleDiv1.engagementLevel = 0f;
-        ePicket.localEnemyStrength = 95f;
-        ePicket.localFriendlyStrength = 19f;
-        ePicket.localForceRatio = 0.20f;
         ePicket.otcOrder.clear();
         ePicket.intentCommitUntil = -100f;
         ePicket.lastIntentEvaluatedTime = -100f;
@@ -14523,11 +14522,9 @@ public class DivisionAITestSuite {
 
         elysianFrig.fluxLevel = 0.24f;
         elysianFrig.hullLevel = 0.70f; // triggers loneFrigateOvermatched inside trySelectWithdrawalOrVentIntent!
+        divisionai.BattlefieldFirepowerEvaluator.updateBattlefieldRoses(arena.engineProxy, 64.0f);
         divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
         battleDiv1.engagementLevel = 0f;
-        ePicket.localEnemyStrength = 95f;
-        ePicket.localFriendlyStrength = 19f;
-        ePicket.localForceRatio = 0.20f;
         ePicket.intentCommitUntil = -100f;
         ePicket.lastIntentEvaluatedTime = -100f;
         divisionai.DivisionCommanderAI.evaluateAndExecuteDivisions(arena.engineProxy, eGroup, pGroup, 64.0f);
@@ -14613,6 +14610,185 @@ public class DivisionAITestSuite {
                         strikeFrig2.rapidFlipAuditCount, firstChangeTime, afterUnchangedRefreshTime, strikeFrig2.currentIntent,
                         picketIntentAt6Pct, picketIntentAt25Pct,
                         onsMk1PlayerOtcTitle, radiantPlayerOtcTitle, midlineAlphaCoreTitle, elysianConvTitle, elysianHumanTitle));
+    }
+
+    /**
+     * Scenario 51: End-to-End 60 Hz DivisionAICombatPlugin Pipeline (4-Frame Staggered C2,
+     * ShipCaptainAI Seam, Spatial Grid Telemetry, TSFC Envelopes & Battle Summary) +
+     * Deterministic OrganizationTournamentRunner Matched-Seed Smoke Gate.
+     */
+    private static void testModernFullCombatPlugin60HzAndTournamentSmoke() {
+        System.out.println("\n[Scenario 51] End-to-End 60 Hz DivisionAICombatPlugin Pipeline & Tournament Smoke Gate");
+
+        List<divisionai.PermanentDivisionManager.PermanentDivisionSpec> savedSpecs =
+                new ArrayList<>(divisionai.PermanentDivisionManager.getPermanentDivisions());
+        try {
+            divisionai.PermanentDivisionManager.clearAllDivisions();
+            divisionai.PermanentDivisionManager.PermanentDivisionSpec pSpec =
+                    new divisionai.PermanentDivisionManager.PermanentDivisionSpec(
+                            "plug_div_1", "Battle Div 1", DivisionArchetype.BATTLESHIP_DIVISION);
+            pSpec.memberIds.add("plug_p_bb1");
+            pSpec.memberIds.add("plug_p_ca1");
+            pSpec.flagshipMemberId = "plug_p_bb1";
+            divisionai.PermanentDivisionManager.getPermanentDivisions().add(pSpec);
+
+            CommanderProfile dummy = new CommanderProfile(null, "steady");
+            SimArena arena = new SimArena(
+                    "51_full_combat_plugin_60hz",
+                    "End-to-end 60 Hz DivisionAICombatPlugin staggered C2 & summary verification",
+                    new BattleGroupState(0, dummy),
+                    new BattleGroupState(1, dummy));
+            arena.allowOverloadInStepPhysics = true;
+
+            DivisionState scratchP = new DivisionState("sc_p", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "tmp", dummy);
+            DivisionState scratchA = new DivisionState("sc_a", 0, 1, DivisionArchetype.CRUISER_DIVISION, "tmpA", dummy);
+            DivisionState scratchE = new DivisionState("sc_e", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "tmpE", dummy);
+
+            SimShipState pBb = spawnDetailedTestShip(arena, scratchP,
+                    "plug_p_bb1", "HSS Invictus", "onslaught", HullSize.CAPITAL_SHIP,
+                    -220f, -1500f, 55f, 1450f, 4, 0,
+                    22000f, 1750f, 20000f, 850f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 210f, 0.78f, 1200f);
+            SimShipState pCa = spawnDetailedTestShip(arena, scratchP,
+                    "plug_p_ca1", "HSS Steadfast", "dominator", HullSize.CRUISER,
+                    220f, -1550f, 65f, 1300f, 4, 0,
+                    13500f, 1300f, 12000f, 550f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.FRONT, 210f, 0.82f, 920f);
+            SimShipState aCa = spawnDetailedTestShip(arena, scratchA,
+                    "plug_a_ca1", "ASS Valiant", "eagle", HullSize.CRUISER,
+                    900f, -1500f, 78f, 1350f, 2, 0,
+                    11000f, 1000f, 11500f, 520f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 210f, 0.85f, 820f);
+            aCa.isAlly = true;
+
+            SimShipState eBb = spawnDetailedTestShip(arena, scratchE,
+                    "plug_e_bb1", "OPS Tyrant", "onslaught", HullSize.CAPITAL_SHIP,
+                    -180f, 850f, 55f, 1450f, 4, 0,
+                    22000f, 1750f, 20000f, 850f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 210f, 0.78f, 1200f);
+            SimShipState eCa = spawnDetailedTestShip(arena, scratchE,
+                    "plug_e_ca1", "OPS Talon", "eagle", HullSize.CRUISER,
+                    240f, 920f, 78f, 1350f, 2, 0,
+                    11000f, 1000f, 11500f, 520f, com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI, 210f, 0.85f, 820f);
+
+            com.fs.starfarer.api.combat.ShipAIPlugin baseMockAi =
+                    (com.fs.starfarer.api.combat.ShipAIPlugin) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.ShipAIPlugin.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.ShipAIPlugin.class},
+                            (p, m, a) -> {
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0f;
+                                return null;
+                            });
+            float[] shipDp = {40f, 25f, 22f, 40f, 22f};
+            SimShipState[] allSpawned = {pBb, pCa, aCa, eBb, eCa};
+            for (int i = 0; i < allSpawned.length; i++) {
+                final SimShipState st = allSpawned[i];
+                final float dpVal = shipDp[i];
+                st.shipAI = baseMockAi;
+                st.fleetMemberOverride = (com.fs.starfarer.api.fleet.FleetMemberAPI) Proxy.newProxyInstance(
+                        com.fs.starfarer.api.fleet.FleetMemberAPI.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getId".equals(mn)) return st.id;
+                            if ("getShipName".equals(mn)) return st.name;
+                            if ("getHullSpec".equals(mn)) return st.proxy.getHullSpec();
+                            if ("getDeploymentPointsCost".equals(mn) || "getUnmodifiedDeploymentPointsCost".equals(mn)) {
+                                return dpVal;
+                            }
+                            if ("isCapital".equals(mn)) return st.hullSize == HullSize.CAPITAL_SHIP;
+                            if ("isCruiser".equals(mn)) return st.hullSize == HullSize.CRUISER;
+                            if ("isAlly".equals(mn)) return st.isAlly;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+            }
+
+            divisionai.DivisionAICombatPlugin plugin = new divisionai.DivisionAICombatPlugin();
+            plugin.init(arena.engineProxy);
+
+            final float dt = 1f / 60f;
+            for (int frame = 0; frame < 240; frame++) {
+                plugin.advance(dt, java.util.Collections.emptyList());
+                arena.stepPhysics(dt);
+                arena.elapsedTime += dt;
+            }
+
+            BattleGroupState livePlayerGroup = plugin.getPlayerGroup();
+            boolean playerDivSynced = livePlayerGroup != null
+                    && livePlayerGroup.divisions.size() == 1
+                    && livePlayerGroup.divisions.get(0).members.size() == 2;
+            DivisionState livePDiv = playerDivSynced ? livePlayerGroup.divisions.get(0) : null;
+            boolean captainAiWrapped = pBb.shipAI != baseMockAi
+                    && pCa.shipAI != baseMockAi
+                    && eBb.shipAI != baseMockAi;
+            boolean gridAndTsfcInitialized = livePDiv != null
+                    && livePDiv.localEnemyStrength > 20f
+                    && livePDiv.localForceRatio > 0.10f
+                    && livePDiv.directionalSpaceInitialized
+                    && livePDiv.effectiveTimeRadius > 100f
+                    && livePDiv.spaceDominatedRadius > 100f;
+
+            // Destroy enemy cruiser and trigger combat-over summary emission
+            eCa.alive = false;
+            for (int frame = 0; frame < 40; frame++) {
+                plugin.advance(dt, java.util.Collections.emptyList());
+                arena.elapsedTime += dt;
+            }
+            arena.combatOver = true;
+            arena.winnerSide = 0;
+            plugin.advance(dt, java.util.Collections.emptyList());
+
+            java.lang.reflect.Field loggedField =
+                    divisionai.DivisionAICombatPlugin.class.getDeclaredField("loggedBattleSummary");
+            loggedField.setAccessible(true);
+            java.lang.reflect.Field dpField =
+                    divisionai.DivisionAICombatPlugin.class.getDeclaredField("cachedSummaryDp");
+            dpField.setAccessible(true);
+            boolean loggedSummary = (Boolean) loggedField.get(plugin);
+            float[] cachedDp = (float[]) dpField.get(plugin);
+            boolean summaryDpAccurate = loggedSummary
+                    && Math.abs(cachedDp[0] - 87f) < 1.0f // 40 + 25 + 22 surviving side 0 DP
+                    && Math.abs(cachedDp[3] - 40f) < 1.0f // 40 surviving side 1 DP
+                    && Math.abs(cachedDp[4] - 22f) < 1.0f; // 22 destroyed side 1 DP
+
+            // Run matched-seed OrganizationTournamentRunner smoke gate (Human OTC & Convergence OTC vs NONE opfor)
+            OrganizationTournamentRunner.BattleOutcome humanTourney =
+                    OrganizationTournamentRunner.runSingleBattle(
+                            divisionai.FactionLibrary.OrganizationRating.PERFECT,
+                            divisionai.FactionLibrary.OrganizationRating.NONE,
+                            false, false, 1194L);
+            OrganizationTournamentRunner.BattleOutcome convTourney =
+                    OrganizationTournamentRunner.runSingleBattle(
+                            divisionai.FactionLibrary.OrganizationRating.PERFECT,
+                            divisionai.FactionLibrary.OrganizationRating.NONE,
+                            true, false, 1194L);
+            boolean tourneySmokeOk = humanTourney.winnerSide == 0
+                    && humanTourney.side0SurvivingFp >= 80f
+                    && convTourney.winnerSide == 0
+                    && convTourney.side0SurvivingFp >= 80f;
+
+            check(playerDivSynced && captainAiWrapped && gridAndTsfcInitialized && summaryDpAccurate && tourneySmokeOk,
+                    "Modern 60 Hz DivisionAICombatPlugin Pipeline (Staggered C2, ShipCaptainAI, Grid Telemetry, TSFC & Summary) + Tournament Smoke Gate",
+                    String.format(Locale.ROOT,
+                            "pDiv=%b, capWrap=%b, gridTsfc=%b(lfr=%.2f,tR=%.0f,sR=%.0f), summary=%b(surv=%.0f,eLost=%.0f), tourney=[hum:%d(%.0fFP),conv:%d(%.0fFP)]",
+                            playerDivSynced, captainAiWrapped, gridAndTsfcInitialized,
+                            livePDiv != null ? livePDiv.localForceRatio : -1f,
+                            livePDiv != null ? livePDiv.effectiveTimeRadius : -1f,
+                            livePDiv != null ? livePDiv.spaceDominatedRadius : -1f,
+                            summaryDpAccurate, cachedDp[0], cachedDp[4],
+                            humanTourney.winnerSide, humanTourney.side0SurvivingFp,
+                            convTourney.winnerSide, convTourney.side0SurvivingFp));
+        } catch (Exception ex) {
+            check(false,
+                    "Modern 60 Hz DivisionAICombatPlugin Pipeline (Staggered C2, ShipCaptainAI, Grid Telemetry, TSFC & Summary) + Tournament Smoke Gate",
+                    "Exception: " + ex);
+        } finally {
+            divisionai.PermanentDivisionManager.clearAllDivisions();
+            divisionai.PermanentDivisionManager.getPermanentDivisions().addAll(savedSpecs);
+        }
     }
 
     private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(

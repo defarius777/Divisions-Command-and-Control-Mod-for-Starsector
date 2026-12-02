@@ -121,56 +121,56 @@ public class OrganizationTournamentRunner {
 
     private static List<ShipSpecTemplate> buildIdentical20ShipFleetTemplate() {
         List<ShipSpecTemplate> list = new ArrayList<>(20);
-        // Div 0: Battle Div 1 (2 Battleships, 50 FP) - Center Vanguard
-        list.add(new ShipSpecTemplate("BB1", "Onslaught", HullSize.CAPITAL_SHIP, 25f, 55f, 1050f, 8, 0,
+        // Div 0: Battle Div 1 (2 Battleships, 50 FP) - Center Vanguard (ITU-equipped Starsector capital ranges)
+        list.add(new ShipSpecTemplate("BB1", "Onslaught", HullSize.CAPITAL_SHIP, 25f, 55f, 1520f, 8, 0,
                 DivisionArchetype.BATTLESHIP_DIVISION, 0, -240f, 0f));
-        list.add(new ShipSpecTemplate("BB2", "Conquest", HullSize.CAPITAL_SHIP, 25f, 65f, 1150f, 10, 0,
+        list.add(new ShipSpecTemplate("BB2", "Conquest", HullSize.CAPITAL_SHIP, 25f, 65f, 1650f, 10, 0,
                 DivisionArchetype.BATTLESHIP_DIVISION, 0, 240f, 0f));
 
-        // Div 1: Line Cruiser Div 1 (4 Line Cruisers, 48 FP) - Center Battle Line
-        list.add(new ShipSpecTemplate("CA1", "Dominator", HullSize.CRUISER, 12f, 68f, 950f, 6, 0,
+        // Div 1: Line Cruiser Div 1 (4 Line Cruisers, 48 FP) - Center Battle Line (ITU cruiser ranges)
+        list.add(new ShipSpecTemplate("CA1", "Dominator", HullSize.CRUISER, 12f, 68f, 1320f, 6, 0,
                 DivisionArchetype.CRUISER_DIVISION, 1, -1080f, -60f));
-        list.add(new ShipSpecTemplate("CA2", "Eagle", HullSize.CRUISER, 12f, 78f, 1000f, 4, 0,
+        list.add(new ShipSpecTemplate("CA2", "Eagle", HullSize.CRUISER, 12f, 78f, 1380f, 4, 0,
                 DivisionArchetype.CRUISER_DIVISION, 1, -720f, -60f));
-        list.add(new ShipSpecTemplate("CA3", "Eagle", HullSize.CRUISER, 12f, 78f, 1000f, 4, 0,
+        list.add(new ShipSpecTemplate("CA3", "Eagle", HullSize.CRUISER, 12f, 78f, 1380f, 4, 0,
                 DivisionArchetype.CRUISER_DIVISION, 1, 720f, -60f));
-        list.add(new ShipSpecTemplate("CA4", "Dominator", HullSize.CRUISER, 12f, 68f, 950f, 6, 0,
+        list.add(new ShipSpecTemplate("CA4", "Dominator", HullSize.CRUISER, 12f, 68f, 1320f, 6, 0,
                 DivisionArchetype.CRUISER_DIVISION, 1, 1080f, -60f));
 
         // Div 2: Carrier Div 1 (2 Cruisers w/ 3 Fighter Bays, 30 FP) - Rear Support
-        list.add(new ShipSpecTemplate("CV1", "Heron", HullSize.CRUISER, 15f, 75f, 1450f, 0, 3,
+        list.add(new ShipSpecTemplate("CV1", "Heron", HullSize.CRUISER, 15f, 75f, 1850f, 0, 3,
                 DivisionArchetype.LIGHT_CARRIER_DIVISION, 2, -380f, -480f));
-        list.add(new ShipSpecTemplate("CV2", "Mora", HullSize.CRUISER, 15f, 62f, 1400f, 4, 3,
+        list.add(new ShipSpecTemplate("CV2", "Mora", HullSize.CRUISER, 15f, 62f, 1750f, 4, 3,
                 DivisionArchetype.LIGHT_CARRIER_DIVISION, 2, 380f, -480f));
 
         // Div 3: Missile Cruiser Div 1 (4 Missile/Strike Cruisers, 44 FP) - Standoff Support
-        list.add(new ShipSpecTemplate("MC1", "Gryphon", HullSize.CRUISER, 11f, 75f, 1180f, 16, 0,
+        list.add(new ShipSpecTemplate("MC1", "Gryphon", HullSize.CRUISER, 11f, 75f, 1550f, 16, 0,
                 DivisionArchetype.MISSILE_CRUISER_DIVISION, 3, -1480f, -220f));
-        list.add(new ShipSpecTemplate("MC2", "Falcon", HullSize.CRUISER, 11f, 95f, 980f, 10, 0,
+        list.add(new ShipSpecTemplate("MC2", "Falcon", HullSize.CRUISER, 11f, 95f, 1300f, 10, 0,
                 DivisionArchetype.MISSILE_CRUISER_DIVISION, 3, -1160f, -220f));
-        list.add(new ShipSpecTemplate("MC3", "Falcon", HullSize.CRUISER, 11f, 95f, 980f, 10, 0,
+        list.add(new ShipSpecTemplate("MC3", "Falcon", HullSize.CRUISER, 11f, 95f, 1300f, 10, 0,
                 DivisionArchetype.MISSILE_CRUISER_DIVISION, 3, 1160f, -220f));
-        list.add(new ShipSpecTemplate("MC4", "Gryphon", HullSize.CRUISER, 11f, 75f, 1180f, 16, 0,
+        list.add(new ShipSpecTemplate("MC4", "Gryphon", HullSize.CRUISER, 11f, 75f, 1550f, 16, 0,
                 DivisionArchetype.MISSILE_CRUISER_DIVISION, 3, 1480f, -220f));
 
         // Div 4: Destroyer Div 1 (4 Escort Destroyers, 28 FP) - Forward Screen
-        list.add(new ShipSpecTemplate("DD1", "Hammerhead", HullSize.DESTROYER, 7f, 98f, 820f, 6, 0,
+        list.add(new ShipSpecTemplate("DD1", "Hammerhead", HullSize.DESTROYER, 7f, 98f, 1060f, 6, 0,
                 DivisionArchetype.DESTROYER_DIVISION, 4, -620f, 200f));
-        list.add(new ShipSpecTemplate("DD2", "Enforcer", HullSize.DESTROYER, 7f, 84f, 800f, 8, 0,
+        list.add(new ShipSpecTemplate("DD2", "Enforcer", HullSize.DESTROYER, 7f, 84f, 1020f, 8, 0,
                 DivisionArchetype.DESTROYER_DIVISION, 4, -200f, 200f));
-        list.add(new ShipSpecTemplate("DD3", "Enforcer", HullSize.DESTROYER, 7f, 84f, 800f, 8, 0,
+        list.add(new ShipSpecTemplate("DD3", "Enforcer", HullSize.DESTROYER, 7f, 84f, 1020f, 8, 0,
                 DivisionArchetype.DESTROYER_DIVISION, 4, 200f, 200f));
-        list.add(new ShipSpecTemplate("DD4", "Hammerhead", HullSize.DESTROYER, 7f, 98f, 820f, 6, 0,
+        list.add(new ShipSpecTemplate("DD4", "Hammerhead", HullSize.DESTROYER, 7f, 98f, 1060f, 6, 0,
                 DivisionArchetype.DESTROYER_DIVISION, 4, 620f, 200f));
 
         // Div 5: Frigate Div 1 (4 Fast Flankers, 16 FP) - Outer Wings
-        list.add(new ShipSpecTemplate("FF1", "Wolf", HullSize.FRIGATE, 4f, 138f, 680f, 4, 0,
+        list.add(new ShipSpecTemplate("FF1", "Wolf", HullSize.FRIGATE, 4f, 138f, 860f, 4, 0,
                 DivisionArchetype.FRIGATE_DIVISION, 5, -1850f, 160f));
-        list.add(new ShipSpecTemplate("FF2", "Lasher", HullSize.FRIGATE, 4f, 126f, 700f, 4, 0,
+        list.add(new ShipSpecTemplate("FF2", "Lasher", HullSize.FRIGATE, 4f, 126f, 880f, 4, 0,
                 DivisionArchetype.FRIGATE_DIVISION, 5, -1580f, 160f));
-        list.add(new ShipSpecTemplate("FF3", "Lasher", HullSize.FRIGATE, 4f, 126f, 700f, 4, 0,
+        list.add(new ShipSpecTemplate("FF3", "Lasher", HullSize.FRIGATE, 4f, 126f, 880f, 4, 0,
                 DivisionArchetype.FRIGATE_DIVISION, 5, 1580f, 160f));
-        list.add(new ShipSpecTemplate("FF4", "Wolf", HullSize.FRIGATE, 4f, 138f, 680f, 4, 0,
+        list.add(new ShipSpecTemplate("FF4", "Wolf", HullSize.FRIGATE, 4f, 138f, 860f, 4, 0,
                 DivisionArchetype.FRIGATE_DIVISION, 5, 1850f, 160f));
 
         return list;
@@ -204,9 +204,11 @@ public class OrganizationTournamentRunner {
     private static void configureGroupDoctrine(BattleGroupState group, boolean convergence) {
         group.useConvergence = convergence;
         group.forceConvergenceOverride = convergence;
-        group.authority = convergence ? OtcAuthority.POSITIVE_CONTROL : OtcAuthority.COMMAND_BY_DIRECTION;
-        group.fleetWideFormation = convergence ? FleetWideFormation.CRESCENT_HORNS : FleetWideFormation.GRAND_WEDGE_SPEARHEAD;
-        group.multiDivisionSetpieceDoctrine = convergence ? MultiDivisionSetpiece.CONVERGENCE_KILL_BOX : MultiDivisionSetpiece.HAMMER_AND_ANVIL;
+        group.authority = OtcAuthority.COMMAND_BY_DIRECTION;
+        group.fleetWideFormation = FleetWideFormation.GRAND_WEDGE_SPEARHEAD;
+        group.multiDivisionSetpieceDoctrine = convergence
+                ? MultiDivisionSetpiece.CONVERGENCE_KILL_BOX
+                : MultiDivisionSetpiece.HAMMER_AND_ANVIL;
         group.missionContext = MissionContextType.FLEET_ACTION;
         group.plays.clear();
         group.plays.add(OtcPlay.LINE_AND_FIRE_DISTRIBUTION);
@@ -218,6 +220,7 @@ public class OrganizationTournamentRunner {
     private static void configureDivisionDoctrine(DivisionState div, boolean convergence) {
         div.useConvergence = convergence;
         div.forceConvergenceOverride = convergence;
+        float avgEng = Math.max(800f, div.avgEngageRange);
         switch (div.archetype) {
             case BATTLESHIP_DIVISION:
                 div.openingMission = DivisionMissionType.CLOSE_ACTION;
@@ -225,9 +228,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.VAN;
                 div.doctrinalFormation = DivisionFormation.FORWARD_WEDGE;
                 div.activeFormation = DivisionFormation.FORWARD_WEDGE;
-                div.standoffRange = 760f;
-                div.stationSpacing = 480f;
-                div.divisionInterval = 1000f;
+                div.standoffRange = avgEng * 0.72f;
+                div.stationSpacing = 520f;
+                div.divisionInterval = 1050f;
                 break;
             case CRUISER_DIVISION:
                 div.openingMission = DivisionMissionType.CLOSE_ACTION;
@@ -235,9 +238,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.CENTER;
                 div.doctrinalFormation = DivisionFormation.LINE_ABREAST;
                 div.activeFormation = DivisionFormation.LINE_ABREAST;
-                div.standoffRange = 780f;
-                div.stationSpacing = 440f;
-                div.divisionInterval = 920f;
+                div.standoffRange = avgEng * 0.76f;
+                div.stationSpacing = 460f;
+                div.divisionInterval = 960f;
                 break;
             case LIGHT_CARRIER_DIVISION:
                 div.openingMission = DivisionMissionType.ARMED_RECONNAISSANCE;
@@ -245,9 +248,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.REAR;
                 div.doctrinalFormation = DivisionFormation.LINE_ABREAST;
                 div.activeFormation = DivisionFormation.LINE_ABREAST;
-                div.standoffRange = 1380f;
-                div.stationSpacing = 480f;
-                div.divisionInterval = 1100f;
+                div.standoffRange = avgEng * 0.92f;
+                div.stationSpacing = 500f;
+                div.divisionInterval = 1120f;
                 break;
             case MISSILE_CRUISER_DIVISION:
                 div.openingMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
@@ -255,9 +258,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.CENTER;
                 div.doctrinalFormation = DivisionFormation.LINE_ABREAST;
                 div.activeFormation = DivisionFormation.LINE_ABREAST;
-                div.standoffRange = 1020f;
-                div.stationSpacing = 450f;
-                div.divisionInterval = 960f;
+                div.standoffRange = avgEng * 0.84f;
+                div.stationSpacing = 470f;
+                div.divisionInterval = 980f;
                 break;
             case DESTROYER_DIVISION:
                 div.openingMission = DivisionMissionType.SCREEN;
@@ -265,9 +268,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.CENTER;
                 div.doctrinalFormation = DivisionFormation.FORWARD_SEMICIRCLE;
                 div.activeFormation = DivisionFormation.FORWARD_SEMICIRCLE;
-                div.standoffRange = 740f;
-                div.stationSpacing = 380f;
-                div.divisionInterval = 860f;
+                div.standoffRange = avgEng * 0.76f;
+                div.stationSpacing = 390f;
+                div.divisionInterval = 880f;
                 break;
             case FRIGATE_DIVISION:
             default:
@@ -276,9 +279,9 @@ public class OrganizationTournamentRunner {
                 div.lineStation = LineStation.VAN;
                 div.doctrinalFormation = DivisionFormation.FORWARD_SEMICIRCLE;
                 div.activeFormation = DivisionFormation.FORWARD_SEMICIRCLE;
-                div.standoffRange = 660f;
-                div.stationSpacing = 340f;
-                div.divisionInterval = 800f;
+                div.standoffRange = avgEng * 0.78f;
+                div.stationSpacing = 350f;
+                div.divisionInterval = 820f;
                 break;
         }
         div.stationKeepingRadius = DivisionAutoFormer.computeStationKeepingRadius(
@@ -391,7 +394,8 @@ public class OrganizationTournamentRunner {
                 pruneDeadDivisionMembers(group1);
 
                 // Alternate which side's AI runs first so neither OTC systematically reacts to fresher shared state.
-                BattlefieldFirepowerEvaluator.updateBattlefieldRoses(arena.engineProxy, now);
+                BattlefieldFirepowerEvaluator.snapshotGroupDivisionKeyframesBeforeUpdate(
+                        arena.engineProxy, now, group0, null, group1);
                 boolean side0First = ((step / 2) % 2) == 0;
                 BattleGroupState[] order = side0First ? new BattleGroupState[]{group0, group1} : new BattleGroupState[]{group1, group0};
                 for (BattleGroupState g : order) {
@@ -399,6 +403,9 @@ public class OrganizationTournamentRunner {
                 }
                 rebuildOpposingView(arena, group0, viewOf0For1, contactPool0, 0);
                 rebuildOpposingView(arena, group1, viewOf1For0, contactPool1, 1);
+                BattlefieldFirepowerEvaluator.setActiveOpposingViews(viewOf1For0, viewOf0For1);
+                BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                        arena.engineProxy, now, group0, null, group1, viewOf1For0, viewOf0For1);
                 for (BattleGroupState g : order) {
                     if (vanillaOnlySide[g.side]) continue;
                     BattleGroupState enemyView = (g == group0) ? viewOf1For0 : viewOf0For1;
@@ -421,7 +428,10 @@ public class OrganizationTournamentRunner {
                         OtcAI.applyFleetIndependentCommands(arena.engineProxy, g, enemyView, now);
                     }
                 }
+                BattlefieldFirepowerEvaluator.refreshConvergenceTargetsAndWatermarksAfterC2(
+                        arena.engineProxy, now, group0, null, group1);
             }
+            divisionai.ShipSystemCoordinator.advanceEveryFrame(arena.engineProxy, group0, null, group1, now);
 
             CUR_T = now;
             if (TRACE1 && step % 20 == 0 && now <= 70f) {
@@ -523,7 +533,7 @@ public class OrganizationTournamentRunner {
                 "Frigate Div 1"
         };
 
-        float baseY = (side == 0) ? -1450f : 1450f;
+        float baseY = (side == 0) ? -2450f : 2450f;
         float dirY = (side == 0) ? 1f : -1f;
 
         for (int i = 0; i < template.size(); i++) {
@@ -832,7 +842,7 @@ public class OrganizationTournamentRunner {
                         desiredVel.x += (dx / dist) * s.maxSpeed * speedFactor;
                         desiredVel.y += (dy / dist) * s.maxSpeed * speedFactor;
                     }
-                    if (!backOff && combatTarget != null && combatTarget.alive && dist <= 360f
+                    if (!backOff && combatTarget != null && combatTarget.alive && dist <= 680f
                             && dist(s.location, combatTarget.location) <= s.engageRange * 1.15f) {
                         Vector2f combatVel = new Vector2f(0f, 0f);
                         steerShipAtCombatTarget(s, combatTarget.location, s.engageRange * 0.88f, false, combatVel);
