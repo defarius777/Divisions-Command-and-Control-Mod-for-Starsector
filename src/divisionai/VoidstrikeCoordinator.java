@@ -4865,6 +4865,16 @@ public class VoidstrikeCoordinator {
     }
 
     public static ShipAPI resolveVoidstrikeFocusShip(DivisionState div) {
+        if (div != null && div.underDirectStrikeCraftOrder && div.directStrikeCraftTargetShip != null) {
+            ShipAPI ordered = div.directStrikeCraftTargetShip;
+            CombatEngineAPI eng = (lastVoidstrikeUpdateEngine != null)
+                    ? lastVoidstrikeUpdateEngine
+                    : Global.getCombatEngine();
+            if (ordered.isAlive() && !ordered.isHulk() && !ordered.isFighter()
+                    && (hasArmedStrikeCraftCommittedDownrange(div) || OtcAI.isShipVisibleToSide(eng, div.side, ordered))) {
+                return ordered;
+            }
+        }
         DivisionState scTargetDiv = div != null ? div.getEffectiveStrikeCraftTargetEnemyDivision() : null;
         if (scTargetDiv == null) return null;
         CombatEngineAPI activeEngine = (lastVoidstrikeUpdateEngine != null)

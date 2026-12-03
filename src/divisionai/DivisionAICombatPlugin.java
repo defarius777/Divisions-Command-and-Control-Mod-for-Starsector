@@ -549,8 +549,9 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             tacticalOverlay.sanitizeWarroomStaleFighterWingMenus();
         }
         if (initializedBattle) {
-            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, playerGroup);
-            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, alliedAiGroup);
+            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(
+                    engine, playerGroup, side1OpposingView != null ? side1OpposingView : enemyGroup);
+            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, alliedAiGroup, null);
             VoidstrikeCoordinator.advancePlayerFighterControlCycle(engine, playerGroup);
         }
 

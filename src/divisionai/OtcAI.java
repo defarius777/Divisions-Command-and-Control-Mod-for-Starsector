@@ -200,6 +200,8 @@ public class OtcAI {
                 if (otcCmdDivFp > 0.5f
                         && isDivisionUnderPlayerOverride(div)
                         && !div.isAssaultObjectiveOrder()
+                        && !div.underDirectEnemyOrder
+                        && !div.underDirectEscortOrder
                         && DivisionUiWidgets.distance(div.centroid, battleGroup.otcTaskGroupCentroid) > 3200f) {
                     lineW = 0f;
                 }
@@ -1187,8 +1189,7 @@ public class OtcAI {
 
     public static boolean isDivisionUnderPlayerOverride(DivisionState d) {
         if (d == null) return false;
-        if ((d.underDirectObjectiveOrder && d.targetObjective != null)
-                || (d.underDirectWaypointOrder && d.activeWaypoint != null)) {
+        if (d.isUnderAnyPlayerCommandOrder()) {
             return true;
         }
         if (d.directOrderShipIds != null && !d.directOrderShipIds.isEmpty()) {
@@ -1275,7 +1276,7 @@ public class OtcAI {
                     ? DivisionUiWidgets.distance(d.centroid, myGroup.otcTaskGroupCentroid)
                     : 0f;
             float effectiveDist;
-            if (d.isAssaultObjectiveOrder()) {
+            if (d.isAssaultObjectiveOrder() || d.underDirectEnemyOrder || d.underDirectEscortOrder) {
                 effectiveDist = Math.min(dToEnemy * 0.80f, dToOtc);
             } else if (d.localEnemyStrength >= 10f && dToOtc <= 3400f * rScale) {
                 effectiveDist = Math.min(dToEnemy, dToOtc * 0.85f);
@@ -1348,8 +1349,7 @@ public class OtcAI {
             float now) {
 
         if (myGroup.side == 0 && !myGroup.isAlliedAi) {
-            DivisionCommanderAI.syncPlayerObjectiveAssignmentsForGroup(engine, myGroup);
-            DivisionCommanderAI.syncPlayerWaypointAssignmentsForGroup(engine, myGroup);
+            DivisionCommanderAI.syncAllPlayerCommandAssignments(engine, myGroup, enemyGroup);
         }
 
         // Each side's OTC evaluates only its own divisions against the enemy; the enemy OTC does the reverse on its own
@@ -1428,6 +1428,8 @@ public class OtcAI {
             // divisions `6,000 su` away handle their own standoff without yanking the entire battle line sideways!
             boolean coupledForMutualSupport = !overriddenByPlayer
                     || div.isAssaultObjectiveOrder()
+                    || div.underDirectEnemyOrder
+                    || div.underDirectEscortOrder
                     || (myGroup.otcCommandedDivisionCount > 0
                     && DivisionUiWidgets.distance(div.centroid, myGroup.otcTaskGroupCentroid) <= 3600f * rScale);
             if (coupledForMutualSupport) {
@@ -4120,12 +4122,26 @@ public class OtcAI {
                 }
             }
 
+            boolean isPlayerPriorityTarget = myGroup.playerPriorityEnemyDivision != null
+                    && (eDiv == myGroup.playerPriorityEnemyDivision
+                    || (eDiv.id != null && eDiv.id.equals(myGroup.playerPriorityEnemyDivision.id)));
+            if (isPlayerPriorityTarget) {
+                overkillPrimaryPenalty = 0f;
+            }
+            float playerOrderAdjust = 0f;
+            if (isPlayerPriorityTarget) {
+                playerOrderAdjust = 1450f;
+            } else if (DivisionCommanderAI.isEnemyDivisionAllIgnoredOrAvoided(engine, myGroup, eDiv)
+                    && minDivDist > 900f * rScale) {
+                playerOrderAdjust = -6500f;
+            }
+
             float rawAvgConv = computeAverageFleetConvergenceScore(engine, myGroup, eDiv);
             float normMinDivDist = minDivDist / rScale;
             float sharedModifiers = decisiveArmBonus + lightScreenPrimaryPenalty + auxPenalty + unablePenalty
                     + edgePinchBonus + cogBonus + overkillPrimaryPenalty + unassignedStragglerPenalty + pursuitContextBonus
                     + indepAlignmentBonus + frontlineContactBonus + stationBehindScreenPenalty + carrierBehindScreenPenalty
-                    + feignPenalty + incumbentBonus - normMinDivDist * (isRearguardEscape ? 0.82f : 0.52f);
+                    + feignPenalty + incumbentBonus + playerOrderAdjust - normMinDivDist * (isRearguardEscape ? 0.82f : 0.52f);
 
             float score;
             if (myGroup.useConvergence) {

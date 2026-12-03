@@ -122,6 +122,7 @@ public class DivisionAITestSuite {
         testZeroDpPhysicalTsfcAndElysianFreebooterRegression();
         testElysianPostBattleC2AndNomenclatureFixes();
         testModernFullCombatPlugin60HzAndTournamentSmoke();
+        testHarmonizedPlayerWarroomCommandRouting();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -14789,6 +14790,365 @@ public class DivisionAITestSuite {
             divisionai.PermanentDivisionManager.clearAllDivisions();
             divisionai.PermanentDivisionManager.getPermanentDivisions().addAll(savedSpecs);
         }
+    }
+
+    private static void testHarmonizedPlayerWarroomCommandRouting() {
+        System.out.println("\n[Scenario 52] Harmonized Player Warroom Command Routing (C2-INV-08) Across All 4 OTC Schemes");
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        CommanderProfile eCmdr = new CommanderProfile(null, "steady");
+
+        // 1. Verify identical Warroom command obedience, threat-triggered CONTROL garrison + hysteresis release,
+        //    and zero pooled ship-poaching across ALL 4 OtcAuthority schemes!
+        boolean allFourOtcModesIdentical = true;
+        boolean controlClearZeroPinned = true;
+        boolean controlThreatenedGarrisoned = true;
+        boolean controlHysteresisHeld = true;
+        boolean controlClearedReleased = true;
+        boolean zeroShipsPoachedFromDivisions = true;
+
+        for (OtcAuthority auth : OtcAuthority.values()) {
+            BattleGroupState pGrp = new BattleGroupState(0, pCmdr);
+            pGrp.authority = auth;
+            BattleGroupState eGrp = new BattleGroupState(1, eCmdr);
+
+            DivisionState frigDiv = new DivisionState("p_ff_" + auth.name(), 0, 1, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 1", pCmdr);
+            DivisionState ddDiv = new DivisionState("p_dd_" + auth.name(), 0, 2, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", pCmdr);
+            DivisionState cruDiv = new DivisionState("p_ca_" + auth.name(), 0, 3, DivisionArchetype.CRUISER_DIVISION, "Cruiser Div 1", pCmdr);
+            pGrp.divisions.add(frigDiv);
+            pGrp.divisions.add(ddDiv);
+            pGrp.divisions.add(cruDiv);
+
+            DivisionState eRaider = new DivisionState("e_raid_" + auth.name(), 1, 1, DivisionArchetype.CRUISER_DIVISION, "Pirate Raiders", eCmdr);
+            eGrp.divisions.add(eRaider);
+
+            SimArena arena = new SimArena("52A-" + auth.name(), "Harmonized CONTROL across " + auth.name(), pGrp, eGrp);
+            arena.addShip(frigDiv, "ff1", "RDS Wolf 1", "wolf", HullSize.FRIGATE, -1400f, -600f, 175f, 800f, 2, 0);
+            arena.addShip(frigDiv, "ff2", "RDS Wolf 2", "wolf", HullSize.FRIGATE, -1250f, -620f, 175f, 800f, 2, 0);
+            arena.addShip(ddDiv, "dd1", "RDS Hammerhead 1", "hammerhead", HullSize.DESTROYER, 0f, -700f, 115f, 950f, 2, 0);
+            arena.addShip(ddDiv, "dd2", "RDS Hammerhead 2", "hammerhead", HullSize.DESTROYER, 160f, -720f, 115f, 950f, 2, 0);
+            arena.addShip(cruDiv, "ca1", "RDS Eagle 1", "eagle", HullSize.CRUISER, 1300f, -800f, 90f, 1150f, 3, 0);
+            arena.addShip(cruDiv, "ca2", "RDS Eagle 2", "eagle", HullSize.CRUISER, 1520f, -820f, 90f, 1150f, 3, 0);
+            SimShipState eCru1 = arena.addShip(eRaider, "ec1", "Pirate Eradicator", "eradicator", HullSize.CRUISER, 0f, 5200f, 80f, 1100f, 3, 0);
+            SimShipState eCru2 = arena.addShip(eRaider, "ec2", "Pirate Falcon", "falcon", HullSize.CRUISER, 240f, 5250f, 95f, 1050f, 2, 0);
+
+            final Vector2f relayLoc = new Vector2f(-900f, 200f);
+            // Friendly Comm Relay (owner == 0) with pooled CONTROL order AND simulated vanilla fillTasks() assigning every ship!
+            final com.fs.starfarer.api.combat.BattleObjectiveAPI friendlyRelay =
+                    createMockObjective("Friendly Comm Relay", "comm_relay", relayLoc, 0);
+            arena.objectives.add(friendlyRelay);
+            final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo ctrlOrder =
+                    createMockAssignment(com.fs.starfarer.api.combat.CombatAssignmentType.CONTROL, friendlyRelay);
+            arena.playerAssignments.add(ctrlOrder);
+
+            // Step A1: Enemy is 5,000u+ away -> unthreatened friendly CONTROL must pin ZERO divisions!
+            arena.runSimulation(1.0f);
+            int pinnedWhenClear = 0;
+            for (DivisionState d : pGrp.divisions) {
+                if (d.underDirectObjectiveOrder) pinnedWhenClear++;
+                if (!d.directOrderShipIds.isEmpty()) zeroShipsPoachedFromDivisions = false;
+            }
+            if (pinnedWhenClear != 0) {
+                controlClearZeroPinned = false;
+                allFourOtcModesIdentical = false;
+            }
+
+            // Step A2: Enemy approaches within 2,400u (< 3,200u trigger) of Friendly Comm Relay ->
+            // 1 nearby division immediately garrisons on TAKE_AND_HOLD, 0 ships poached individually!
+            eCru1.location.set(-900f, 2500f);
+            eCru2.location.set(-700f, 2550f);
+            arena.runSimulation(0.5f);
+            int garrisonCount = 0;
+            for (DivisionState d : pGrp.divisions) {
+                if (d.underDirectObjectiveOrder && d.targetObjective == friendlyRelay
+                        && d.currentIntent == DivisionIntentType.TAKE_AND_HOLD) {
+                    garrisonCount++;
+                }
+                if (!d.directOrderShipIds.isEmpty()) zeroShipsPoachedFromDivisions = false;
+            }
+            if (garrisonCount != 1) {
+                controlThreatenedGarrisoned = false;
+                allFourOtcModesIdentical = false;
+            }
+
+            // Step A3: Enemy drifts to 3,420u (inside 3,650u hysteresis band) -> garrison holds without oscillation!
+            eCru1.location.set(-900f, 3620f);
+            eCru2.location.set(-700f, 3640f);
+            arena.runSimulation(0.5f);
+            int heldCount = 0;
+            for (DivisionState d : pGrp.divisions) {
+                if (d.underDirectObjectiveOrder && d.targetObjective == friendlyRelay) heldCount++;
+            }
+            if (heldCount != 1) {
+                controlHysteresisHeld = false;
+                allFourOtcModesIdentical = false;
+            }
+
+            // Step A4: Enemy retreats to 4,200u (> 3,650u release threshold) -> division releases back to combat!
+            eCru1.location.set(0f, 4450f);
+            eCru2.location.set(220f, 4500f);
+            arena.runSimulation(0.5f);
+            int afterClearCount = 0;
+            for (DivisionState d : pGrp.divisions) {
+                if (d.underDirectObjectiveOrder) afterClearCount++;
+            }
+            if (afterClearCount != 0) {
+                controlClearedReleased = false;
+                allFourOtcModesIdentical = false;
+            }
+        }
+
+        // 2. Rule B: Atomic Whole-Division Promotion on Single-Ship Direct Selection (Waypoint + Enemy + Escort)
+        BattleGroupState pDirectGrp = new BattleGroupState(0, pCmdr);
+        pDirectGrp.authority = OtcAuthority.COMMAND_BY_NEGATION;
+        BattleGroupState eDirectGrp = new BattleGroupState(1, eCmdr);
+        DivisionState triDdDiv = new DivisionState("p_tri_dd", 0, 1, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", pCmdr);
+        DivisionState friendlyCapDiv = new DivisionState("p_cap_vip", 0, 2, DivisionArchetype.BATTLESHIP_DIVISION, "VIP Battle Div", pCmdr);
+        pDirectGrp.divisions.add(triDdDiv);
+        pDirectGrp.divisions.add(friendlyCapDiv);
+        DivisionState eTargetDiv = new DivisionState("e_tgt_div", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy Squadron", eCmdr);
+        eDirectGrp.divisions.add(eTargetDiv);
+
+        SimArena directArena = new SimArena("52B. Atomic Single-Ship Direct Promotion", "1 ship selected -> whole division executes", pDirectGrp, eDirectGrp);
+        SimShipState ddLead = directArena.addShip(triDdDiv, "dd_l", "RDS Sunder 1", "sunder", HullSize.DESTROYER, -800f, -600f, 115f, 1000f, 2, 0);
+        SimShipState ddWing1 = directArena.addShip(triDdDiv, "dd_w1", "RDS Sunder 2", "sunder", HullSize.DESTROYER, -620f, -620f, 115f, 1000f, 2, 0);
+        SimShipState ddWing2 = directArena.addShip(triDdDiv, "dd_w2", "RDS Sunder 3", "sunder", HullSize.DESTROYER, -980f, -620f, 115f, 1000f, 2, 0);
+        SimShipState vipShip = directArena.addShip(friendlyCapDiv, "vip_1", "RDS Paragon", "paragon", HullSize.CAPITAL_SHIP, 600f, -900f, 45f, 1400f, 4, 0);
+        SimShipState eHvt = directArena.addShip(eTargetDiv, "e_hvt", "HSS Dominator", "dominator", HullSize.CRUISER, 0f, 1400f, 65f, 1050f, 3, 0);
+        for (DivisionState d : pDirectGrp.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) pDirectGrp.shipIdToDivision.put(m.getId(), d);
+        }
+        for (DivisionState d : eDirectGrp.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) eDirectGrp.shipIdToDivision.put(m.getId(), d);
+        }
+
+        final Vector2f rallyLoc = new Vector2f(-1800f, 500f);
+        final com.fs.starfarer.api.combat.AssignmentTargetAPI rallyWp =
+                (com.fs.starfarer.api.combat.AssignmentTargetAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.AssignmentTargetAPI.class},
+                        (p, m, a) -> "getLocation".equals(m.getName()) ? rallyLoc : ("getVelocity".equals(m.getName()) ? new Vector2f() : null));
+        final com.fs.starfarer.api.combat.CombatFleetManagerAPI.AssignmentInfo[] wing1DirectOrder = {
+                createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.RALLY_TASK_FORCE, rallyWp)
+        };
+        final com.fs.starfarer.api.combat.CombatTaskManagerAPI directTm =
+                (com.fs.starfarer.api.combat.CombatTaskManagerAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.CombatTaskManagerAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("getAllAssignments".equals(n)) {
+                                return wing1DirectOrder[0] != null
+                                        ? java.util.Collections.singletonList(wing1DirectOrder[0])
+                                        : java.util.Collections.emptyList();
+                            }
+                            // ONLY 1 wingman (ddWing1, 1 of 3 ships!) was selected by the player!
+                            if ("getAssignmentFor".equals(n) && a != null && a.length > 0 && a[0] == ddWing1.proxy) {
+                                return wing1DirectOrder[0];
+                            }
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            return null;
+                        });
+        final com.fs.starfarer.api.combat.CombatFleetManagerAPI directFm =
+                (com.fs.starfarer.api.combat.CombatFleetManagerAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.CombatFleetManagerAPI.class},
+                        (p, m, a) -> "getTaskManager".equals(m.getName()) ? directTm : null);
+        com.fs.starfarer.api.combat.CombatEngineAPI directEngine =
+                (com.fs.starfarer.api.combat.CombatEngineAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                        (p, m, a) -> {
+                            if ("getFleetManager".equals(m.getName())) {
+                                int side = (a != null && a.length > 0 && a[0] instanceof Integer) ? (Integer) a[0] : 0;
+                                return side == 0 ? directFm : null;
+                            }
+                            return m.invoke(directArena.engineProxy, a);
+                        });
+
+        divisionai.OtcAI.updateTelemetry(directEngine, pDirectGrp);
+        divisionai.OtcAI.updateTelemetry(directEngine, eDirectGrp);
+        DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(directEngine, pDirectGrp, eDirectGrp);
+        DivisionCommanderAI.evaluateAndExecuteDivisions(directEngine, pDirectGrp, eDirectGrp, 3.0f);
+        boolean singleShipWpPromotesWholeDiv = triDdDiv.underDirectWaypointOrder
+                && triDdDiv.activeWaypoint == rallyWp
+                && triDdDiv.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                && triDdDiv.directOrderShipIds.isEmpty();
+
+        // Switch that 1 wingman's Direct order to INTERCEPT ("Eliminate") on eHvt -> whole division promotes to PRESS_HOME!
+        wing1DirectOrder[0] = createSimpleAssignmentMock(
+                com.fs.starfarer.api.combat.CombatAssignmentType.INTERCEPT, createDeployedMemberTargetMock(eHvt));
+        DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(directEngine, pDirectGrp, eDirectGrp);
+        DivisionCommanderAI.evaluateAndExecuteDivisions(directEngine, pDirectGrp, eDirectGrp, 4.0f);
+        boolean singleShipEliminatePromotesWholeDiv = triDdDiv.underDirectEnemyOrder
+                && triDdDiv.directEnemyOrderType == com.fs.starfarer.api.combat.CombatAssignmentType.INTERCEPT
+                && triDdDiv.directTargetEnemyShip == eHvt.proxy
+                && triDdDiv.currentIntent == DivisionIntentType.PRESS_HOME
+                && triDdDiv.directOrderShipIds.isEmpty()
+                && ddLead.aiFlags.getCustom(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.MANEUVER_TARGET) == eHvt.proxy
+                && ddWing2.aiFlags.getCustom(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.MANEUVER_TARGET) == eHvt.proxy;
+
+        // Switch that 1 wingman's Direct order to HEAVY_ESCORT on vipShip -> whole division promotes to TAKE_SCREENING_STATION!
+        wing1DirectOrder[0] = createSimpleAssignmentMock(
+                com.fs.starfarer.api.combat.CombatAssignmentType.HEAVY_ESCORT, createDeployedMemberTargetMock(vipShip));
+        DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(directEngine, pDirectGrp, eDirectGrp);
+        DivisionCommanderAI.evaluateAndExecuteDivisions(directEngine, pDirectGrp, eDirectGrp, 5.0f);
+        boolean singleShipEscortPromotesWholeDiv = triDdDiv.underDirectEscortOrder
+                && triDdDiv.directEscortTargetShip == vipShip.proxy
+                && triDdDiv.currentIntent == DivisionIntentType.TAKE_SCREENING_STATION
+                && triDdDiv.directOrderShipIds.isEmpty();
+
+        // 3. Pooled TSFC-Scaled Eliminate vs Lone Frigate, Harass, Fighter Strike, Avoid & Ignore Routing
+        BattleGroupState pTacGrp = new BattleGroupState(0, pCmdr);
+        pTacGrp.authority = OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+        BattleGroupState eTacGrp = new BattleGroupState(1, eCmdr);
+
+        DivisionState pFrig = new DivisionState("pt_ff", 0, 1, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 1", pCmdr);
+        DivisionState pDd1 = new DivisionState("pt_dd1", 0, 2, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", pCmdr);
+        DivisionState pDd2 = new DivisionState("pt_dd2", 0, 3, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 2", pCmdr);
+        DivisionState pCru = new DivisionState("pt_ca", 0, 4, DivisionArchetype.CRUISER_DIVISION, "Cruiser Div 1", pCmdr);
+        DivisionState pCv = new DivisionState("pt_cv", 0, 5, DivisionArchetype.FLEET_CARRIER_DIVISION, "Carrier Div 1", pCmdr);
+        pTacGrp.divisions.add(pFrig);
+        pTacGrp.divisions.add(pDd1);
+        pTacGrp.divisions.add(pDd2);
+        pTacGrp.divisions.add(pCru);
+        pTacGrp.divisions.add(pCv);
+
+        DivisionState eHeavyLine = new DivisionState("et_heavy", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Enemy Battle Line", eCmdr);
+        DivisionState eFlankScout = new DivisionState("et_scout", 1, 2, DivisionArchetype.FRIGATE_DIVISION, "Enemy Scout", eCmdr);
+        DivisionState eIgnoredBait = new DivisionState("et_bait", 1, 3, DivisionArchetype.CRUISER_DIVISION, "Ignored Bait", eCmdr);
+        eTacGrp.divisions.add(eHeavyLine);
+        eTacGrp.divisions.add(eFlankScout);
+        eTacGrp.divisions.add(eIgnoredBait);
+
+        SimArena tacArena = new SimArena("52C. Enemy/Strike/Escort/Avoid/Ignore Routing", "Full Warroom command spectrum", pTacGrp, eTacGrp);
+        tacArena.addShip(pFrig, "t_ff1", "RDS Wolf 1", "wolf", HullSize.FRIGATE, -1800f, -400f, 175f, 800f, 2, 0);
+        tacArena.addShip(pFrig, "t_ff2", "RDS Wolf 2", "wolf", HullSize.FRIGATE, -1650f, -420f, 175f, 800f, 2, 0);
+        tacArena.addShip(pDd1, "t_dd1", "RDS Hammerhead 1", "hammerhead", HullSize.DESTROYER, -400f, -500f, 115f, 950f, 2, 0);
+        tacArena.addShip(pDd2, "t_dd2", "RDS Hammerhead 2", "hammerhead", HullSize.DESTROYER, 400f, -500f, 115f, 950f, 2, 0);
+        tacArena.addShip(pCru, "t_ca1", "RDS Eagle", "eagle", HullSize.CRUISER, 0f, -750f, 90f, 1150f, 3, 0);
+        SimShipState cvShip = tacArena.addShip(pCv, "t_cv1", "RDS Heron", "heron", HullSize.CRUISER, 0f, -2400f, 95f, 4000f, 0, 3);
+
+        SimShipState eBoss = tacArena.addShip(eHeavyLine, "e_boss", "HSS Onslaught", "onslaught", HullSize.CAPITAL_SHIP, 0f, 1800f, 55f, 1300f, 4, 0);
+        SimShipState eRearCv = tacArena.addShip(eHeavyLine, "e_cv_rear", "HSS Mora", "mora", HullSize.CRUISER, 260f, 2150f, 60f, 3800f, 1, 3);
+        SimShipState eScout = tacArena.addShip(eFlankScout, "e_scout", "HSS Hound", "hound", HullSize.FRIGATE, -2600f, 1200f, 165f, 700f, 1, 0);
+        SimShipState eBait = tacArena.addShip(eIgnoredBait, "e_bait", "HSS Falcon", "falcon", HullSize.CRUISER, 900f, 800f, 100f, 1050f, 2, 0);
+
+        for (DivisionState d : pTacGrp.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) pTacGrp.shipIdToDivision.put(m.getId(), d);
+        }
+        for (DivisionState d : eTacGrp.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) eTacGrp.shipIdToDivision.put(m.getId(), d);
+        }
+
+        // Case 3A: Pooled INTERCEPT ("Eliminate") on heavy Onslaught + pooled HARASS on Scout + pooled STRIKE on Rear Carrier + IGNORE on Bait
+        final com.fs.starfarer.api.combat.DeployedFleetMemberAPI eBossTgt = createDeployedMemberTargetMock(eBoss);
+        final com.fs.starfarer.api.combat.DeployedFleetMemberAPI eScoutTgt = createDeployedMemberTargetMock(eScout);
+        final com.fs.starfarer.api.combat.DeployedFleetMemberAPI eRearCvTgt = createDeployedMemberTargetMock(eRearCv);
+        final com.fs.starfarer.api.combat.DeployedFleetMemberAPI eBaitTgt = createDeployedMemberTargetMock(eBait);
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.INTERCEPT, eBossTgt));
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.HARASS, eScoutTgt));
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.STRIKE, eRearCvTgt));
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.IGNORE, eBaitTgt));
+        tacArena.runSimulation(1.0f);
+
+        int eliminateDivsOnBoss = 0;
+        for (DivisionState d : pTacGrp.divisions) {
+            if (d.underDirectEnemyOrder
+                    && d.directEnemyOrderType == com.fs.starfarer.api.combat.CombatAssignmentType.INTERCEPT
+                    && d.directTargetEnemyShip == eBoss.proxy
+                    && d.currentIntent == DivisionIntentType.PRESS_HOME) {
+                eliminateDivsOnBoss++;
+            }
+        }
+        boolean tsfcMultiDivEliminateBoss = eliminateDivsOnBoss >= 2
+                && pTacGrp.playerPriorityEliminateShip == eBoss.proxy
+                && pTacGrp.playerPriorityEnemyDivision == eHeavyLine;
+        boolean nimbleHarassOnScout = pFrig.underDirectEnemyOrder
+                && pFrig.directEnemyOrderType == com.fs.starfarer.api.combat.CombatAssignmentType.HARASS
+                && pFrig.directTargetEnemyShip == eScout.proxy
+                && pFrig.currentIntent == DivisionIntentType.WORK_FLANK;
+        boolean carrierFighterStrikeWithoutBrawl = pCv.underDirectStrikeCraftOrder
+                && pCv.directStrikeCraftTargetShip == eRearCv.proxy
+                && divisionai.VoidstrikeCoordinator.resolveVoidstrikeFocusShip(pCv) == eRearCv.proxy
+                && dist(pCv.stationPoint, eRearCv.location) >= 1650f
+                && cvShip.location.y < -1200f;
+        DivisionState bestForCru = DivisionCommanderAI.findBestEnemyDivisionFor(
+                tacArena.engineProxy, pCru, pTacGrp, eTacGrp, false, null);
+        boolean ignoreExcludedCloserBait = pTacGrp.playerIgnoredEnemyShips.contains(eBait.proxy)
+                && bestForCru != eIgnoredBait;
+
+        // Case 3B: Pooled INTERCEPT ("Eliminate") on lone Frigate scout -> TSFC scaling dispatches ONLY 1 division (never whole fleet!)
+        tacArena.playerAssignments.clear();
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.INTERCEPT, eScoutTgt));
+        tacArena.playerAssignments.add(createSimpleAssignmentMock(com.fs.starfarer.api.combat.CombatAssignmentType.AVOID, eBaitTgt));
+        tacArena.runSimulation(0.5f);
+
+        int eliminateDivsOnLoneFrig = 0;
+        boolean avoidKeepOutRespected = true;
+        for (DivisionState d : pTacGrp.divisions) {
+            if (d.underDirectEnemyOrder && d.directTargetEnemyShip == eScout.proxy) {
+                eliminateDivsOnLoneFrig++;
+            }
+            if (!d.underDirectObjectiveOrder && !d.underDirectWaypointOrder) {
+                if (dist(d.stationPoint, eBait.location) < 2300f) {
+                    avoidKeepOutRespected = false;
+                }
+            }
+        }
+        boolean loneFrigNotOvercommitted = (eliminateDivsOnLoneFrig == 1);
+
+        boolean allHarmonizedOk = allFourOtcModesIdentical
+                && controlClearZeroPinned
+                && controlThreatenedGarrisoned
+                && controlHysteresisHeld
+                && controlClearedReleased
+                && zeroShipsPoachedFromDivisions
+                && singleShipWpPromotesWholeDiv
+                && singleShipEliminatePromotesWholeDiv
+                && singleShipEscortPromotesWholeDiv
+                && tsfcMultiDivEliminateBoss
+                && loneFrigNotOvercommitted
+                && nimbleHarassOnScout
+                && carrierFighterStrikeWithoutBrawl
+                && ignoreExcludedCloserBait
+                && avoidKeepOutRespected;
+
+        check(allHarmonizedOk,
+                "Harmonized Player Warroom Command Routing (C2-INV-08) Across All 4 OTC Schemes",
+                String.format(Locale.ROOT,
+                        "4otc=%b, ctrl=[clear0=%b,tht1=%b,hyst=%b,rel0=%b], zeroPoach=%b, promo1Ship=[wp=%b,elim=%b,esc=%b], "
+                                + "elimBoss=%d(ok=%b), elimFrig=%d(ok=%b), harass=%b, cvStrike=%b, ignore=%b, avoid=%b",
+                        allFourOtcModesIdentical,
+                        controlClearZeroPinned, controlThreatenedGarrisoned, controlHysteresisHeld, controlClearedReleased,
+                        zeroShipsPoachedFromDivisions,
+                        singleShipWpPromotesWholeDiv, singleShipEliminatePromotesWholeDiv, singleShipEscortPromotesWholeDiv,
+                        eliminateDivsOnBoss, tsfcMultiDivEliminateBoss,
+                        eliminateDivsOnLoneFrig, loneFrigNotOvercommitted,
+                        nimbleHarassOnScout, carrierFighterStrikeWithoutBrawl,
+                        ignoreExcludedCloserBait, avoidKeepOutRespected));
+    }
+
+    private static com.fs.starfarer.api.combat.DeployedFleetMemberAPI createDeployedMemberTargetMock(final SimShipState ship) {
+        return (com.fs.starfarer.api.combat.DeployedFleetMemberAPI) java.lang.reflect.Proxy.newProxyInstance(
+                DivisionAITestSuite.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.DeployedFleetMemberAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("equals".equals(n)) return p == (a != null && a.length > 0 ? a[0] : null);
+                    if ("hashCode".equals(n)) return System.identityHashCode(p);
+                    if ("getShip".equals(n)) return ship.proxy;
+                    if ("getLocation".equals(n)) return ship.location;
+                    if ("getVelocity".equals(n)) return ship.velocity;
+                    if ("getOwner".equals(n)) return ship.proxy.getOwner();
+                    if ("isAlly".equals(n)) return ship.proxy.isAlly();
+                    if ("isFighterWing".equals(n) || "isStation".equals(n) || "isStationModule".equals(n)) return false;
+                    Class<?> rt = m.getReturnType();
+                    if (rt == boolean.class) return false;
+                    if (rt == int.class) return 0;
+                    if (rt == float.class) return 0f;
+                    return null;
+                });
     }
 
     private static com.fs.starfarer.api.characters.PersonAPI createMockAiCorePerson(

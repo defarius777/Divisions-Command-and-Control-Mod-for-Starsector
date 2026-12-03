@@ -758,10 +758,33 @@ public class DivisionModel {
         public String designatedCapperShipId = null;
         /** True while the division is executing a player Command Window spatial waypoint / rally / recon order. */
         public boolean underDirectWaypointOrder = false;
+        /** True while the division's hulls are executing a player Command Window enemy-ship order (`ENGAGE`, `INTERCEPT`, `HARASS`, `STRIKE`). */
+        public boolean underDirectEnemyOrder = false;
+        public CombatAssignmentType directEnemyOrderType = null;
+        public ShipAPI directTargetEnemyShip = null;
+        /** True while the division's air wings are executing a player Command Window `STRIKE` ("Fighter Strike") order. */
+        public boolean underDirectStrikeCraftOrder = false;
+        public ShipAPI directStrikeCraftTargetShip = null;
+        /** True while the division is executing a player Command Window friendly-ship escort/defend order (`DEFEND`, `*_ESCORT`). */
+        public boolean underDirectEscortOrder = false;
+        public CombatAssignmentType directEscortOrderType = null;
+        public ShipAPI directEscortTargetShip = null;
+        public boolean lastCommittedIntentFromPlayerOrder = false;
         public boolean isDesignatedMainEffort = false;
 
         public boolean isAssaultObjectiveOrder() {
             return underDirectObjectiveOrder && directObjectiveOrderType == CombatAssignmentType.ASSAULT;
+        }
+
+        public boolean isEliminateEnemyOrder() {
+            return underDirectEnemyOrder && directEnemyOrderType == CombatAssignmentType.INTERCEPT;
+        }
+
+        public boolean isUnderAnyPlayerCommandOrder() {
+            return (underDirectObjectiveOrder && targetObjective != null)
+                    || (underDirectWaypointOrder && activeWaypoint != null)
+                    || (underDirectEnemyOrder && directTargetEnemyShip != null)
+                    || (underDirectEscortOrder && directEscortTargetShip != null);
         }
 
         // Battle Group orchestration & intent commitment
@@ -1101,6 +1124,12 @@ public class DivisionModel {
         public DivisionState mainEffortDivision;
         public DivisionState reserveDivision;
         public DivisionState primaryThreatEnemyDivision;
+        /** Player Warroom `IGNORE` and `AVOID` constraints & `INTERCEPT`/`ENGAGE` OTC priority focus (C2-INV-08). */
+        public final Set<ShipAPI> playerIgnoredEnemyShips =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        public final List<AssignmentTargetAPI> playerAvoidedTargets = new ArrayList<>();
+        public ShipAPI playerPriorityEliminateShip = null;
+        public DivisionState playerPriorityEnemyDivision = null;
         public float otcCommandedStrength = 0f;
         public float otcTheaterFriendlyStrength = 0f;
         public float otcTheaterForceRatio = 1.0f;
