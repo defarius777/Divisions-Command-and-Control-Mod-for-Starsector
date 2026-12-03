@@ -732,7 +732,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         rightCol.addSectionHeading("OTC Command Style", baseColor, darkColor, Alignment.MID, 4f);
         CustomPanelAPI otcPennantPanel = createOtcCommandStylePennantPanel(
                 rightWidth - 16f,
-                rightDocCfg.getOtcAuthority());
+                rightDocCfg.getOtcAuthority(),
+                rightCol);
         rightCol.addCustom(otcPennantPanel, 4f);
 
         String poolHeading = "Unassigned Ships (" + unassigned.size() + ")";
@@ -761,7 +762,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
     private CustomPanelAPI createOtcCommandStylePennantPanel(
             float panelWidth,
-            final OtcAuthority currentAuthority) {
+            final OtcAuthority currentAuthority,
+            final UIComponentAPI clipContainer) {
         final OtcAuthority current = (currentAuthority != null)
                 ? currentAuthority
                 : OtcAuthority.COMMAND_BY_DIRECTION;
@@ -815,10 +817,13 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 GL11.glPopAttrib();
 
                 float cardBottomY = py + ph - 6f - cardH;
+                boolean mouseInViewport = clipContainer == null
+                        || DivisionUiWidgets.isPointInsideComponent(mouseX, mouseY, clipContainer);
                 for (int i = 0; i < allAuths.length; i++) {
                     OtcAuthority auth = allAuths[i];
                     float cx = px + startX + i * (cardW + cardGap);
-                    boolean hovered = (mouseX >= cx && mouseX <= cx + cardW
+                    boolean hovered = mouseInViewport
+                            && (mouseX >= cx && mouseX <= cx + cardW
                             && mouseY >= cardBottomY && mouseY <= cardBottomY + cardH);
                     FleetDoctrineDialog.renderOtcAuthorityPennantBox(
                             auth, cx, cardBottomY, cardW, cardH, auth == current, hovered, alphaMult);
@@ -831,7 +836,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         for (int i = 0; i < allAuths.length; i++) {
             float relX = startX + i * (cardW + cardGap);
             float relY = panelHeight - 6f - cardH;
-            otcPennantTiles.add(new DivisionUiWidgets.OtcPennantBox(allAuths[i], panel, relX, relY, cardW, cardH));
+            otcPennantTiles.add(new DivisionUiWidgets.OtcPennantBox(
+                    allAuths[i], panel, clipContainer, relX, relY, cardW, cardH));
         }
 
         LabelAPI headerLbl = Global.getSettings().createLabel(current.dropdownLabel, Fonts.ORBITRON_20AA);
@@ -1975,9 +1981,10 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             if (event.isLMBDownEvent()) {
                 float ex = event.getX();
                 float ey = event.getY();
-                if (activeDivisionId == null) {
+                if (activeDivisionId == null && !isPointOverAnyButton(ex, ey)) {
                     for (DivisionUiWidgets.OtcPennantBox pTile : otcPennantTiles) {
-                        if (pTile != null && pTile.contains(ex, ey)) {
+                        if (pTile != null && pTile.contains(ex, ey)
+                                && DivisionUiWidgets.isPanelVisibleOnScreen(pTile.hostPanel)) {
                             event.consume();
                             try {
                                 Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);

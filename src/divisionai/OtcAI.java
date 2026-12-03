@@ -1535,11 +1535,13 @@ public class OtcAI {
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float mapScale = CombatPhysicsProfile.getMapScale(engine);
         float contactScale = Math.max(wScale, mapScale * 0.85f);
+        boolean endgameMopUp = isEndgameMopUpActive(engine, myGroup, enemyGroup, now);
         boolean generalChase = isPursuitInterception
                 ? (anyEnemyVisible && !crisis)
                 : (!enemyBaitTrapSuspected
                         && !hasEndangeredMainOrWing
-                        && ((allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.25f && otcForceRatio >= 1.15f)
+                        && (endgameMopUp
+                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.25f && otcForceRatio >= 1.15f)
                         || (otcForceRatio >= chaseForceRatioReq
                         && myGroup.enemyUndeployedReserveFp <= effectiveOtcRefStrength * 0.55f
                         && visibleEnemyFp >= 30f && minContactDist < 3000f * contactScale)));
@@ -1548,7 +1550,8 @@ public class OtcAI {
                 : (!enemyBaitTrapSuspected
                         && !crisis
                         && current == BattlePhase.GENERAL_CHASE
-                        && ((allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.35f)
+                        && (endgameMopUp
+                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.35f)
                         || ((now - myGroup.phaseEnteredTime) < 16.0f && otcForceRatio >= 1.12f && minContactDist < 4200f * contactScale)
                         || (otcForceRatio >= ((carrierStrikeArm ? 1.24f : 1.14f) + reserveCautionAdd * 0.60f)
                         && myGroup.enemyUndeployedReserveFp <= effectiveOtcRefStrength * 0.72f
@@ -2665,6 +2668,58 @@ public class OtcAI {
      * Returns true if "Orchestrated Advance" is currently active for {@code group}:
      * the fleet advances cohesively in its given Fleet-Wide Formation toward the enemy until significant contact is made.
      */
+    /**
+     * Spec 01 C2-INV-09: Fog-safe Endgame Mop-Up detector.
+     * Fires only after initial deployment (`now >= 25s`), outside Rearguard Actions, when the enemy has zero
+     * undeployed reserves, no active reinforcement hazard, no stationary bastion on field, overwhelming theater
+     * TSFC superiority (`>= 4.0x`, which already accounts for total enemy fleet TSFC so unspotted main bodies in
+     * Fog of War never trigger false mop-up), and only light remnant TSFC (`<= max(30, 0.20x friendly TSFC)`) visible.
+     */
+    public static boolean isEndgameMopUpActive(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            BattleGroupState enemyGroup,
+            float now) {
+        if (myGroup == null || now < 25f) return false;
+        if (myGroup.missionContext == MissionContextType.REARGUARD_ACTION) return false;
+        if (myGroup.enemyUndeployedReserveFp > 1.0f || myGroup.enemyReinforcementHazard >= 0.25f) {
+            return false;
+        }
+        float friendlyRefFp = Math.max(myGroup.otcTheaterFriendlyStrength, myGroup.totalFriendlyStrength);
+        if (friendlyRefFp < 35f) {
+            return false;
+        }
+        float visibleEnemyFp = 0f;
+        if (enemyGroup != null) {
+            for (DivisionState eDiv : getEffectiveEnemyDivisions(engine, enemyGroup)) {
+                if (eDiv == null || !eDiv.isCombatEffective()) continue;
+                if (BattlefieldFirepowerEvaluator.isStationBastionDivision(eDiv) && isDivisionVisibleToSide(engine, myGroup.side, eDiv)) {
+                    return false;
+                }
+                visibleEnemyFp += getVisibleFpForSide(engine, myGroup.side, eDiv);
+            }
+        } else {
+            visibleEnemyFp = myGroup.totalEnemyStrength;
+            if (myGroup.primaryThreatEnemyDivision != null
+                    && BattlefieldFirepowerEvaluator.isStationBastionDivision(myGroup.primaryThreatEnemyDivision)) {
+                return false;
+            }
+        }
+        if (visibleEnemyFp <= 0.1f) {
+            return false;
+        }
+        if (visibleEnemyFp > Math.max(30f, friendlyRefFp * 0.20f)) {
+            return false;
+        }
+        float effRatio = (myGroup.otcTheaterForceRatio > 0.1f)
+                ? myGroup.otcTheaterForceRatio
+                : ((myGroup.forceRatio > 0.1f) ? myGroup.forceRatio : (friendlyRefFp / visibleEnemyFp));
+        if (enemyGroup != null && enemyGroup.totalFriendlyStrength > 0.1f) {
+            effRatio = Math.min(effRatio, friendlyRefFp / enemyGroup.totalFriendlyStrength);
+        }
+        return effRatio >= 4.0f;
+    }
+
     public static boolean isOrchestratedAdvanceActive(
             CombatEngineAPI engine,
             BattleGroupState group,

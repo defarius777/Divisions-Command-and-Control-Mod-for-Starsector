@@ -2292,7 +2292,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         for (int i = 0; i < allAuths.length; i++) {
             float relX = startX + i * (cardW + cardGap);
             float relY = bannerPanelH - 6f - cardH;
-            otcPennantBoxes.add(new DivisionUiWidgets.OtcPennantBox(allAuths[i], bannerPanel, relX, relY, cardW, cardH));
+            otcPennantBoxes.add(new DivisionUiWidgets.OtcPennantBox(
+                    allAuths[i], bannerPanel, body, relX, relY, cardW, cardH));
         }
         LabelAPI headerLbl = Global.getSettings().createLabel(current.dropdownLabel, Fonts.ORBITRON_20AA);
         headerLbl.setColor(new Color(255, 222, 90, 255));
@@ -2609,7 +2610,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             float colMidX = colStartX + i * (colW + colGap) + colW * 0.5f;
             float relCardX = Math.round(colMidX - cardSize * 0.5f);
             float relCardY = tplPanelH - topPad - cardSize;
-            opTemplateBoxes.add(new DivisionUiWidgets.OperationalTemplateBox(tpl, tplPanel, relCardX, relCardY, cardSize, cardSize));
+            opTemplateBoxes.add(new DivisionUiWidgets.OperationalTemplateBox(
+                    tpl, tplPanel, body, relCardX, relCardY, cardSize, cardSize));
 
             String act = "SET_OP_TEMPLATE:" + tpl.name();
             ButtonAPI bTpl = registerButton(
@@ -4173,26 +4175,28 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             if (event.isLMBDownEvent()) {
                 float ex = event.getX();
                 float ey = event.getY();
-                for (DivisionUiWidgets.OtcPennantBox box : otcPennantBoxes) {
-                    if (box != null && box.contains(ex, ey)) {
-                        event.consume();
-                        try {
-                            Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
-                        } catch (Throwable ignored) {
+                if (!isPointOverAnyRegisteredButton(ex, ey)) {
+                    for (DivisionUiWidgets.OtcPennantBox box : otcPennantBoxes) {
+                        if (box != null && box.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(box.hostPanel)) {
+                            event.consume();
+                            try {
+                                Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
+                            } catch (Throwable ignored) {
+                            }
+                            handleAction("SET_OTC_AUTH:" + box.authority.name());
+                            return;
                         }
-                        handleAction("SET_OTC_AUTH:" + box.authority.name());
-                        return;
                     }
-                }
-                for (DivisionUiWidgets.OperationalTemplateBox tplBox : opTemplateBoxes) {
-                    if (tplBox != null && tplBox.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(tplBox.hostPanel)) {
-                        event.consume();
-                        try {
-                            Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
-                        } catch (Throwable ignored) {
+                    for (DivisionUiWidgets.OperationalTemplateBox tplBox : opTemplateBoxes) {
+                        if (tplBox != null && tplBox.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(tplBox.hostPanel)) {
+                            event.consume();
+                            try {
+                                Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
+                            } catch (Throwable ignored) {
+                            }
+                            handleAction("SET_OP_TEMPLATE:" + tplBox.template.name());
+                            return;
                         }
-                        handleAction("SET_OP_TEMPLATE:" + tplBox.template.name());
-                        return;
                     }
                 }
             }
@@ -4200,6 +4204,20 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 event.consume();
             }
         }
+    }
+
+    private boolean isPointOverAnyRegisteredButton(float x, float y) {
+        for (ButtonAPI btn : activeButtons.keySet()) {
+            if (btn != null && DivisionUiWidgets.isPointInsideComponent(x, y, btn)) {
+                return true;
+            }
+        }
+        for (ButtonAPI cb : activeCheckboxes.keySet()) {
+            if (cb != null && DivisionUiWidgets.isPointInsideComponent(x, y, cb)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private final DivisionUiWidgets.ButtonRegistrar buttonRegistrar = new DivisionUiWidgets.ButtonRegistrar() {

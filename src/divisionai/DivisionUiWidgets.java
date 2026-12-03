@@ -63,6 +63,7 @@ public final class DivisionUiWidgets {
     public static final class OtcPennantBox {
         public final OtcAuthority authority;
         public final CustomPanelAPI hostPanel;
+        public final UIComponentAPI clipContainer;
         public final float relX;
         public final float relY;
         public final float width;
@@ -75,8 +76,20 @@ public final class DivisionUiWidgets {
                 float relY,
                 float width,
                 float height) {
+            this(authority, hostPanel, null, relX, relY, width, height);
+        }
+
+        public OtcPennantBox(
+                OtcAuthority authority,
+                CustomPanelAPI hostPanel,
+                UIComponentAPI clipContainer,
+                float relX,
+                float relY,
+                float width,
+                float height) {
             this.authority = authority;
             this.hostPanel = hostPanel;
+            this.clipContainer = clipContainer;
             this.relX = relX;
             this.relY = relY;
             this.width = width;
@@ -85,6 +98,9 @@ public final class DivisionUiWidgets {
 
         public boolean contains(float screenX, float screenY) {
             if (hostPanel == null || hostPanel.getPosition() == null) return false;
+            if (clipContainer != null && !isPointInsideComponent(screenX, screenY, clipContainer)) {
+                return false;
+            }
             PositionAPI p = hostPanel.getPosition();
             float bx = p.getX() + relX;
             float by = p.getY() + relY;
@@ -95,6 +111,7 @@ public final class DivisionUiWidgets {
     public static final class OperationalTemplateBox {
         public final PermanentDivisionManager.OperationalTemplate template;
         public final CustomPanelAPI hostPanel;
+        public final UIComponentAPI clipContainer;
         public final float relX;
         public final float relY;
         public final float width;
@@ -107,8 +124,20 @@ public final class DivisionUiWidgets {
                 float relY,
                 float width,
                 float height) {
+            this(template, hostPanel, null, relX, relY, width, height);
+        }
+
+        public OperationalTemplateBox(
+                PermanentDivisionManager.OperationalTemplate template,
+                CustomPanelAPI hostPanel,
+                UIComponentAPI clipContainer,
+                float relX,
+                float relY,
+                float width,
+                float height) {
             this.template = template;
             this.hostPanel = hostPanel;
+            this.clipContainer = clipContainer;
             this.relX = relX;
             this.relY = relY;
             this.width = width;
@@ -117,11 +146,23 @@ public final class DivisionUiWidgets {
 
         public boolean contains(float screenX, float screenY) {
             if (hostPanel == null || hostPanel.getPosition() == null) return false;
+            if (clipContainer != null && !isPointInsideComponent(screenX, screenY, clipContainer)) {
+                return false;
+            }
             PositionAPI p = hostPanel.getPosition();
             float bx = p.getX() + relX;
             float by = p.getY() + relY;
             return screenX >= bx && screenX <= (bx + width) && screenY >= by && screenY <= (by + height);
         }
+    }
+
+    public static boolean isPointInsideComponent(float screenX, float screenY, UIComponentAPI comp) {
+        if (comp == null || comp.getPosition() == null) return false;
+        PositionAPI p = comp.getPosition();
+        float cx = p.getX();
+        float cy = p.getY();
+        return screenX >= cx && screenX <= (cx + p.getWidth())
+                && screenY >= cy && screenY <= (cy + p.getHeight());
     }
 
     public static float distance(Vector2f a, Vector2f b) {

@@ -160,7 +160,8 @@ public class OtcBattlePlanner {
         Set<DivisionState> tasked = new HashSet<>();
         float expires = now + TASK_TTL;
         boolean fullAssault = OtcAI.isFullAssaultActive(engine, myGroup);
-        if (fullAssault && myGroup.strikePlan != null && !myGroup.strikePlan.committed) {
+        boolean endgameMopUp = OtcAI.isEndgameMopUpActive(engine, myGroup, enemyGroup, now);
+        if ((fullAssault || endgameMopUp) && myGroup.strikePlan != null && !myGroup.strikePlan.committed) {
             myGroup.strikePlan.committed = true;
             myGroup.strikePlan.commitTime = now;
         }
@@ -169,14 +170,16 @@ public class OtcBattlePlanner {
         // Highly organized fleets (organizationRatio >= 0.75 or Convergence) can coordinate multi-division
         // space-centroid offsets (Trade Space for Time) and 2-stage Feigned Retreat alpha-strike traps
         // before committing to a standard frontal strike plan. Never feign retreat or trade space away from
-        // a fleeing enemy in INTERCEPTION!
-        if (!fullAssault && !isPursuitInterception && auth.allowsPositioning()) {
+        // a fleeing enemy in INTERCEPTION or endgame mop-up!
+        if (!fullAssault && !endgameMopUp && !isPursuitInterception && auth.allowsPositioning()) {
             evaluateAndAssignFleetFeignedRetreat(engine, myGroup, active, visibleEnemies, now, expires, tasked);
             evaluateAndAssignFleetTradeSpaceForTime(engine, myGroup, active, visibleEnemies, now, expires, tasked);
         }
 
         // 1b. Timed strikes (claims its participants from remaining untasked divisions)
-        if (myGroup.isPlayEnabled(OtcPlay.TIME_ON_TARGET_STRIKES) && !myGroup.fleetFeignedRetreatActive) {
+        if (myGroup.isPlayEnabled(OtcPlay.TIME_ON_TARGET_STRIKES)
+                && !myGroup.fleetFeignedRetreatActive
+                && (!endgameMopUp || myGroup.strikePlan != null)) {
             runStrikePlan(engine, myGroup, active, visibleEnemies, now, expires, tasked);
         } else if (myGroup.strikePlan != null) {
             endStrikePlan(myGroup, now);
@@ -186,7 +189,7 @@ public class OtcBattlePlanner {
 
         // 1c. Fleet-Wide Line Passing: assign healthy divisions to cover (line-pass) any division that is hauling out
         //     to vent, and run the Engage -> Trade Space -> Feigned Retreat -> Alpha Strike fleet battle sequence.
-        if (!fullAssault && auth.allowsPositioning()) {
+        if (!fullAssault && !endgameMopUp && auth.allowsPositioning()) {
             assignFleetLinePassing(engine, myGroup, active, visibleEnemies, now, expires, tasked);
             evaluateFleetBattleSequence(engine, myGroup, active, visibleEnemies, now, expires, tasked);
         }
@@ -208,7 +211,7 @@ public class OtcBattlePlanner {
             myGroup.reserveDivision.isDesignatedReserve = false;
             myGroup.reserveDivision = null;
         }
-        if (reservePlay && myGroup.currentPhase == BattlePhase.GENERAL_CHASE) {
+        if (reservePlay && (myGroup.currentPhase == BattlePhase.GENERAL_CHASE || endgameMopUp)) {
             if (!myGroup.reserveCommitted && myGroup.reserveDivision != null) {
                 myGroup.reserveCommitted = true;
                 logOrder(engine, myGroup, "chase_reserve",
@@ -216,7 +219,7 @@ public class OtcBattlePlanner {
                 myGroup.reserveDivision.isDesignatedReserve = false;
                 myGroup.reserveDivision = null;
             }
-            assignGeneralChase(engine, myGroup, active, visibleEnemies, now, expires, tasked);
+            assignGeneralChase(engine, myGroup, enemyGroup, active, visibleEnemies, endgameMopUp, now, expires, tasked);
         }
 
         // 4. Reserve hold (suspended during Full Assault, when only a stationary station bastion remains to be besieged,
@@ -528,6 +531,7 @@ public class OtcBattlePlanner {
         if (target == null || !target.isCombatEffective()
                 || target.archetype == DivisionArchetype.SERVICE_GROUP
                 || target.isUnableDivision
+                || OtcAI.isEndgameMopUpActive(engine, myGroup, null, now)
                 || !OtcAI.isDivisionVisibleToSide(engine, myGroup.side, target)) {
             return null;
         }
@@ -1089,8 +1093,10 @@ public class OtcBattlePlanner {
     private static void assignGeneralChase(
             CombatEngineAPI engine,
             BattleGroupState myGroup,
+            BattleGroupState enemyGroup,
             List<DivisionState> active,
             List<DivisionState> visibleEnemies,
+            boolean endgameMopUp,
             float now,
             float expires,
             Set<DivisionState> tasked) {
@@ -1110,13 +1116,15 @@ public class OtcBattlePlanner {
         List<DivisionState> broken = new ArrayList<>();
         for (DivisionState e : visibleEnemies) {
             if (!isPursuitInterception
+                    && !endgameMopUp
                     && anyOrganizedEnemyVisible
                     && e.id != null
                     && e.id.startsWith("unassigned_")) {
                 continue;
             }
-            if ((isPursuitInterception || isVisiblyBroken(engine, myGroup.side, e))
-                    && DivisionUiWidgets.distance(myGroup.fleetCentroid, OtcAI.getVisibleCentroidForSide(engine, myGroup.side, e)) < maxChaseLeash) {
+            if ((isPursuitInterception || endgameMopUp || isVisiblyBroken(engine, myGroup.side, e))
+                    && DivisionUiWidgets.distance(myGroup.fleetCentroid, OtcAI.getVisibleCentroidForSide(engine, myGroup.side, e))
+                    < (endgameMopUp ? Math.max(maxChaseLeash, 12000f) : maxChaseLeash)) {
                 broken.add(e);
             }
         }
@@ -1124,18 +1132,19 @@ public class OtcBattlePlanner {
 
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         int chasers = 0;
-        int maxChasers = isPursuitInterception ? Math.max(4, active.size()) : 2;
-        float maxNearestDist = (isPursuitInterception ? 12000f : 4000f) * rScale;
+        int maxChasers = (isPursuitInterception || endgameMopUp) ? Math.max(4, active.size()) : 2;
+        float maxNearestDist = ((isPursuitInterception || endgameMopUp) ? 12000f : 4000f) * rScale;
         Map<DivisionState, Float> chaseFpByTarget = new HashMap<>();
         for (DivisionState e : broken) {
             chaseFpByTarget.put(e, e.committedFriendlyFpAgainst);
         }
-        boolean otherEnemyActive = visibleEnemies.size() > 1;
+        boolean otherEnemyActive = !endgameMopUp && visibleEnemies.size() > 1;
         for (DivisionState d : active) {
             if (chasers >= maxChasers) break;
-            if (tasked.contains(d) || d == myGroup.mainEffortDivision) continue;
-            if ((!d.isFastFlanker && d.pursuitSpawnZone == 0) || d.archetype.isCarrierArchetype()) continue;
-            if (d.avgFluxLevel >= (isPursuitInterception ? 0.62f : 0.48f)) continue;
+            if (tasked.contains(d) || (!endgameMopUp && d == myGroup.mainEffortDivision)) continue;
+            if (d.archetype.isCarrierArchetype() || d.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+            if (!endgameMopUp && !d.isFastFlanker && d.pursuitSpawnZone == 0) continue;
+            if (d.avgFluxLevel >= ((isPursuitInterception || endgameMopUp) ? 0.62f : 0.48f)) continue;
             // Never order an overmatched, encircled, or breaking-out division into General Chase!
             if (!isPursuitInterception) {
                 if (d.currentIntent != null && d.currentIntent.isWithdrawalOrBreakout()) continue;
@@ -1473,6 +1482,7 @@ public class OtcBattlePlanner {
             Map<DivisionState, Float> assignedFp) {
 
         Vector2f primaryPos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, primary);
+        boolean endgameMopUp = OtcAI.isEndgameMopUpActive(engine, myGroup, null, now);
         boolean primaryFleeing = (isPursuitInterception
                 && (primary.isUnableDivision
                 || primary.retreatingFraction >= 0.35f
@@ -1480,6 +1490,25 @@ public class OtcBattlePlanner {
                 || primary.archetype == DivisionArchetype.SERVICE_GROUP;
         boolean mainIsStandoffCarrier = isFragileStandoffCarrierDivision(main);
         boolean mainIsPhase = main.archetype != null && main.archetype.isPhaseArchetype();
+        if (endgameMopUp
+                && !main.archetype.isCarrierArchetype()
+                && main.archetype != DivisionArchetype.SERVICE_GROUP
+                && myGroup.authority.allowsRetasking()
+                && main.avgFluxLevel < 0.62f) {
+            boolean newChaseOrder = !(main.otcOrder.type == OtcOrderType.GENERAL_CHASE && main.otcOrder.targetEnemy == primary);
+            main.otcOrder.set(OtcOrderType.GENERAL_CHASE, primary, null, 0f, expires,
+                    "OTC: general chase on \"" + primary.displayName + "\"");
+            main.otcOrder.orderedFormation = DivisionFormation.NONE;
+            main.otcOrder.hasStation = false;
+            tasked.add(main);
+            allocationOut.put(main, primary);
+            assignedFp.put(primary, assignedFp.get(primary) + main.totalFpStrength);
+            if (newChaseOrder) {
+                logOrder(engine, myGroup, "pursue:" + main.id + ">" + primary.id, String.format(
+                        "General chase: \"%s\" to pursue \"%s\".", main.displayName, primary.displayName), now);
+            }
+            return;
+        }
         boolean singleDestroyerLine = active.size() <= 1
                 && main.archetype != null
                 && main.archetype.isDestroyerArchetype();
@@ -1516,7 +1545,8 @@ public class OtcBattlePlanner {
                         ? ("OTC: Main Effort, press home on \"" + primary.displayName + "\"")
                         : ("OTC: Main Effort, form the line on \"" + primary.displayName + "\""))));
 
-        if (wedgeOrOblique && myGroup.authority != OtcAuthority.COMMAND_BY_NEGATION) {
+        if (wedgeOrOblique && myGroup.authority != OtcAuthority.COMMAND_BY_NEGATION
+                && myGroup.authority.allowsPositioning()) {
             main.otcOrder.orderedFormation = DivisionFormation.FORWARD_WEDGE;
         } else if (myGroup.authority == OtcAuthority.POSITIVE_CONTROL
                 && !flotillaSkirmishNoStaticLine

@@ -204,7 +204,18 @@ public class DivisionCommanderAI {
                     && div.avgFluxLevel < 0.86f
                     && div.currentIntent != DivisionIntentType.PRESS_HOME
                     && div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE;
-            if (playerOrderUrgent || fullAssaultUrgent || (cadenceDue && (!committed || hasUrgentTrigger(engine, div, myGroup, enemyGroup, now)))) {
+            boolean endgameMopUpUrgent = OtcAI.isEndgameMopUpActive(engine, myGroup, enemyGroup, now)
+                    && (div.archetype == null || (!div.archetype.isCarrierArchetype() && div.archetype != DivisionArchetype.SERVICE_GROUP))
+                    && !div.isUnderAnyPlayerCommandOrder()
+                    && assignedPlayerObj == null
+                    && assignedPlayerWp == null
+                    && assignedEnemyShip == null
+                    && assignedEscortShip == null
+                    && div.avgFluxLevel < 0.65f
+                    && div.currentIntent != DivisionIntentType.PRESS_HOME
+                    && div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE;
+            if (playerOrderUrgent || fullAssaultUrgent || endgameMopUpUrgent
+                    || (cadenceDue && (!committed || hasUrgentTrigger(engine, div, myGroup, enemyGroup, now)))) {
                 DivisionIntentType prevIntent = div.currentIntent;
                 DivisionState prevEnemy = div.targetEnemyDivision;
                 DivisionState prevFriendly = div.targetFriendlyDivision;
@@ -351,6 +362,14 @@ public class DivisionCommanderAI {
                 && distToEnemy > Math.max(effStandoff * 2.15f, 2200f * rScale)
                 && (!hasStation || orchAdvanceOutOfContact || distToStation > Math.max(lineHoldRadius * 2.25f, 1850f * rScale));
 
+        boolean enemyActivelyKitingAway = div.targetEnemyDivision != null
+                && (div.targetEnemyDivision.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || div.targetEnemyDivision.retreatingFraction >= 0.35f)
+                && distToEnemy > effStandoff * 0.92f;
+
         // 1. All Ahead Flank: uprange transit to the front (retains Zero-Flux Speed Boost!), shock charges, pursuit,
         //    gauntlet breakouts, emergency high-flux extraction, and distant objective sprints
         if (fullAssault
@@ -360,6 +379,9 @@ public class DivisionCommanderAI {
                 || intent == DivisionIntentType.RUN_THE_GAUNTLET
                 || intent == DivisionIntentType.GIVE_GENERAL_CHASE
                 || intent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                || (intent == DivisionIntentType.FORM_LINE_AND_FIX
+                        && enemyActivelyKitingAway
+                        && distToEnemy > effStandoff * 1.45f)
                 || (div.activeSetpieceAttack == DivisionSetpieceAttack.LANCE_CHARGE && div.setpieceStage == 2)
                 || (intent == DivisionIntentType.HAUL_OUT_TO_VENT
                         && (div.avgFluxLevel >= 0.72f || div.localForceRatio < 0.65f))
@@ -380,6 +402,7 @@ public class DivisionCommanderAI {
                 || (intent == DivisionIntentType.HOLD_IN_RESERVE
                         && distToStation <= Math.max(600f, div.stationKeepingRadius * 1.15f))
                 || (intent == DivisionIntentType.FORM_LINE_AND_FIX
+                        && !enemyActivelyKitingAway
                         && distToEnemy <= effStandoff * 1.48f
                         && (distToStation <= lineHoldRadius || distToEnemy <= effStandoff * 1.15f))
                 || (intent == DivisionIntentType.TAKE_SCREENING_STATION
@@ -392,6 +415,7 @@ public class DivisionCommanderAI {
 
         // 3. 1/2 Ahead: controlled line maneuver, kiting, standoff engagement zone (bleeds momentum before overshoot!)
         if ((intent == DivisionIntentType.FORM_LINE_AND_FIX
+                        && !enemyActivelyKitingAway
                         && distToEnemy <= effStandoff * 2.05f)
                 || intent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                 || intent == DivisionIntentType.FEIGNED_RETREAT
@@ -831,6 +855,14 @@ public class DivisionCommanderAI {
                 && !div.underDirectObjectiveOrder
                 && div.currentIntent != DivisionIntentType.PRESS_HOME
                 && div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE) {
+            return true;
+        }
+        if (OtcAI.isEndgameMopUpActive(engine, myGroup, enemyGroup, now)
+                && (div.archetype == null || (!div.archetype.isCarrierArchetype() && div.archetype != DivisionArchetype.SERVICE_GROUP))
+                && !div.isUnderAnyPlayerCommandOrder()
+                && div.avgFluxLevel < 0.65f
+                && div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE
+                && div.currentIntent != DivisionIntentType.PRESS_HOME) {
             return true;
         }
         boolean martyrdom = isMartyrdomActive(div, myGroup, now);
@@ -1470,6 +1502,24 @@ public class DivisionCommanderAI {
         // Steps 2 & 3: Post-strike retirement or high-flux line rotation / division extraction (HAUL_OUT_TO_VENT)
         if (!martyrdom && trySelectWithdrawalOrVentIntent(
                 engine, div, myGroup, prevIntent, nearestEnemyDiv, heavyFriendlyToScreen, now)) {
+            return;
+        }
+
+        // Step 3b (Spec 01 C2-INV-09): Endgame Mop-Up Pursuit across all OTC Authority schemes (including
+        // Fire Distribution Only, Command by Direction, Command by Negation, Positive Control, and disrupted OTC).
+        // When only light stragglers remain and the enemy has zero reserves (`>= 4.0x` theater TSFC superiority),
+        // non-carrier, non-service combat divisions never bog down in FORM_LINE_AND_FIX or 8s setpiece marshals.
+        if (nearestEnemyDiv != null
+                && !div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP
+                && div.avgFluxLevel < 0.65f
+                && OtcAI.isEndgameMopUpActive(engine, myGroup, enemyGroup, now)) {
+            Vector2f visEnemyPos = OtcAI.getVisibleCentroidForSide(engine, div.side, nearestEnemyDiv);
+            div.targetEnemyDivision = nearestEnemyDiv;
+            div.stationPoint.set(visEnemyPos);
+            commitIntent(engine, div, DivisionIntentType.GIVE_GENERAL_CHASE,
+                    nearestEnemyDiv.displayName,
+                    "endgame mop-up on \"" + nearestEnemyDiv.displayName + "\"", now);
             return;
         }
 
@@ -3211,6 +3261,12 @@ public class DivisionCommanderAI {
                 if (myGroup.engagementDiscipline == PermanentDivisionManager.EngagementDiscipline.SKIRMISH_WITHDRAW
                         && shouldStandOffDueToTsfOvermatch(engine, div, target, myGroup, now)) {
                     return applyTsfOvermatchResponse(engine, div, target, myGroup, prevIntent, (now - div.lastBreakOffTimestamp) >= 12f, "OTC: ", now);
+                }
+                // Spec 01 C2-INV-09: Under Fire Distribution Only (!allowsPositioning()), OTC designates the Main Effort's
+                // primary target without forcing a static FORM_LINE_AND_FIX posture; let the division run its own mission!
+                if (!auth.allowsPositioning()) {
+                    div.targetEnemyDivision = target;
+                    return false;
                 }
                 // Only Central Planning overrides the Main Effort's own mission style with a fixing posture
                 if (auth != OtcAuthority.POSITIVE_CONTROL) {
@@ -5363,12 +5419,19 @@ public class DivisionCommanderAI {
                 ? PermanentDivisionManager.resolveEffectiveCombatGunStandoff(div, now)
                 : div.standoffRange;
         boolean inActiveGunRange = distToEnemy <= Math.max(1550f, effLineStandoff * 1.30f);
+        boolean targetActivelyKiting = div.targetEnemyDivision != null
+                && (div.targetEnemyDivision.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                || div.targetEnemyDivision.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET)
+                && distToEnemy > effLineStandoff * 0.92f;
         boolean targetCorneredOrWeak = div.targetEnemyDivision != null
                 && (div.targetEnemyDivision.edgeProximityPinch >= 0.28f
                 || div.targetEnemyDivision.isUnableDivision
                 || div.targetEnemyDivision.retreatingFraction >= 0.35f
                 || DivisionState.isDivisionEscapingInPursuit(com.fs.starfarer.api.Global.getCombatEngine(), div.targetEnemyDivision)
-                || div.targetEnemyDivision.combatThreatWeight <= 0.60f);
+                || div.targetEnemyDivision.combatThreatWeight <= 0.60f
+                || targetActivelyKiting);
         boolean uprangeMarchToLine = closeActionLine
                 ? (distToEnemy > Math.max(650f, effLineStandoff * 1.06f) && ship.getFluxLevel() < 0.60f)
                 : (distToEnemy > Math.max(2100f, div.standoffRange * 1.75f));

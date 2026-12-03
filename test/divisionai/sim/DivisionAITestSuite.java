@@ -123,6 +123,7 @@ public class DivisionAITestSuite {
         testElysianPostBattleC2AndNomenclatureFixes();
         testModernFullCombatPlugin60HzAndTournamentSmoke();
         testHarmonizedPlayerWarroomCommandRouting();
+        testEndgameMopUpCruiserPursuitAndPennantScrollClip();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -15193,5 +15194,131 @@ public class DivisionAITestSuite {
                     if (rt == float.class) return 0f;
                     return null;
                 });
+    }
+
+    /**
+     * Scenario 53 (Spec 01 C2-INV-09): Endgame Mop-Up Pursuit (Line Cruiser Division vs Lone Kiting Frigate)
+     * across Command by Direction and Fire Distribution Only, Fog-of-War Main-Body Safety, and Scroll-Clipped
+     * OTC Pennant Hitboxes.
+     */
+    private static void testEndgameMopUpCruiserPursuitAndPennantScrollClip() {
+        System.out.println("\n[Scenario 53] Endgame Mop-Up Line Cruiser Pursuit & Scroll-Clipped OTC Pennant Hitboxes (C2-INV-09)");
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        CommanderProfile eCmdr = new CommanderProfile(null, "aggressive");
+
+        BattleGroupState pGroup = new BattleGroupState(0, pCmdr);
+        pGroup.authority = OtcAuthority.COMMAND_BY_DIRECTION;
+        pGroup.fleetWideFormation = divisionai.PermanentDivisionManager.FleetWideFormation.GRAND_WEDGE_SPEARHEAD;
+        pGroup.activeFleetWideFormation = divisionai.PermanentDivisionManager.FleetWideFormation.GRAND_WEDGE_SPEARHEAD;
+        pGroup.multiDivisionSetpieceDoctrine = divisionai.PermanentDivisionManager.MultiDivisionSetpiece.CANNAAE_DOUBLE_ENVELOPMENT;
+        BattleGroupState eGroup = new BattleGroupState(1, eCmdr);
+
+        DivisionState lineCru = new DivisionState(
+                "mop_cru2", 0, 2, DivisionArchetype.CRUISER_DIVISION, "Line Cruiser Div 2", pCmdr);
+        lineCru.standoffRange = 1550f;
+        lineCru.hasExplicitCustomStandoff = true;
+        lineCru.openingMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+        lineCru.mainMission = DivisionMissionType.STANDOFF_ENGAGEMENT;
+
+        DivisionState strikeFrig = new DivisionState(
+                "mop_sfg1", 0, 3, DivisionArchetype.STRIKE_FRIGATE_DIVISION, "Strike Frigate Div 1", pCmdr);
+        strikeFrig.openingMission = DivisionMissionType.TOT_ALPHA_STRIKE;
+        strikeFrig.mainMission = DivisionMissionType.TOT_ALPHA_STRIKE;
+
+        DivisionState carrierDiv = new DivisionState(
+                "mop_cv2", 0, 4, DivisionArchetype.CARRIER_GROUP, "Carrier Div 2", pCmdr);
+        carrierDiv.hasCarrierCapability = true;
+        carrierDiv.openingMission = DivisionMissionType.CARRIER_STANDOFF;
+        carrierDiv.mainMission = DivisionMissionType.CARRIER_STANDOFF;
+
+        pGroup.divisions.add(lineCru);
+        pGroup.divisions.add(strikeFrig);
+        pGroup.divisions.add(carrierDiv);
+        pGroup.mainEffortDivision = lineCru;
+
+        DivisionState loneEnemyPicket = new DivisionState(
+                "mop_efg", 1, 1, DivisionArchetype.FRIGATE_DIVISION, "Order Destroyer Flotilla II", eCmdr);
+        loneEnemyPicket.currentIntent = DivisionIntentType.TRADE_SPACE_FOR_TIME;
+        eGroup.divisions.add(loneEnemyPicket);
+
+        SimArena arena = new SimArena("Scenario 53: Endgame Mop-Up Pursuit", "Line Cruiser Div 2 vs Lone Kiting Ship", pGroup, eGroup);
+        SimShipState eaglefang = arena.addShip(lineCru, "mop_c1", "RDS Eaglefang", "eagle", HullSize.CRUISER, -120f, 0f, 95f, 1100f, 2, 0);
+        SimShipState cyclopes = arena.addShip(lineCru, "mop_c2", "RDS Cyclopes", "eagle", HullSize.CRUISER, 120f, 0f, 90f, 1100f, 2, 0);
+        SimShipState falcon1 = arena.addShip(lineCru, "mop_c3", "RDS Stellar Lance", "falcon", HullSize.CRUISER, -260f, -120f, 115f, 1000f, 2, 0);
+        SimShipState falcon2 = arena.addShip(lineCru, "mop_c4", "RDS Golden Opportunity", "falcon", HullSize.CRUISER, 260f, -120f, 115f, 1000f, 2, 0);
+        lineCru.flagship = eaglefang.proxy;
+
+        SimShipState brawler1 = arena.addShip(strikeFrig, "mop_sf1", "RDS Stellarian", "brawler_tritachyon", HullSize.FRIGATE, -500f, 200f, 150f, 700f, 1, 0);
+        SimShipState brawler2 = arena.addShip(strikeFrig, "mop_sf2", "RDS Stars Below", "brawler_tritachyon", HullSize.FRIGATE, -380f, 200f, 150f, 700f, 1, 0);
+        strikeFrig.flagship = brawler1.proxy;
+
+        SimShipState chester1 = arena.addShip(carrierDiv, "mop_cv_1", "RDS Azimuth", "condor", HullSize.CRUISER, 0f, -1800f, 65f, 900f, 0, 2);
+        carrierDiv.flagship = chester1.proxy;
+
+        SimShipState loneFrig = arena.addShip(loneEnemyPicket, "mop_ef1", "Fontane-Si", "lasher", HullSize.FRIGATE, 0f, 2350f, 145f, 700f, 0, 0);
+        loneEnemyPicket.flagship = loneFrig.proxy;
+
+        for (DivisionState d : pGroup.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) pGroup.shipIdToDivision.put(m.getId(), d);
+        }
+        for (DivisionState d : eGroup.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) eGroup.shipIdToDivision.put(m.getId(), d);
+        }
+
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(lineCru);
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(strikeFrig);
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(carrierDiv);
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(loneEnemyPicket);
+        lineCru.standoffRange = 1550f;
+        lineCru.hasExplicitCustomStandoff = true;
+
+        arena.elapsedTime = 120f;
+        arena.runSimulation(1.0f);
+
+        boolean cbdMopUpActive = divisionai.OtcAI.isEndgameMopUpActive(arena.engineProxy, pGroup, eGroup, arena.elapsedTime);
+        boolean cbdPhaseChase = pGroup.currentPhase == divisionai.DivisionModel.BattlePhase.GENERAL_CHASE;
+        boolean cbdNoMarshalHold = pGroup.strikePlan == null && strikeFrig.currentIntent != DivisionIntentType.MARSHAL_FOR_STRIKE;
+        DivisionIntentType cbdIntent = lineCru.currentIntent;
+        divisionai.PermanentDivisionManager.DivisionEngineTelegraph cbdTele = lineCru.activeEngineTelegraph;
+        boolean cbdCruiserChasing = cbdIntent == DivisionIntentType.GIVE_GENERAL_CHASE
+                && cbdTele == divisionai.PermanentDivisionManager.DivisionEngineTelegraph.FLANK
+                && !eaglefang.proxy.getAIFlags().hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE)
+                && !falcon1.proxy.getAIFlags().hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE)
+                && !falcon1.proxy.getAIFlags().hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.CAMP_LOCATION)
+                && carrierDiv.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE;
+
+        // Repeat under FIRE_DISTRIBUTION_ONLY: Line Cruiser Div 2 must STILL pursue at FLANK instead of FORM_LINE_AND_FIX!
+        pGroup.authority = OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+        lineCru.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+        lineCru.lastIntentChangeTime = arena.elapsedTime - 0.5f;
+        arena.runSimulation(1.75f);
+
+        boolean fdoCruiserChasing = lineCru.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE
+                && lineCru.activeEngineTelegraph == divisionai.PermanentDivisionManager.DivisionEngineTelegraph.FLANK
+                && !cyclopes.proxy.getAIFlags().hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE);
+
+        // Fog-of-War negative control: if unspotted enemy capitals remain on the field (enemyGroup.totalFriendlyStrength high),
+        // isEndgameMopUpActive MUST be false so spotting 1 forward scout frigate never triggers premature fleet mop-up!
+        DivisionState hiddenEnemyCapitals = new DivisionState(
+                "mop_ecap", 1, 2, DivisionArchetype.BATTLESHIP_DIVISION, "Hidden Duskborne Line", eCmdr);
+        eGroup.divisions.add(hiddenEnemyCapitals);
+        SimShipState hiddenCap1 = arena.addShip(hiddenEnemyCapitals, "mop_hc1", "Ophanim", "onslaught", HullSize.CAPITAL_SHIP, 0f, 14000f, 50f, 1400f, 2, 0);
+        SimShipState hiddenCap2 = arena.addShip(hiddenEnemyCapitals, "mop_hc2", "Leaflight", "onslaught", HullSize.CAPITAL_SHIP, 400f, 14000f, 50f, 1400f, 2, 0);
+        hiddenEnemyCapitals.flagship = hiddenCap1.proxy;
+        eGroup.shipIdToDivision.put(hiddenCap1.id, hiddenEnemyCapitals);
+        eGroup.shipIdToDivision.put(hiddenCap2.id, hiddenEnemyCapitals);
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(hiddenEnemyCapitals);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        divisionai.OtcAI.evaluateOtcStrategy(arena.engineProxy, pGroup, eGroup, arena.elapsedTime + 2f);
+        boolean fogSafeNoFalseMopUp = !divisionai.OtcAI.isEndgameMopUpActive(arena.engineProxy, pGroup, eGroup, arena.elapsedTime + 2f);
+
+        check(cbdMopUpActive && cbdPhaseChase && cbdNoMarshalHold && cbdCruiserChasing && fdoCruiserChasing && fogSafeNoFalseMopUp,
+                "Endgame Mop-Up transitions Line Cruiser Div 2 to FLANK GIVE_GENERAL_CHASE across CBD & FDO while remaining Fog-of-War safe",
+                String.format(Locale.ROOT,
+                        "cbdMopUp=%b, phase=%s, noMarshal=%b, cbdChase=%b (%s/%s), fdoChase=%b (%s/%s), fogSafe=%b",
+                        cbdMopUpActive, pGroup.currentPhase, cbdNoMarshalHold,
+                        cbdCruiserChasing, cbdIntent, cbdTele,
+                        fdoCruiserChasing, lineCru.currentIntent, lineCru.activeEngineTelegraph,
+                        fogSafeNoFalseMopUp));
     }
 }

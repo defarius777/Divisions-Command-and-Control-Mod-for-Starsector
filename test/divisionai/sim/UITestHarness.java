@@ -111,6 +111,7 @@ public class UITestHarness {
         auditChatterVerbosityModes(res);
         auditTimeSpaceConvergenceAndAlphaCoreTakeover(res);
         auditNavalFormationsAndOmegaCores(res);
+        auditScrolledPennantViewportClipping(res);
         StarsectorUISimulator.runOneToOneStarsectorUISimulation(res);
 
         // Audit Battle Screen right-side Time, Space, and Firepower square-bordered icon buttons
@@ -6052,5 +6053,63 @@ public class UITestHarness {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static void auditScrolledPennantViewportClipping(UIAuditResult res) {
+        // Simulate DivisionEditorDialog rightCol viewport (x=820..1308, y=100..696) and toolbar Close [Esc] at y=710..734.
+        // When rightCol scrolls down by 90px, hostPanel moves UP so the 4th pennant (FIRE_DISTRIBUTION_ONLY) sits at y=690..794,
+        // overlapping Close [Esc] at y=720! OtcPennantBox.contains MUST reject clicks above rightCol's top clip (y > 696)
+        // while still accepting clicks inside the visible viewport (y <= 696).
+        final com.fs.starfarer.api.ui.PositionAPI clipPos = (com.fs.starfarer.api.ui.PositionAPI) Proxy.newProxyInstance(
+                UITestHarness.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.PositionAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getX".equals(n)) return 820f;
+                    if ("getY".equals(n)) return 100f;
+                    if ("getWidth".equals(n)) return 488f;
+                    if ("getHeight".equals(n)) return 596f;
+                    return 0f;
+                });
+        final com.fs.starfarer.api.ui.UIComponentAPI clipCol = (com.fs.starfarer.api.ui.UIComponentAPI) Proxy.newProxyInstance(
+                UITestHarness.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.UIComponentAPI.class},
+                (p, m, a) -> "getPosition".equals(m.getName()) ? clipPos : null);
+
+        final float[] hostY = new float[]{580f}; // unscrolled: pennant at 580 + 96 = 676..780 -> scrolled: 600 + 96 = 696..800
+        final com.fs.starfarer.api.ui.PositionAPI hostPos = (com.fs.starfarer.api.ui.PositionAPI) Proxy.newProxyInstance(
+                UITestHarness.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.PositionAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getX".equals(n)) return 820f;
+                    if ("getY".equals(n)) return hostY[0];
+                    if ("getWidth".equals(n)) return 472f;
+                    if ("getHeight".equals(n)) return 206f;
+                    return 0f;
+                });
+        final com.fs.starfarer.api.ui.CustomPanelAPI hostPanel = (com.fs.starfarer.api.ui.CustomPanelAPI) Proxy.newProxyInstance(
+                UITestHarness.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.CustomPanelAPI.class},
+                (p, m, a) -> "getPosition".equals(m.getName()) ? hostPos : null);
+
+        divisionai.DivisionUiWidgets.OtcPennantBox fdoBox = new divisionai.DivisionUiWidgets.OtcPennantBox(
+                OtcAuthority.FIRE_DISTRIBUTION_ONLY, hostPanel, clipCol, 360f, 96f, 104f, 104f);
+        divisionai.DivisionUiWidgets.OperationalTemplateBox tplBox = new divisionai.DivisionUiWidgets.OperationalTemplateBox(
+                PermanentDivisionManager.OperationalTemplate.LINEAR_WARFARE, hostPanel, clipCol, 360f, 96f, 104f, 104f);
+
+        // Unscrolled (hostY = 480 -> pennant spans y = 576..680, strictly inside clip y = 100..696): click at (1210, 620) hits
+        hostY[0] = 480f;
+        boolean visibleClickHits = fdoBox.contains(1210f, 620f) && tplBox.contains(1210f, 620f);
+
+        // Scrolled up under Close [Esc] button (hostY = 620 -> pennant spans y = 716..820, above clip top 696): click at (1210, 722) REJECTED!
+        hostY[0] = 620f;
+        boolean scrolledCloseButtonProtected = !fdoBox.contains(1210f, 722f) && !tplBox.contains(1210f, 722f);
+
+        res.record(
+                visibleClickHits && scrolledCloseButtonProtected,
+                "Scroll-Clipped OTC Pennant & Operational Template Hitboxes (No Close [Esc] Phantom Click)",
+                String.format(Locale.ROOT, "visibleClickHits=%b, scrolledCloseProtected=%b",
+                        visibleClickHits, scrolledCloseButtonProtected));
     }
 }
