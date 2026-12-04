@@ -2898,6 +2898,7 @@ public final class FactionFleetDoctrines {
         dst.customDivisionInterval = src.customDivisionInterval;
         dst.customStandoffRange = src.customStandoffRange;
         dst.customStandoffManual = src.customStandoffManual;
+        dst.customStandoffMatchGuns = src.customStandoffMatchGuns;
         dst.customOpeningMission = src.customOpeningMission;
         dst.customMainMission = src.customMainMission;
         dst.customStrikeCraftOpeningMission = src.customStrikeCraftOpeningMission;

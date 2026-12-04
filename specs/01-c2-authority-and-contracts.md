@@ -69,4 +69,20 @@ When a non-skirmisher warship division (`DESTROYER`, `CRUISER`, `CAPITAL`) enter
   1. Each Threat division holds its current corrupted/functional callsign for an independently sampled duration in `[5.0s, 30.0s]` inclusive, quantized in exact `0.1s` steps (`(50 + rng.nextInt(251)) * 0.1f`), and transitions to a *distinct* Threat frame (`newFrame != prevFrame`) when its timer expires.
   2. Threat name timers MUST ONLY progress while simulation time is actively flowing (`engine != null && !engine.isPaused()` in combat using `engine.getTotalElapsedTime(false)`; `Global.getSector() != null && !Global.getSector().isPaused()` in campaign tooltips). Zero `System.currentTimeMillis()` wall-clock polling may mutate Threat division names while paused.
 
+## 11. Doctrinal "Match Guns" Standoff Default & 3-State Inheritance (`C2-INV-11`)
+- **Fleet Doctrine `"Match Guns"` Mode & Default**:
+  - `FleetDoctrineConfig` MUST model `"Match Guns"` (`isStandoffMatchGuns(DoctrineDivisionType)`) as a first-class per-division-type standoff policy alongside fixed numeric standoff presets (`450u..2000u`), defaulting **`isStandoffMatchGuns(dt) == true` across ALL `DoctrineDivisionType` entries** on new campaigns and `Reset Defaults`.
+  - `FleetDoctrineDialog` MUST expose a `[Match Guns]` button (`SET_STANDOFF_RANGE:<DT>:AUTO`) on every division type's `Standoff Range` row and reflect `Standoff Match Guns` vs `Standoff <N>u` in collapsed division-type summary headers.
+- **3-State Individual Division Standoff (`PermanentDivisionSpec` & `DivisionConfigureSubscreen`)**:
+  - Player `PermanentDivisionSpec` standoff MUST maintain three distinct, non-overlapping states:
+    1. **`INHERIT` (`!customStandoffMatchGuns && customStandoffRange == null`)** — Default for newly created and auto-assigned divisions. `syncPermanentDivisions`, `createDivision`, `assignShipToDivision`, and `removeShipFromDivision` MUST NEVER overwrite `INHERIT` with a static `customStandoffRange`. When `FleetDoctrineConfig.isStandoffMatchGuns(dt)` is `true`, `INHERIT` dynamically resolves to the division's live gun/wing envelope (falling back to `cfg.getStandoffRange(dt)` when empty); when `false`, `INHERIT` resolves to `cfg.getStandoffRange(dt)` and sets `div.hasExplicitCustomStandoff = true` for player divisions so doctrinal numeric standoffs (e.g., `800u`) are honored in combat.
+    2. **`MATCH_GUNS` (`customStandoffMatchGuns == true`)** — Explicit per-division gun-matching override (`DIV_STANDOFF_RANGE:AUTO`) that dynamically tracks ship assignments and weapon refits even when Fleet Doctrine for `dt` uses a fixed numeric standoff.
+    3. **`CUSTOM_MANUAL` (`!customStandoffMatchGuns && customStandoffRange != null && customStandoffManual`)** — Explicit per-division numeric override (`DIV_STANDOFF_RANGE:<N>`), setting `div.hasExplicitCustomStandoff = true`.
+  - `DivisionConfigureSubscreen` MUST highlight `[Inherit]` ONLY in `INHERIT` mode and `[Match (...)]` ONLY in explicit `MATCH_GUNS` mode.
+- **Main-Battery P70 Gun Standoff Calculation**:
+  - `computeDivisionLongestGunRangeFromMembers` MUST compute each ship's OP-weighted 70th-percentile (`P70`) non-PD, non-missile direct-fire main-battery gun range (matching `ShipCapabilityProfile.mainBatteryGunRange`) and take the division median across assigned ships (plus offensive fighter wing reach for carrier archetypes), preventing a single small long-range support mount (e.g., a 4-OP Tactical Laser) from inflating an entire cruiser/battleship division's standoff to `1650u+`.
+- **One-Time Save-Load Migration (`divisionai_standoff_match_guns_doctrine_v1`)**:
+  - On campaign load (`DivisionAIModPlugin.onGameLoad`), a one-time versioned migration MUST overwrite all division types in `divisionai_fleet_doctrine_v1` (and `divisionai_player_faction_doctrine_v1` if present) to `Match Guns` (`setStandoffMatchGuns(dt, true)`), and reset non-manual `PermanentDivisionSpec` auto-standoffs (`!customStandoffManual`) back to `INHERIT` (`customStandoffRange = null`, `customStandoffMatchGuns = false`).
+
+
 

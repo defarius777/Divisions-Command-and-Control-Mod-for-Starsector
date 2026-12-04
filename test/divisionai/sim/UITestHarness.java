@@ -6111,5 +6111,29 @@ public class UITestHarness {
                 "Scroll-Clipped OTC Pennant & Operational Template Hitboxes (No Close [Esc] Phantom Click)",
                 String.format(Locale.ROOT, "visibleClickHits=%b, scrolledCloseProtected=%b",
                         visibleClickHits, scrolledCloseButtonProtected));
+
+        boolean doctrineMatchGunsBtnOk = false;
+        boolean threeStateCfgUiOk = false;
+        try {
+            String fddSrc = new String(
+                    Files.readAllBytes(new File("src/divisionai/FleetDoctrineDialog.java").toPath()),
+                    StandardCharsets.UTF_8);
+            String cfgSubSrc = new String(
+                    Files.readAllBytes(new File("src/divisionai/DivisionConfigureSubscreen.java").toPath()),
+                    StandardCharsets.UTF_8);
+            doctrineMatchGunsBtnOk = fddSrc.contains("addStandoffModifierRow(")
+                    && fddSrc.contains("Standoff Range: Match Guns")
+                    && fddSrc.contains("updateDivisionTypeStandoffMatchGuns(")
+                    && classHasMethod(FleetDoctrineDialog.class, "addStandoffModifierRow");
+            threeStateCfgUiOk = cfgSubSrc.contains("boolean isInherit = !isManualCustom && !isExplicitMatchGuns;")
+                    && cfgSubSrc.contains("if (isExplicitMatchGuns) bAuto.highlight();")
+                    && cfgSubSrc.contains("if (isInherit) bInh.highlight();");
+        } catch (Exception ignored) {
+        }
+        res.record(
+                doctrineMatchGunsBtnOk && threeStateCfgUiOk,
+                "Fleet Doctrine 'Match Guns' Default Controls & 3-State Configure Division Standoff Highlighting (C2-INV-11)",
+                String.format(Locale.ROOT, "doctrineMatchGunsUi=%b, threeStateCfgUi=%b",
+                        doctrineMatchGunsBtnOk, threeStateCfgUiOk));
     }
 }

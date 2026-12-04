@@ -19,6 +19,8 @@ import divisionai.DivisionModel.DivisionState;
 import divisionai.DivisionNomenclature;
 import divisionai.DivisionNomenclature.NomenclatureCategory;
 import divisionai.DivisionTacticalMapOverlay;
+import divisionai.FactionFleetDoctrines;
+import divisionai.PermanentDivisionManager;
 import divisionai.PermanentDivisionManager.DivisionMissionType;
 import divisionai.PermanentDivisionManager.OtcAuthority;
 import divisionai.sim.SimArena.ScenarioRecording;
@@ -125,6 +127,7 @@ public class DivisionAITestSuite {
         testHarmonizedPlayerWarroomCommandRouting();
         testEndgameMopUpCruiserPursuitAndPennantScrollClip();
         testMessRemnantDerelictNomenclatureAndPauseGatedThreatTimers();
+        testDoctrinalMatchGunsDefaultThreeStateInheritanceAndSaveMigration();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -15513,5 +15516,281 @@ public class DivisionAITestSuite {
                         frozenWhilePaused, initialRem,
                         heldBeforeExpiry,
                         rotatedOnFlowingTime, tName0, afterExpiry, nextRem));
+    }
+
+    private static void testDoctrinalMatchGunsDefaultThreeStateInheritanceAndSaveMigration() {
+        System.out.println("\n[Scenario 55] Doctrinal Match Guns Default, 3-State Standoff Inheritance, P70 Main-Battery Math & Save Migration (Spec 01 C2-INV-11)");
+
+        // 1. Verify FleetDoctrineConfig defaults ALL division types to Match Guns, and round-trips serialization cleanly
+        PermanentDivisionManager.FleetDoctrineConfig freshDoc = new PermanentDivisionManager.FleetDoctrineConfig();
+        boolean allDefaultMatchGuns = true;
+        for (PermanentDivisionManager.DoctrineDivisionType dt : PermanentDivisionManager.DoctrineDivisionType.values()) {
+            if (!freshDoc.isStandoffMatchGuns(dt)) {
+                allDefaultMatchGuns = false;
+                break;
+            }
+        }
+        freshDoc.setStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER, 900);
+        boolean setNumericFlipsFalse = !freshDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER)
+                && freshDoc.getStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER) == 900
+                && freshDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.BATTLESHIP);
+        PermanentDivisionManager.FleetDoctrineConfig roundTripDoc = freshDoc.copy();
+        boolean roundTripOk = !roundTripDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER)
+                && roundTripDoc.getStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER) == 900
+                && roundTripDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.BATTLESHIP);
+
+        // 2. Mock a Cruiser FleetMemberAPI with 2x 1100u LARGE (24 OP) main guns + 1x 1650u SMALL (4 OP) support beam
+        // Verify P70 main-battery math resolves 1100u (not inflated to 1650u by the single small Tactical Laser)
+        final com.fs.starfarer.api.loading.WeaponSpecAPI mainGunSpec =
+                (com.fs.starfarer.api.loading.WeaponSpecAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.loading.WeaponSpecAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getMaxRange".equals(mn)) return 1100f;
+                            if ("getOrdnancePointCost".equals(mn)) return 24f;
+                            if ("getSize".equals(mn)) return com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE;
+                            if ("getType".equals(mn)) return com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC;
+                            if ("isBeam".equals(mn)) return false;
+                            if ("getAIHints".equals(mn)) return java.util.EnumSet.noneOf(com.fs.starfarer.api.combat.WeaponAPI.AIHints.class);
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == float.class) return 0f;
+                            if (rt == int.class) return 0;
+                            return null;
+                        });
+        final com.fs.starfarer.api.loading.WeaponSpecAPI smallBeamSpec =
+                (com.fs.starfarer.api.loading.WeaponSpecAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.loading.WeaponSpecAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getMaxRange".equals(mn)) return 1650f;
+                            if ("getOrdnancePointCost".equals(mn)) return 4f;
+                            if ("getSize".equals(mn)) return com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.SMALL;
+                            if ("getType".equals(mn)) return com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY;
+                            if ("isBeam".equals(mn)) return true;
+                            if ("getAIHints".equals(mn)) return java.util.EnumSet.noneOf(com.fs.starfarer.api.combat.WeaponAPI.AIHints.class);
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == float.class) return 0f;
+                            if (rt == int.class) return 0;
+                            return null;
+                        });
+        final com.fs.starfarer.api.combat.ShipVariantAPI cruiserVar =
+                (com.fs.starfarer.api.combat.ShipVariantAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipVariantAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getFittedWeaponSlots".equals(mn)) return java.util.Arrays.asList("WS0001", "WS0002", "WS0003");
+                            if ("getWeaponSpec".equals(mn) && a != null && a.length == 1) {
+                                return "WS0003".equals(a[0]) ? smallBeamSpec : mainGunSpec;
+                            }
+                            if ("getHullSize".equals(mn)) return HullSize.CRUISER;
+                            if ("hasHullMod".equals(mn)) return false;
+                            if ("getFittedWings".equals(mn)) return java.util.Collections.emptyList();
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == float.class) return 0f;
+                            if (rt == int.class) return 0;
+                            return null;
+                        });
+        final com.fs.starfarer.api.fleet.FleetMemberAPI cruiserMember =
+                (com.fs.starfarer.api.fleet.FleetMemberAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getId".equals(mn)) return "fm_cruiser_1";
+                            if ("getShipName".equals(mn)) return "RDS Terror";
+                            if ("getVariant".equals(mn)) return cruiserVar;
+                            if ("getStats".equals(mn)) return null;
+                            if ("isFighterWing".equals(mn) || "isMothballed".equals(mn) || "isCivilian".equals(mn)) return false;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == float.class) return 0f;
+                            if (rt == int.class) return 0;
+                            return null;
+                        });
+        final com.fs.starfarer.api.campaign.FleetDataAPI mockFleetData =
+                (com.fs.starfarer.api.campaign.FleetDataAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.campaign.FleetDataAPI.class},
+                        (p, m, a) -> {
+                            if ("getMembersListCopy".equals(m.getName())) {
+                                return java.util.Collections.singletonList(cruiserMember);
+                            }
+                            return java.util.Collections.emptyList();
+                        });
+        final com.fs.starfarer.api.campaign.CampaignFleetAPI mockPlayerFleet =
+                (com.fs.starfarer.api.campaign.CampaignFleetAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.campaign.CampaignFleetAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getFleetData".equals(mn)) return mockFleetData;
+                            if ("isPlayerFleet".equals(mn)) return true;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == float.class) return 0f;
+                            if (rt == int.class) return 0;
+                            return null;
+                        });
+
+        PermanentDivisionManager.PermanentDivisionSpec cruiserSpec =
+                new PermanentDivisionManager.PermanentDivisionSpec("div_ca_1", "Line Cruiser Div 1", DivisionArchetype.CRUISER_DIVISION);
+        cruiserSpec.memberIds.add("fm_cruiser_1");
+        cruiserSpec.flagshipMemberId = "fm_cruiser_1";
+
+        int p70GunStandoff = PermanentDivisionManager.computeDivisionLongestGunRange(cruiserSpec, mockPlayerFleet);
+        boolean p70MathOk = (p70GunStandoff == 1100);
+
+        // 3. Verify 3-State Standoff Inheritance (INHERIT vs explicit MATCH_GUNS vs CUSTOM_MANUAL) & Combat Locking
+        PermanentDivisionManager.FleetDoctrineConfig docCfg = new PermanentDivisionManager.FleetDoctrineConfig();
+        // State 1A: INHERIT + Doctrine Match Guns -> 1100u (hasExplicitCustomStandoff == false)
+        int effInheritMatch = PermanentDivisionManager.resolveEffectiveStandoffRange(cruiserSpec, docCfg, mockPlayerFleet);
+        DivisionState combatDiv = new DivisionState("div_ca_1", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Line Cruiser Div 1", new CommanderProfile(null, "steady"));
+        combatDiv.medianMainBatteryRange = 1100f;
+        combatDiv.minMainBatteryRange = 1100f;
+        combatDiv.avgEngageRange = 1100f;
+        PermanentDivisionManager.applyDoctrineModifiersToCombatDivision(combatDiv, cruiserSpec, docCfg);
+        boolean inheritMatchOk = (effInheritMatch == 1100)
+                && Math.abs(combatDiv.standoffRange - 1100f) < 1f
+                && !combatDiv.hasExplicitCustomStandoff;
+
+        // State 1B: INHERIT + Doctrine fixed 800u -> 800u AND locks combat standoff (hasExplicitCustomStandoff == true)
+        docCfg.setStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER, 800);
+        int effInheritFixed = PermanentDivisionManager.resolveEffectiveStandoffRange(cruiserSpec, docCfg, mockPlayerFleet);
+        PermanentDivisionManager.applyDoctrineModifiersToCombatDivision(combatDiv, cruiserSpec, docCfg);
+        boolean inheritFixedOk = (effInheritFixed == 800)
+                && Math.abs(combatDiv.standoffRange - 800f) < 1f
+                && combatDiv.hasExplicitCustomStandoff;
+
+        // State 2: Explicit per-division MATCH_GUNS overrides fixed 800u Doctrine -> 1100u (hasExplicitCustomStandoff == false)
+        cruiserSpec.customStandoffMatchGuns = true;
+        cruiserSpec.customStandoffRange = null;
+        cruiserSpec.customStandoffManual = false;
+        int effExplicitMatch = PermanentDivisionManager.resolveEffectiveStandoffRange(cruiserSpec, docCfg, mockPlayerFleet);
+        PermanentDivisionManager.applyDoctrineModifiersToCombatDivision(combatDiv, cruiserSpec, docCfg);
+        boolean explicitMatchOk = (effExplicitMatch == 1100)
+                && Math.abs(combatDiv.standoffRange - 1100f) < 1f
+                && !combatDiv.hasExplicitCustomStandoff;
+
+        // State 3: Explicit per-division CUSTOM_MANUAL (1350u) -> 1350u (hasExplicitCustomStandoff == true)
+        cruiserSpec.customStandoffMatchGuns = false;
+        cruiserSpec.customStandoffRange = Integer.valueOf(1350);
+        cruiserSpec.customStandoffManual = true;
+        int effManual = PermanentDivisionManager.resolveEffectiveStandoffRange(cruiserSpec, docCfg, mockPlayerFleet);
+        PermanentDivisionManager.applyDoctrineModifiersToCombatDivision(combatDiv, cruiserSpec, docCfg);
+        boolean manualCustomOk = (effManual == 1350)
+                && Math.abs(combatDiv.standoffRange - 1350f) < 1f
+                && combatDiv.hasExplicitCustomStandoff;
+
+        // 4. Verify One-Time Save-Load Migration overwrites legacy player Fleet Doctrine & resets non-manual division standoffs
+        com.fs.starfarer.api.campaign.SectorAPI prevSector = null;
+        try {
+            prevSector = com.fs.starfarer.api.Global.getSector();
+        } catch (Throwable ignored) {
+        }
+        boolean saveMigrationOk = false;
+        try {
+            final java.util.Map<String, Object> pdata = new java.util.HashMap<>();
+            // Pre-populate legacy save state: Fleet Doctrine & Personal Faction Doctrine had fixed numeric standoffs (800u)
+            java.util.Map<String, Object> legacyDocMap = new java.util.LinkedHashMap<>();
+            for (PermanentDivisionManager.DoctrineDivisionType dt : PermanentDivisionManager.DoctrineDivisionType.values()) {
+                legacyDocMap.put("standoff_" + dt.name(), Integer.valueOf(800));
+            }
+            pdata.put("divisionai_fleet_doctrine_v1", new java.util.LinkedHashMap<>(legacyDocMap));
+            pdata.put(FactionFleetDoctrines.PERSISTENT_PLAYER_FACTION_DOCTRINE_KEY, new java.util.LinkedHashMap<>(legacyDocMap));
+            pdata.put("divisionai_permanent_divisions_initialized", Boolean.TRUE);
+
+            java.util.List<java.util.Map<String, Object>> rawSpecs = new java.util.ArrayList<>();
+            java.util.Map<String, Object> autoDivMap = new java.util.LinkedHashMap<>();
+            autoDivMap.put("id", "div_ca_1");
+            autoDivMap.put("name", "Line Cruiser Div 1");
+            autoDivMap.put("archetype", DivisionArchetype.CRUISER_DIVISION.name());
+            autoDivMap.put("flagshipMemberId", "fm_cruiser_1");
+            autoDivMap.put("memberIds", new java.util.ArrayList<>(java.util.Collections.singletonList("fm_cruiser_1")));
+            autoDivMap.put("customLineStandoff", Integer.valueOf(1650)); // Legacy auto-stamped longest gun (non-manual)
+            rawSpecs.add(autoDivMap);
+
+            java.util.Map<String, Object> manualDivMap = new java.util.LinkedHashMap<>();
+            manualDivMap.put("id", "div_ca_2");
+            manualDivMap.put("name", "Line Cruiser Div 2");
+            manualDivMap.put("archetype", DivisionArchetype.CRUISER_DIVISION.name());
+            manualDivMap.put("memberIds", new java.util.ArrayList<String>());
+            manualDivMap.put("customLineStandoff", Integer.valueOf(950));
+            manualDivMap.put("customLineStandoffManual", Boolean.TRUE);
+            rawSpecs.add(manualDivMap);
+            pdata.put("divisionai_permanent_divisions_v2", rawSpecs);
+
+            com.fs.starfarer.api.campaign.SectorAPI mockSector =
+                    (com.fs.starfarer.api.campaign.SectorAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            DivisionAITestSuite.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.campaign.SectorAPI.class},
+                            (p, m, a) -> {
+                                String mn = m.getName();
+                                if ("getPersistentData".equals(mn)) return pdata;
+                                if ("getPlayerFleet".equals(mn)) return mockPlayerFleet;
+                                return null;
+                            });
+            com.fs.starfarer.api.Global.setSector(mockSector);
+
+            // Before migration, legacy map deserializes as fixed 800u (isStandoffMatchGuns == false)
+            boolean preMigWasFixed = !PermanentDivisionManager.getFleetDoctrine()
+                    .isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER);
+
+            // Run one-time save migration on existing save (newGame = false)
+            PermanentDivisionManager.migrateDoctrineStandoffToMatchGunsDefault(false);
+
+            PermanentDivisionManager.FleetDoctrineConfig postMigDoc = PermanentDivisionManager.getFleetDoctrine();
+            boolean postMigAllMatch = true;
+            for (PermanentDivisionManager.DoctrineDivisionType dt : PermanentDivisionManager.DoctrineDivisionType.values()) {
+                if (!postMigDoc.isStandoffMatchGuns(dt)) {
+                    postMigAllMatch = false;
+                    break;
+                }
+            }
+            PermanentDivisionManager.FleetDoctrineConfig postMigPersonal = FactionFleetDoctrines.getAppliedPlayerFactionDoctrine();
+            boolean postMigPersonalMatch = postMigPersonal != null
+                    && postMigPersonal.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER);
+
+            java.util.List<PermanentDivisionManager.PermanentDivisionSpec> postSpecs =
+                    PermanentDivisionManager.ensureInitializedForPlayerFleet();
+            boolean autoDivResetToInherit = false;
+            boolean manualDivPreserved = false;
+            for (PermanentDivisionManager.PermanentDivisionSpec s : postSpecs) {
+                if ("div_ca_1".equals(s.id)) {
+                    autoDivResetToInherit = (s.customStandoffRange == null && !s.customStandoffMatchGuns && !s.customStandoffManual)
+                            && PermanentDivisionManager.resolveEffectiveStandoffRange(s, postMigDoc, mockPlayerFleet) == 1100;
+                } else if ("div_ca_2".equals(s.id)) {
+                    manualDivPreserved = (s.customStandoffRange != null && s.customStandoffRange.intValue() == 950 && s.customStandoffManual);
+                }
+            }
+
+            // Second load after player deliberately sets CRUISER to 750u must NOT re-overwrite!
+            PermanentDivisionManager.updateDivisionTypeStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER, 750);
+            PermanentDivisionManager.migrateDoctrineStandoffToMatchGunsDefault(false);
+            boolean idempotentOnceStamped = !PermanentDivisionManager.getFleetDoctrine()
+                    .isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER)
+                    && PermanentDivisionManager.getFleetDoctrine().getStandoffRange(PermanentDivisionManager.DoctrineDivisionType.CRUISER) == 750;
+
+            saveMigrationOk = preMigWasFixed && postMigAllMatch && postMigPersonalMatch
+                    && autoDivResetToInherit && manualDivPreserved && idempotentOnceStamped;
+        } finally {
+            try {
+                com.fs.starfarer.api.Global.setSector(prevSector);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        check(allDefaultMatchGuns && setNumericFlipsFalse && roundTripOk && p70MathOk
+                        && inheritMatchOk && inheritFixedOk && explicitMatchOk && manualCustomOk && saveMigrationOk,
+                "Doctrinal Match Guns Default Across All Division Types, 3-State Inheritance, P70 Main-Battery Math & One-Time Save Migration",
+                String.format(Locale.ROOT,
+                        "defaultAllMatch=%b, roundTrip=%b, p70Gun=%du, inhMatch=%b, inhFixed800=%b, expMatch=%b, manual1350=%b, saveMig=%b",
+                        allDefaultMatchGuns, roundTripOk, p70GunStandoff,
+                        inheritMatchOk, inheritFixedOk, explicitMatchOk, manualCustomOk, saveMigrationOk));
     }
 }

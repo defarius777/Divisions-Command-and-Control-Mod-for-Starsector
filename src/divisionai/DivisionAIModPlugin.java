@@ -53,6 +53,7 @@ public class DivisionAIModPlugin extends BaseModPlugin {
         if (sector != null) {
             PermanentDivisionManager.ensureInitializedForPlayerFleet();
             PermanentDivisionManager.migrateAutoStandoffToGunRange();
+            PermanentDivisionManager.migrateDoctrineStandoffToMatchGunsDefault(newGame);
             PermanentDivisionManager.syncDoctrineAndDivisionDefaultsWithPhysicsScale();
             PermanentDivisionManager.migrateDivisionNamesToNavalTerms();
             PermanentDivisionManager.migrateFleetWideFormationDefaultToAuto();

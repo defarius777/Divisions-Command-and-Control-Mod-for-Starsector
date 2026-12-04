@@ -959,9 +959,10 @@ public class DivisionAutoFormer {
             div.openingPhaseDurationSeconds = docCfg.getOpeningDurationSeconds();
             div.openingMission = docCfg.getOpeningMission(docType);
             div.mainMission = docCfg.getMainMission(docType);
-            int cfgStandoff = docCfg.getStandoffRange(docType);
-            div.hasExplicitCustomStandoff = (cfgStandoff != docType.defaultStandoffRangeUnits)
-                    && (cfgStandoff != PermanentDivisionManager.getEffectiveDefaultStandoffRangeUnits(docType));
+            float cfgStandoff = docCfg.isStandoffMatchGuns(docType)
+                    ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, docCfg)
+                    : docCfg.getStandoffRange(docType);
+            div.hasExplicitCustomStandoff = !docCfg.isStandoffMatchGuns(docType);
             div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
                     div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
             div.stationKeepingMult = docCfg.getStationKeepingMult(docType);
@@ -987,7 +988,9 @@ public class DivisionAutoFormer {
             if (aiDocCfg != null) {
                 div.stationSpacing = aiDocCfg.getStationSpacing(docType);
                 div.divisionInterval = aiDocCfg.getDivisionInterval(docType);
-                int cfgStandoff = aiDocCfg.getStandoffRange(docType);
+                float cfgStandoff = aiDocCfg.isStandoffMatchGuns(docType)
+                        ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, aiDocCfg)
+                        : aiDocCfg.getStandoffRange(docType);
                 div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
                         div, docType, cfgStandoff, false);
                 div.stationKeepingMult = aiDocCfg.getStationKeepingMult(docType);

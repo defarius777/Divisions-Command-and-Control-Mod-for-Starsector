@@ -239,7 +239,7 @@ final class DivisionConfigureSubscreen {
         FleetDoctrineConfig doctrineCfg = PermanentDivisionManager.getFleetDoctrine();
         int effIntra = PermanentDivisionManager.resolveEffectiveStationSpacing(spec, doctrineCfg);
         int effInter = PermanentDivisionManager.resolveEffectiveDivisionInterval(spec, doctrineCfg);
-        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
+        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg, fleet);
         int longestGunRange = PermanentDivisionManager.computeDivisionLongestGunRange(spec, fleet);
         LineStation effPrefSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
         DivisionFormation effFormation = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
@@ -329,14 +329,15 @@ final class DivisionConfigureSubscreen {
                 darkColor,
                 positive);
 
-        // 5. Line Standoff distance row (with Match Guns button)
+        // 5. Line Standoff distance row (3 modes: Inherit, explicit Match Guns, manual +/-)
         addDivisionStandoffRow(
                 dialog,
                 leftCol,
                 colWidth - 16f,
                 effStandoff,
                 longestGunRange,
-                spec.customStandoffRange != null && spec.customStandoffManual,
+                !spec.customStandoffMatchGuns && spec.customStandoffRange != null && spec.customStandoffManual,
+                spec.customStandoffMatchGuns,
                 baseColor,
                 darkColor,
                 highlight,
@@ -946,7 +947,8 @@ final class DivisionConfigureSubscreen {
             float rowWidth,
             int effStandoff,
             int longestGunRange,
-            boolean isCustom,
+            boolean isManualCustom,
+            boolean isExplicitMatchGuns,
             Color baseColor,
             Color darkColor,
             Color highlight,
@@ -955,10 +957,12 @@ final class DivisionConfigureSubscreen {
         CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 26f, dialog.subPanelPlugin);
         TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 26f, false);
 
+        boolean isInherit = !isManualCustom && !isExplicitMatchGuns;
         String label = longestGunRange > 0
                 ? String.format(Locale.ROOT, "Standoff: %du (Guns %du)", effStandoff, longestGunRange)
                 : String.format(Locale.ROOT, "Standoff: %du", effStandoff);
-        LabelAPI stLbl = rowUi.addPara(label, 0f, isCustom ? highlight : baseColor, label);
+        Color lblColor = isManualCustom ? highlight : (isExplicitMatchGuns ? positive : baseColor);
+        LabelAPI stLbl = rowUi.addPara(label, 0f, lblColor, label);
         float stLblBot = DivisionUiWidgets.wrapLabelInPlace(stLbl, CONTROL_COL_X - 12f, 4f, 4f);
         DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) stLbl, "Standoff Range:");
 
@@ -980,15 +984,15 @@ final class DivisionConfigureSubscreen {
                 ? ("Match (" + longestGunRange + "u)")
                 : "Match Guns";
         ButtonAPI bAuto = dialog.registerButton(
-                rowUi.addButton(autoLabel, "DIV_STANDOFF_RANGE:AUTO", positive, darkColor, Alignment.MID, CutStyle.TL_BR, 148f, 20f, 0f),
+                rowUi.addButton(autoLabel, "DIV_STANDOFF_RANGE:AUTO", isExplicitMatchGuns ? positive : baseColor, darkColor, Alignment.MID, CutStyle.TL_BR, 148f, 20f, 0f),
                 "DIV_STANDOFF_RANGE:AUTO");
-        bAuto.setEnabled(longestGunRange > 0);
+        if (isExplicitMatchGuns) bAuto.highlight();
         bAuto.getPosition().inTL(x + 124f, 3f);
 
         ButtonAPI bInh = dialog.registerButton(
-                rowUi.addButton("Inherit", "DIV_STANDOFF_RANGE:INHERIT", !isCustom ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 86f, 20f, 0f),
+                rowUi.addButton("Inherit", "DIV_STANDOFF_RANGE:INHERIT", isInherit ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 86f, 20f, 0f),
                 "DIV_STANDOFF_RANGE:INHERIT");
-        if (!isCustom) bInh.highlight();
+        if (isInherit) bInh.highlight();
         bInh.getPosition().inTL(x + 278f, 3f);
 
         DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(26f, stLblBot + 4f));

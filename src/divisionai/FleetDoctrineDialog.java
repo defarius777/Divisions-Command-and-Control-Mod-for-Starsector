@@ -781,6 +781,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                     int currSpacing = doctrine.getStationSpacing(dt);
                     int currInter = doctrine.getDivisionInterval(dt);
                     int currStandoff = doctrine.getStandoffRange(dt);
+                    boolean currMatchGuns = doctrine.isStandoffMatchGuns(dt);
                     DivisionMissionType currOpenMis = doctrine.getOpeningMission(dt);
                     DivisionMissionType currMainMis = doctrine.getMainMission(dt);
                     LineStation currLineStation = doctrine.getLineStation(dt);
@@ -799,6 +800,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                             currSpacing,
                             currInter,
                             currStandoff,
+                            currMatchGuns,
                             currOpenMis,
                             currMainMis,
                             baseColor,
@@ -852,11 +854,14 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                         darkColor,
                         positive);
 
-                addUnitModifierRow(
+                addStandoffModifierRow(
                         body,
                         bodyWidth - 16f,
-                        String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
+                        currMatchGuns
+                                ? "Standoff Range: Match Guns"
+                                : String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
                         currStandoff,
+                        currMatchGuns,
                         standoffStep,
                         PermanentDivisionManager.MIN_STANDOFF_RANGE_UNITS,
                         PermanentDivisionManager.getEffectiveMaxStandoffRangeUnits(),
@@ -864,7 +869,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                         "SET_STANDOFF_RANGE:" + dt.name() + ":",
                         baseColor,
                         darkColor,
-                        highlight);
+                        highlight,
+                        positive);
 
                 addFormationSelectorRow(
                         body,
@@ -1881,6 +1887,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             int currSpacing,
             int currInter,
             int currStandoff,
+            boolean currMatchGuns,
             DivisionMissionType currOpenMis,
             DivisionMissionType currMainMis,
             Color baseColor,
@@ -1918,14 +1925,15 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 || metaScMain != StrikeCraftMissionType.MATCH_DIVISION)
                 ? ("  |  SC: " + metaScOpen.shortName + " -> " + metaScMain.shortName)
                 : "";
+        String standoffSummary = currMatchGuns ? "Match Guns" : (currStandoff + "u");
         String meta = String.format(
                 Locale.ROOT,
-                "%s  |  %s  |  Spacing %du / Interval %du / Standoff %du  |  %s -> %s%s",
+                "%s  |  %s  |  Spacing %du / Interval %du / Standoff %s  |  %s -> %s%s",
                 currLineStation.displayName,
                 currFormation.shortName,
                 currSpacing,
                 currInter,
-                currStandoff,
+                standoffSummary,
                 currOpenMis.shortName,
                 currMainMis.shortName,
                 scSuffix);
@@ -3242,6 +3250,110 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         body.addCustom(rowPanel, 2f);
     }
 
+    private void addStandoffModifierRow(
+            TooltipMakerAPI body,
+            float rowWidth,
+            String labelText,
+            int currentValue,
+            boolean isMatchGuns,
+            int step,
+            int minVal,
+            int maxVal,
+            int[] presets,
+            String actionPrefix,
+            Color baseColor,
+            Color darkColor,
+            Color activeValueColor,
+            Color positive) {
+
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 28f, false);
+
+        LabelAPI unitLbl = rowUi.addPara(labelText, 0f, isMatchGuns ? positive : activeValueColor, labelText);
+        float unitLblBot = DivisionUiWidgets.wrapLabelInPlace(unitLbl, CONTROL_COL_X - 24f, 14f, 5f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) unitLbl, labelText);
+
+        float xCursor = CONTROL_COL_X;
+
+        String autoAct = actionPrefix + "AUTO";
+        ButtonAPI bMatch = registerButton(
+                rowUi.addButton(
+                        "Match Guns",
+                        autoAct,
+                        isMatchGuns ? positive : baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.TL_BR,
+                        96f,
+                        22f,
+                        0f),
+                autoAct);
+        if (isMatchGuns) {
+            bMatch.highlight();
+        }
+        bMatch.getPosition().inTL(xCursor, 3f);
+        xCursor += 102f;
+
+        String decAct = actionPrefix + Math.max(minVal, currentValue - step);
+        ButtonAPI bDec = registerButton(
+                rowUi.addButton(
+                        "-" + step + "u",
+                        decAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                decAct);
+        bDec.setEnabled(isMatchGuns || currentValue > minVal);
+        bDec.getPosition().inTL(xCursor, 3f);
+        xCursor += 60f;
+
+        for (int p : presets) {
+            boolean selected = !isMatchGuns && Math.abs(p - currentValue) < 10;
+            String valAct = actionPrefix + p;
+            ButtonAPI bVal = registerButton(
+                    rowUi.addButton(
+                            p + "u",
+                            valAct,
+                            selected ? activeValueColor : baseColor,
+                            darkColor,
+                            Alignment.MID,
+                            CutStyle.ALL,
+                            62f,
+                            22f,
+                            0f),
+                    valAct);
+            if (selected) {
+                bVal.highlight();
+            }
+            bVal.getPosition().inTL(xCursor, 3f);
+            xCursor += 66f;
+        }
+
+        String incAct = actionPrefix + Math.min(maxVal, currentValue + step);
+        ButtonAPI bInc = registerButton(
+                rowUi.addButton(
+                        "+" + step + "u",
+                        incAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                incAct);
+        bInc.setEnabled(isMatchGuns || currentValue < maxVal);
+        bInc.getPosition().inTL(xCursor, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(28f, unitLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        body.addCustom(rowPanel, 2f);
+    }
+
     private void addLimitRow(
             TooltipMakerAPI body,
             float rowWidth,
@@ -3863,9 +3975,14 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             int sep = rest.indexOf(':');
             if (sep > 0) {
                 String dtStr = rest.substring(0, sep);
-                int val = Integer.parseInt(rest.substring(sep + 1));
+                String valStr = rest.substring(sep + 1);
                 DoctrineDivisionType dt = DoctrineDivisionType.valueOf(dtStr);
-                PermanentDivisionManager.updateDivisionTypeStandoffRange(dt, val);
+                if ("AUTO".equals(valStr)) {
+                    PermanentDivisionManager.updateDivisionTypeStandoffMatchGuns(dt, true);
+                } else {
+                    int val = Integer.parseInt(valStr);
+                    PermanentDivisionManager.updateDivisionTypeStandoffRange(dt, val);
+                }
                 rebuildContent();
             }
             return;

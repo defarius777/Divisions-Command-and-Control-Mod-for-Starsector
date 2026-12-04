@@ -575,8 +575,8 @@ public final class DivisionCodexSetup {
         secs.add(new SectionBlock("Line Station & Standoff Range")
                 .b("%s (%s, %s, %s) sets whether the division deploys ahead of, inside, or astern of the main battle line.",
                         "Line Station", "Van", "Center", "Rear")
-                .b("%s sets preferred engagement distance. Click %s to sync standoff automatically to the division's longest non-PD gun battery, or %s to follow Fleet Doctrine.",
-                        "Standoff Range", "Match Guns", "Inherit"));
+                .b("%s sets preferred engagement distance. Fleet Doctrine defaults every division type to %s (synced dynamically to each division's primary main-battery gun or offensive fighter-wing reach), or you can pick a fixed doctrinal distance; individual divisions can %s Fleet Doctrine, lock %s, or step a custom range.",
+                        "Standoff Range", "Match Guns", "Inherit", "Match Guns"));
 
         secs.add(new SectionBlock("Formations & Cohesion")
                 .b("%s selects the geometric arrangement of ships (%s, %s, %s, %s, %s, etc.).",
