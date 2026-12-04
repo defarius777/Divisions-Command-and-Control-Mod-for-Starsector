@@ -815,7 +815,10 @@ public class DivisionAutoFormer {
                     break;
                 }
             }
-            if (!duplicate || nameSeq > number + 64) {
+            if (!duplicate
+                    || nomCat == DivisionNomenclature.NomenclatureCategory.POST_AI_WAR
+                    || nomCat == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR
+                    || nameSeq > number + 64) {
                 break;
             }
             nameSeq++;

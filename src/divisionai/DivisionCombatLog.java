@@ -364,7 +364,12 @@ public class DivisionCombatLog {
         if (div == null || div.currentIntent == null) return;
 
         String cleanTarget = (targetLabel != null && !targetLabel.isEmpty()) ? targetLabel : "";
-        String sig = div.currentIntent.name() + "|" + cleanTarget;
+        String sigTargetKey = (div.targetEnemyDivision != null
+                && div.targetEnemyDivision.id != null
+                && cleanTarget.equals(div.targetEnemyDivision.displayName))
+                        ? div.targetEnemyDivision.id
+                        : cleanTarget;
+        String sig = div.currentIntent.name() + "|" + sigTargetKey;
 
         // Suppress duplicate back-to-back announcements of the exact same intent+target until either changes
         if (sig.equals(div.lastLoggedSignature)) {

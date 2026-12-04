@@ -616,7 +616,8 @@ public final class FactionLibrary {
         NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
         if (nomCat == NomenclatureCategory.ABYSSAL_ERROR
                 || nomCat == NomenclatureCategory.THREAT_SWARM
-                || nomCat == NomenclatureCategory.POST_AI_WAR) {
+                || nomCat == NomenclatureCategory.POST_AI_WAR
+                || nomCat == NomenclatureCategory.DERELICT_EXPLORARIUM) {
             return OrganizationRating.PERFECT;
         }
 

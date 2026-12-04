@@ -9374,11 +9374,7 @@
       "engagementDiscipline": "LINE_COHESION"
     },
     "threat": {
-      "aliases": [
-        "mess",
-        "mess_remnant",
-        "hmi_nightmare"
-      ],
+      "aliases": [],
       "otcAuthority": "POSITIVE_CONTROL",
       "openingDurationSeconds": 30,
       "fleetWideFormation": "CRESCENT_HORNS",
@@ -9661,10 +9657,85 @@
       "decisiveArm": "SURFACE_GUNFIRE",
       "engagementDiscipline": "LINE_COHESION"
     },
+    "mess": {
+      "aliases": [
+        "mess_remnant"
+      ],
+      "otcAuthority": "COMMAND_BY_DIRECTION",
+      "openingDurationSeconds": 25,
+      "fleetWideFormation": "CRESCENT_HORNS",
+      "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
+      "hullMax": {
+        "CAPITAL": 3,
+        "CRUISER": 5,
+        "DESTROYER": 6,
+        "FRIGATE": 8
+      },
+      "divisionTypes": {
+        "BATTLESHIP": {
+          "stationSpacing": 625,
+          "divisionInterval": 1100,
+          "standoffRange": 700,
+          "stationKeepingMult": 0.9,
+          "openingMission": "CLOSE_ACTION",
+          "mainMission": "CLOSE_ACTION",
+          "lineStation": "CENTER",
+          "formation": "FORWARD_SEMICIRCLE",
+          "setpieceAttack": "HORNS_OF_THE_BULL"
+        },
+        "CRUISER": {
+          "stationSpacing": 475,
+          "divisionInterval": 950,
+          "standoffRange": 650,
+          "stationKeepingMult": 0.92,
+          "openingMission": "CLOSE_ACTION",
+          "mainMission": "CLOSE_ACTION",
+          "lineStation": "VAN",
+          "formation": "FORWARD_SEMICIRCLE",
+          "setpieceAttack": "HORNS_OF_THE_BULL"
+        },
+        "DESTROYER": {
+          "stationSpacing": 400,
+          "divisionInterval": 850,
+          "standoffRange": 600,
+          "stationKeepingMult": 0.95,
+          "openingMission": "CLOSE_ACTION",
+          "mainMission": "ENVELOPMENT",
+          "lineStation": "VAN",
+          "formation": "FORWARD_SEMICIRCLE",
+          "setpieceAttack": "HORNS_OF_THE_BULL"
+        },
+        "FRIGATE": {
+          "stationSpacing": 350,
+          "divisionInterval": 800,
+          "standoffRange": 500,
+          "stationKeepingMult": 1.0,
+          "openingMission": "CLOSE_ACTION",
+          "mainMission": "CLOSE_ACTION"
+        }
+      },
+      "autoAssignSchemes": {
+        "BATTLECARRIER:BATTLESHIP": false,
+        "STRIKE:BATTLESHIP": false,
+        "STRIKE:DESTROYER": false,
+        "STRIKE:FRIGATE": false,
+        "PHASE:CRUISER": false,
+        "MISSILE_PHASE:CRUISER": false,
+        "MISSILE_PHASE:DESTROYER": false,
+        "MISSILE_PHASE:FRIGATE": false,
+        "BATTLECARRIER:CRUISER": false,
+        "BATTLECARRIER:DESTROYER": false
+      },
+      "operationalAnchor": "OPEN_FLOTILLA",
+      "objectiveCapturePolicy": "DIRECT_ORDERS_ONLY",
+      "decisiveArm": "SURFACE_GUNFIRE",
+      "engagementDiscipline": "LINE_COHESION"
+    },
     "dweller": {
       "aliases": [
         "omega",
         "liminal",
+        "hmi_nightmare",
         "rat_abyssals",
         "rat_abyssals_deep",
         "rat_abyssals_deep_seraph",

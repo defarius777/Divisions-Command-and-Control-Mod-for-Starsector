@@ -124,6 +124,7 @@ public class DivisionAITestSuite {
         testModernFullCombatPlugin60HzAndTournamentSmoke();
         testHarmonizedPlayerWarroomCommandRouting();
         testEndgameMopUpCruiserPursuitAndPennantScrollClip();
+        testMessRemnantDerelictNomenclatureAndPauseGatedThreatTimers();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -15320,5 +15321,197 @@ public class DivisionAITestSuite {
                         cbdCruiserChasing, cbdIntent, cbdTele,
                         fdoCruiserChasing, lineCru.currentIntent, lineCru.activeEngineTelegraph,
                         fogSafeNoFalseMopUp));
+    }
+
+    /**
+     * Scenario 54 (Spec 01 C2-INV-10): Fixed Mess "Sub-Swarm" Nomenclature, Remnant "Undesignated Division",
+     * Derelict Explorarium Domain Legacy IFF ("Drone Cruiser Division"), and Pause-Gated 5.0-30.0s (0.1s-step)
+     * Threat Division Name Timers.
+     */
+    private static void testMessRemnantDerelictNomenclatureAndPauseGatedThreatTimers() {
+        System.out.println("\n[Scenario 54] Mess Sub-Swarms, Remnant Undesignated Division, Derelict Drone Divisions & Pause-Gated Threat Timers (C2-INV-10)");
+
+        // 1. The Mess (mess, mess_remnant): fixed Sub-Swarm names, NOT Threat Swarm, NOT auto-Convergence, OTC "Mess Swarm"
+        NomenclatureCategory messCat = DivisionNomenclature.resolveCategoryForFactionId("mess");
+        NomenclatureCategory messRemCat = DivisionNomenclature.resolveCategoryForFactionId("mess_remnant");
+        String messCruiser = DivisionNomenclature.formatFactionDivisionName(
+                "mess", messCat, DivisionArchetype.CRUISER_DIVISION, 1, null, 0L);
+        String messFrigate = DivisionNomenclature.formatFactionDivisionName(
+                "mess", messCat, DivisionArchetype.FRIGATE_DIVISION, 2, null, 0L);
+        String messCarrier = DivisionNomenclature.formatFactionDivisionName(
+                "mess", messCat, DivisionArchetype.FLEET_CARRIER_DIVISION, 1, null, 0L);
+        String messHeavy = DivisionNomenclature.formatFactionDivisionName(
+                "mess_remnant", messRemCat, DivisionArchetype.BATTLESHIP_DIVISION, 1, null, 0L);
+        BattleGroupState messBg = new BattleGroupState(1, new CommanderProfile(null, "reckless"));
+        messBg.factionId = "mess";
+        messBg.nomenclatureCategory = messCat;
+        com.fs.starfarer.api.characters.PersonAPI messCoreCap =
+                (com.fs.starfarer.api.characters.PersonAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.characters.PersonAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("getAICoreId".equals(n)) return "mess_nano";
+                            if ("isAICore".equals(n)) return true;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+        com.fs.starfarer.api.combat.ShipAPI messFlag =
+                (com.fs.starfarer.api.combat.ShipAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("isAlive".equals(n)) return true;
+                            if ("getCaptain".equals(n)) return messCoreCap;
+                            if ("getHullSize".equals(n)) return com.fs.starfarer.api.combat.ShipAPI.HullSize.CRUISER;
+                            if ("getId".equals(n)) return "mess_flag";
+                            if ("equals".equals(n)) return p == a[0];
+                            if ("hashCode".equals(n)) return System.identityHashCode(p);
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+        DivisionState messDiv = new DivisionState("mess_div_1", 1, 1,
+                DivisionArchetype.CRUISER_DIVISION, messCruiser, new CommanderProfile(null, "reckless"));
+        messDiv.members.add(messFlag);
+        messDiv.flagship = messFlag;
+        messBg.divisions.add(messDiv);
+        messBg.activeFleetFlagship = messFlag;
+        divisionai.DivisionOtcCommandManager.updateConvergenceCommandStates(null, messBg);
+        boolean messOk = messCat == NomenclatureCategory.HUMAN_NAVAL
+                && messRemCat == NomenclatureCategory.HUMAN_NAVAL
+                && !divisionai.DivisionOtcCommandManager.isNonHumanConvergenceGroup(messBg)
+                && !messBg.useConvergence
+                && !messDiv.useConvergence
+                && "Mess Swarm".equals(DivisionNomenclature.resolveBattleGroupOtcTitle(messBg))
+                && "Cruiser Sub-Swarm 1".equals(messCruiser)
+                && "Frigate Sub-Swarm 2".equals(messFrigate)
+                && "Carrier Sub-Swarm 1".equals(messCarrier)
+                && "Heavy Sub-Swarm 1".equals(messHeavy);
+
+        // 2. Remnants (remnant, remnants): all divisions render as "Undesignated Division"
+        NomenclatureCategory remCat = DivisionNomenclature.resolveCategoryForFactionId("remnant");
+        boolean remnantOk = remCat == NomenclatureCategory.POST_AI_WAR
+                && "Undesignated Division".equals(DivisionNomenclature.POST_AI_WAR_DIVISION_NAME);
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            String rName = DivisionNomenclature.formatFactionDivisionName("remnant", remCat, arch, 3, null, 0L);
+            if (!"Undesignated Division".equals(rName)) {
+                remnantOk = false;
+            }
+        }
+
+        // 3. Derelict Explorarium (derelict, domres, nex_derelict, and neutral guardian/rampart hulls):
+        //    Domain legacy IFF codes + modern Persean Sector "Drone <Class> Division"
+        NomenclatureCategory derCat = DivisionNomenclature.resolveCategoryForFactionId("derelict");
+        NomenclatureCategory domresCat = DivisionNomenclature.resolveCategoryForFactionId("domres");
+        String derCruiser = DivisionNomenclature.formatFactionDivisionName(
+                "derelict", derCat, DivisionArchetype.CRUISER_DIVISION, 1, null, 0L);
+        String derBattle = DivisionNomenclature.formatFactionDivisionName(
+                "derelict", derCat, DivisionArchetype.BATTLESHIP_DIVISION, 1, null, 0L);
+        String derDestroyer = DivisionNomenclature.formatFactionDivisionName(
+                "domres", domresCat, DivisionArchetype.DESTROYER_DIVISION, 2, null, 0L);
+        String derFrigate = DivisionNomenclature.formatFactionDivisionName(
+                "neutral", NomenclatureCategory.DERELICT_EXPLORARIUM, DivisionArchetype.FRIGATE_DIVISION, 1, null, 0L);
+        boolean derelictOk = derCat == NomenclatureCategory.DERELICT_EXPLORARIUM
+                && domresCat == NomenclatureCategory.DERELICT_EXPLORARIUM
+                && divisionai.FactionLibrary.resolveFactionOrganizationRating("derelict") == divisionai.FactionLibrary.OrganizationRating.PERFECT
+                && "IFF:EXP-CA".equals(DivisionNomenclature.getDerelictDomainIffCode(DivisionArchetype.CRUISER_DIVISION))
+                && "IFF:EXP-BB".equals(DivisionNomenclature.getDerelictDomainIffCode(DivisionArchetype.BATTLESHIP_DIVISION))
+                && "Drone Cruiser Division 1".equals(derCruiser)
+                && "Drone Battle Division 1".equals(derBattle)
+                && "Drone Destroyer Division 2".equals(derDestroyer)
+                && "Drone Frigate Division 1".equals(derFrigate);
+
+        // 4A. Threat interval sampler: [5.0s, 30.0s] inclusive in exact 0.1s steps
+        java.util.Random rng = new java.util.Random(424242L);
+        boolean rangeAndStepOk = true;
+        boolean sawMin5 = false;
+        boolean sawMax30 = false;
+        for (int i = 0; i < 4000; i++) {
+            float dur = DivisionNomenclature.sampleThreatNameIntervalSeconds(rng);
+            float tenths = dur * 10f;
+            int roundedTenths = Math.round(tenths);
+            if (roundedTenths < 50 || roundedTenths > 300 || Math.abs(tenths - roundedTenths) > 1e-4f) {
+                rangeAndStepOk = false;
+                break;
+            }
+            if (roundedTenths == 50) sawMin5 = true;
+            if (roundedTenths == 300) sawMax30 = true;
+        }
+        rangeAndStepOk = rangeAndStepOk && sawMin5 && sawMax30;
+
+        // 4B. Threat combat timer progresses ONLY when time is flowing (!engine.isPaused())
+        final boolean[] pausedRef = new boolean[]{true};
+        final float[] simClockRef = new float[]{10.0f};
+        com.fs.starfarer.api.combat.CombatEngineAPI mockThreatEngine =
+                (com.fs.starfarer.api.combat.CombatEngineAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("isPaused".equals(n)) return pausedRef[0];
+                            if ("getTotalElapsedTime".equals(n)) return simClockRef[0];
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+
+        String initThreatName = DivisionNomenclature.formatFactionDivisionName(
+                "threat", NomenclatureCategory.THREAT_SWARM, DivisionArchetype.CRUISER_DIVISION, 1, null, 0L);
+        DivisionState threatDiv = new DivisionState(
+                "th_1", 1, 1, DivisionArchetype.CRUISER_DIVISION, initThreatName, new CommanderProfile(null, "reckless"));
+        threatDiv.nomenclatureCategory = NomenclatureCategory.THREAT_SWARM;
+
+        java.util.Random timerRng = new java.util.Random(1337L);
+        String tName0 = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                mockThreatEngine, threatDiv, NomenclatureCategory.THREAT_SWARM, timerRng);
+        float initialRem = threatDiv.threatNameRemainingSeconds;
+
+        // While paused (even across 200 UI render calls AND even if simClock hypothetically moved), ZERO timer decay & ZERO name changes!
+        boolean frozenWhilePaused = initialRem >= 5.0f && initialRem <= 30.0f;
+        for (int f = 0; f < 200; f++) {
+            String cur = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                    mockThreatEngine, threatDiv, NomenclatureCategory.THREAT_SWARM, timerRng);
+            if (!tName0.equals(cur) || Math.abs(threatDiv.threatNameRemainingSeconds - initialRem) > 1e-5f) {
+                frozenWhilePaused = false;
+                break;
+            }
+        }
+
+        // Unpause: advance to 0.2s before expiration -> still holds tName0; advance +0.25s past expiration -> switches to distinct name!
+        pausedRef[0] = false;
+        simClockRef[0] += (initialRem - 0.2f);
+        String justBeforeExpiry = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                mockThreatEngine, threatDiv, NomenclatureCategory.THREAT_SWARM, timerRng);
+        boolean heldBeforeExpiry = tName0.equals(justBeforeExpiry) && threatDiv.threatNameRemainingSeconds > 0.1f;
+
+        simClockRef[0] += 0.25f;
+        String afterExpiry = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                mockThreatEngine, threatDiv, NomenclatureCategory.THREAT_SWARM, timerRng);
+        float nextRem = threatDiv.threatNameRemainingSeconds;
+        boolean rotatedOnFlowingTime = !tName0.equals(afterExpiry)
+                && afterExpiry.equals(threatDiv.displayName)
+                && nextRem >= 5.0f && nextRem <= 30.0f
+                && Math.abs(nextRem * 10f - Math.round(nextRem * 10f)) < 1e-4f;
+
+        check(messOk && remnantOk && derelictOk && rangeAndStepOk && frozenWhilePaused && heldBeforeExpiry && rotatedOnFlowingTime,
+                "Mess Sub-Swarms, Remnant Undesignated Division, Derelict Legacy IFF Drone Divisions & Pause-Gated 5-30s (0.1s) Threat Timers",
+                String.format(Locale.ROOT,
+                        "mess=%b('%s'), rem=%b('%s'), der=%b('%s'), step0.1s=%b, pausedFrozen=%b(init=%.1fs), heldPre=%b, rotated=%b('%s'->'%s', next=%.1fs)",
+                        messOk, messCruiser,
+                        remnantOk, DivisionNomenclature.POST_AI_WAR_DIVISION_NAME,
+                        derelictOk, derCruiser,
+                        rangeAndStepOk,
+                        frozenWhilePaused, initialRem,
+                        heldBeforeExpiry,
+                        rotatedOnFlowingTime, tName0, afterExpiry, nextRem));
     }
 }

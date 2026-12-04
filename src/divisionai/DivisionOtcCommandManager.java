@@ -2234,8 +2234,16 @@ public class DivisionOtcCommandManager {
      * Alpha Core officer (Beta cores, Gamma cores, and un-cored Derelict probes use standard "human"
      * OTC and division decision-making).
      */
+    public static boolean isMessSwarmGroup(BattleGroupState group) {
+        if (group == null || group.factionId == null) return false;
+        if (group.side == 0 && !group.isAlliedAi) return false;
+        String fId = group.factionId.trim().toLowerCase(Locale.ROOT);
+        return "mess".equals(fId) || "mess_remnant".equals(fId);
+    }
+
     public static boolean isNonHumanConvergenceGroup(BattleGroupState group) {
         if (group == null) return false;
+        if (isMessSwarmGroup(group)) return false;
         if (group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM
                 || group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
             return true;
@@ -2519,7 +2527,8 @@ public class DivisionOtcCommandManager {
             }
             return;
         }
-        boolean nonHuman = isNonHumanConvergenceGroup(group);
+        boolean messSwarm = isMessSwarmGroup(group);
+        boolean nonHuman = !messSwarm && isNonHumanConvergenceGroup(group);
         ShipAPI fleetFlag = (!otcInBlackout || group.activeFleetFlagship == null)
                 ? resolveActiveFleetFlagship(engine, group)
                 : group.activeFleetFlagship;
@@ -2528,7 +2537,7 @@ public class DivisionOtcCommandManager {
         boolean playerInitialAlpha = (group.side == 0 && !group.isAlliedAi)
                 && (!explicitChoice || isAlphaCoreControlledShip(fleetFlag))
                 && (initialPlayerOtcWasAlphaCore || (group.otc != null && isAlphaCoreOfficer(group.otc.person)));
-        group.useConvergence = nonHuman || playerInitialAlpha || isAlphaCoreControlledShip(fleetFlag);
+        group.useConvergence = !messSwarm && (nonHuman || playerInitialAlpha || isAlphaCoreControlledShip(fleetFlag));
 
         if (group.side == 0 && !group.isAlliedAi) {
             if (fleetFlag != null) {
@@ -2615,7 +2624,7 @@ public class DivisionOtcCommandManager {
                     div.flagship = alive.get(0);
                 }
             }
-            div.useConvergence = nonHuman || isAlphaCoreControlledShip(div.flagship);
+            div.useConvergence = !messSwarm && (nonHuman || isAlphaCoreControlledShip(div.flagship));
         }
     }
 

@@ -747,6 +747,9 @@ public final class FactionFleetDoctrines {
         if (nomCat == NomenclatureCategory.THREAT_SWARM) {
             return getDoctrineForFactionId("threat", fleet.getFaction());
         }
+        if (nomCat == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return getDoctrineForFactionId("derelict", fleet.getFaction());
+        }
         if (nomCat == NomenclatureCategory.POST_AI_WAR) {
             String fId = fleet.getFaction() != null ? fleet.getFaction().getId() : "remnant";
             if (!"derelict".equalsIgnoreCase(fId)) {
@@ -2879,7 +2882,9 @@ public final class FactionFleetDoctrines {
                     break;
                 }
             }
-            if (!taken) {
+            if (!taken
+                    || nomCat == NomenclatureCategory.POST_AI_WAR
+                    || nomCat == NomenclatureCategory.ABYSSAL_ERROR) {
                 return candidate;
             }
             seq++;

@@ -47,9 +47,16 @@ public final class DivisionNomenclature {
     private static PlayerNamingConfig inMemoryAppliedPlayerFactionNaming = null;
 
     public static final String POST_AI_WAR_OTC_TITLE = "ORDO COGITATOR/MASTER";
-    public static final String POST_AI_WAR_DIVISION_NAME = "UNKNOWN";
+    public static final String POST_AI_WAR_DIVISION_NAME = "Undesignated Division";
     public static final String THREAT_OTC_TITLE = "INTERDICTORATE PROACT: UNFABRICATE";
+    public static final String MESS_OTC_TITLE = "Mess Swarm";
     public static final String ABYSSAL_ERROR_TEXT = "ERROR";
+    /** Minimum Threat division name hold duration in tenths of a second (`50` = `5.0s`). */
+    public static final int THREAT_NAME_MIN_TENTHS = 50;
+    /** Maximum Threat division name hold duration in tenths of a second (`300` = `30.0s`). */
+    public static final int THREAT_NAME_MAX_TENTHS = 300;
+    /** Number of distinct Threat corrupted/functional name frames (`0..5`). */
+    public static final int THREAT_NAME_FRAME_COUNT = 6;
 
     /**
      * Origin-specific Convergence OTC header pair ({@code "<PREFIX>/<JITTER_WORD>"}) so non-Tri-Tachyon
@@ -262,7 +269,8 @@ public final class DivisionNomenclature {
 
     public enum NomenclatureCategory {
         HUMAN_NAVAL("Human Naval Standard"),
-        POST_AI_WAR("Post-AI War AI (ORDO COGITATOR/MASTER / UNKNOWN)"),
+        POST_AI_WAR("Post-AI War AI (ORDO COGITATOR/MASTER / Undesignated Division)"),
+        DERELICT_EXPLORARIUM("Derelict Explorarium (Domain Legacy IFF / Drone Divisions)"),
         THREAT_SWARM("The Threat (INTERDICTORATE PROACT: UNFABRICATE / Functional Units)"),
         ABYSSAL_ERROR("Abyssal / Otherworldly (ERROR)");
 
@@ -364,8 +372,8 @@ public final class DivisionNomenclature {
                 POST_AI_WAR_OTC_TITLE,
                 false),
         POST_AI_WAR_UNKNOWN(
-                "Post-AI War ('UNKNOWN')",
-                "OTC is 'ORDO COGITATOR/MASTER'; divisions display 'UNKNOWN'.",
+                "Post-AI War ('Undesignated Division')",
+                "OTC is 'ORDO COGITATOR/MASTER'; divisions display 'Undesignated Division'.",
                 NomenclatureCategory.POST_AI_WAR,
                 NumberingStyle.NONE,
                 POST_AI_WAR_OTC_TITLE,
@@ -787,6 +795,7 @@ public final class DivisionNomenclature {
         if (specs == null || specs.isEmpty()) return NomenclatureCategory.HUMAN_NAVAL;
         int dwellerOrOmega = 0;
         int threat = 0;
+        int derelict = 0;
         int postAiWar = 0;
         int total = specs.size();
         for (ShipHullSpecAPI spec : specs) {
@@ -794,10 +803,12 @@ public final class DivisionNomenclature {
             NomenclatureCategory hullCat = classifyHullSpec(spec);
             if (hullCat == NomenclatureCategory.ABYSSAL_ERROR) dwellerOrOmega++;
             else if (hullCat == NomenclatureCategory.THREAT_SWARM) threat++;
+            else if (hullCat == NomenclatureCategory.DERELICT_EXPLORARIUM) derelict++;
             else if (hullCat == NomenclatureCategory.POST_AI_WAR) postAiWar++;
         }
         if (dwellerOrOmega * 2 >= total) return NomenclatureCategory.ABYSSAL_ERROR;
         if (threat * 2 >= total) return NomenclatureCategory.THREAT_SWARM;
+        if (derelict * 2 >= total) return NomenclatureCategory.DERELICT_EXPLORARIUM;
         if (postAiWar * 2 >= total) return NomenclatureCategory.POST_AI_WAR;
         return NomenclatureCategory.HUMAN_NAVAL;
     }
@@ -817,7 +828,10 @@ public final class DivisionNomenclature {
                 if ("threat".equals(tl)) {
                     return NomenclatureCategory.THREAT_SWARM;
                 }
-                if ("remnant".equals(tl) || "derelict".equals(tl)) {
+                if ("derelict".equals(tl)) {
+                    return NomenclatureCategory.DERELICT_EXPLORARIUM;
+                }
+                if ("remnant".equals(tl)) {
                     return NomenclatureCategory.POST_AI_WAR;
                 }
             }
@@ -828,12 +842,14 @@ public final class DivisionNomenclature {
         if (hullId.endsWith("_unit") || "attack_swarm".equals(hullId)) {
             return NomenclatureCategory.THREAT_SWARM;
         }
+        if ("guardian".equals(hullId) || "rampart".equals(hullId) || "berserker".equals(hullId)
+                || "bastillon".equals(hullId) || "warden".equals(hullId) || "sentry".equals(hullId)
+                || "picket".equals(hullId) || "defender".equals(hullId)) {
+            return NomenclatureCategory.DERELICT_EXPLORARIUM;
+        }
         if ("radiant".equals(hullId) || "nova".equals(hullId) || "apex".equals(hullId)
                 || "brilliant".equals(hullId) || "scintilla".equals(hullId) || "fulgent".equals(hullId)
-                || "glimmer".equals(hullId) || "lumen".equals(hullId) || "guardian".equals(hullId)
-                || "rampart".equals(hullId) || "berserker".equals(hullId) || "bastillon".equals(hullId)
-                || "warden".equals(hullId) || "sentry".equals(hullId) || "picket".equals(hullId)
-                || "defender".equals(hullId)) {
+                || "glimmer".equals(hullId) || "lumen".equals(hullId)) {
             return NomenclatureCategory.POST_AI_WAR;
         }
         return NomenclatureCategory.HUMAN_NAVAL;
@@ -852,6 +868,9 @@ public final class DivisionNomenclature {
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
             return THREAT_OTC_TITLE;
+        }
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
             return POST_AI_WAR_OTC_TITLE;
@@ -890,6 +909,9 @@ public final class DivisionNomenclature {
         }
         if (group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
             return THREAT_OTC_TITLE;
+        }
+        if (group.nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
             com.fs.starfarer.api.characters.PersonAPI otcPerson =
@@ -947,6 +969,9 @@ public final class DivisionNomenclature {
         }
         if ("derelict".equals(fId)) {
             return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
+        }
+        if ("mess".equals(fId) || "mess_remnant".equals(fId)) {
+            return MESS_OTC_TITLE;
         }
         if ("threat".equals(fId)) {
             return THREAT_OTC_TITLE;
@@ -1050,7 +1075,7 @@ public final class DivisionNomenclature {
             return POST_AI_WAR_DIVISION_NAME;
         }
         if (preset.category == NomenclatureCategory.THREAT_SWARM) {
-            return formatCorruptedThreatText(archetype, sequenceNumber, System.currentTimeMillis() / 260L);
+            return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
         }
         String prefix = effectiveCfg.getPrefixForArchetype(archetype);
         return applyNumbering(prefix, sequenceNumber, effectiveCfg.getNumberingStyle());
@@ -1150,7 +1175,7 @@ public final class DivisionNomenclature {
             return ABYSSAL_ERROR_TEXT.equals(currentName);
         }
         if (cat == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_DIVISION_NAME.equals(currentName);
+            return POST_AI_WAR_DIVISION_NAME.equals(currentName) || "UNKNOWN".equals(currentName);
         }
         if (cat == NomenclatureCategory.THREAT_SWARM) {
             return currentName.contains("UNIT") || currentName.contains("SWARM")
@@ -1383,7 +1408,7 @@ public final class DivisionNomenclature {
             return POST_AI_WAR_DIVISION_NAME;
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
-            return formatCorruptedThreatText(archetype, sequenceNumber, System.currentTimeMillis() / 260L);
+            return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
         }
 
         String fId = factionId != null ? factionId.toLowerCase(Locale.ROOT) : "";
@@ -1397,6 +1422,10 @@ public final class DivisionNomenclature {
             if (appliedCfg != null) {
                 return formatDivisionNameWithConfig(appliedCfg, archetype, num);
             }
+        }
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM
+                && (fId.isEmpty() || isNeutralOrUnknownFactionId(fId))) {
+            return applyNumbering(getDerelictDroneDivisionPrefix(archetype), num, NumberingStyle.ARABIC);
         }
         long rawSeed = unitSeed != 0L
                 ? unitSeed
@@ -1413,7 +1442,7 @@ public final class DivisionNomenclature {
                 return POST_AI_WAR_DIVISION_NAME;
             }
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.THREAT_CORRUPTED) {
-                return formatCorruptedThreatText(archetype, num, System.currentTimeMillis() / 260L);
+                return formatThreatFrameText(archetype, num, computeInitialThreatFrame(archetype, num));
             }
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.ABYSSAL_ERROR) {
                 return ABYSSAL_ERROR_TEXT;
@@ -1440,6 +1469,9 @@ public final class DivisionNomenclature {
 
         if (isPirateOrIndependentFaction(fId)) {
             return formatPirateOrIndependentDivisionName(fId, archetype, num, commander, seed, effRole, null);
+        }
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return applyNumbering(getDerelictDroneDivisionPrefix(archetype), num, NumberingStyle.ARABIC);
         }
         if ("persean".equals(fId) || "persean_league".equals(fId)
                 || "mayasura".equals(fId) || "mayasuran_guard".equals(fId)) {
@@ -1746,10 +1778,219 @@ public final class DivisionNomenclature {
             return POST_AI_WAR_DIVISION_NAME;
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
-            long timeBucket = System.currentTimeMillis() / 240L;
-            return formatCorruptedThreatText(archetype, divisionNumber, timeBucket);
+            if (baseDisplayName != null && !baseDisplayName.trim().isEmpty()) {
+                return baseDisplayName;
+            }
+            return formatThreatFrameText(archetype, divisionNumber, computeInitialThreatFrame(archetype, divisionNumber));
         }
         return baseDisplayName != null ? baseDisplayName : "Division " + divisionNumber;
+    }
+
+    /**
+     * Spec 01 C2-INV-10: Samples a Threat division name hold interval in `[5.0s, 30.0s]` inclusive,
+     * quantized in exact `0.1`-second steps (`50..300` tenths of a second).
+     */
+    public static float sampleThreatNameIntervalSeconds(java.util.Random rng) {
+        int span = THREAT_NAME_MAX_TENTHS - THREAT_NAME_MIN_TENTHS + 1; // 251 steps: 50..300 tenths
+        int step = (rng != null)
+                ? rng.nextInt(span)
+                : java.util.concurrent.ThreadLocalRandom.current().nextInt(span);
+        return (THREAT_NAME_MIN_TENTHS + step) * 0.1f;
+    }
+
+    public static int computeInitialThreatFrame(DivisionArchetype archetype, int divisionNumber) {
+        long seed = (Math.max(1, divisionNumber) * 1442695040888963407L)
+                + (archetype != null ? (archetype.ordinal() + 1L) * 2654435761L : 0L);
+        return Math.floorMod((int) (seed ^ (seed >>> 17)), THREAT_NAME_FRAME_COUNT);
+    }
+
+    public static int pickNextDistinctThreatFrame(int currentFrame, java.util.Random rng) {
+        int cur = Math.floorMod(currentFrame, THREAT_NAME_FRAME_COUNT);
+        int delta = 1 + ((rng != null)
+                ? rng.nextInt(THREAT_NAME_FRAME_COUNT - 1)
+                : java.util.concurrent.ThreadLocalRandom.current().nextInt(THREAT_NAME_FRAME_COUNT - 1));
+        return (cur + delta) % THREAT_NAME_FRAME_COUNT;
+    }
+
+    /**
+     * Spec 01 C2-INV-10: Advances Threat division name timers for all Threat divisions in {@code battleGroup}
+     * strictly when combat simulation time is flowing (`engine != null && !engine.isPaused()`).
+     */
+    public static void advanceBattleGroupDynamicNomenclature(
+            com.fs.starfarer.api.combat.CombatEngineAPI engine,
+            DivisionModel.BattleGroupState battleGroup) {
+        if (battleGroup == null || battleGroup.divisions == null) return;
+        for (int i = 0, n = battleGroup.divisions.size(); i < n; i++) {
+            DivisionModel.DivisionState div = battleGroup.divisions.get(i);
+            if (div == null) continue;
+            NomenclatureCategory cat = div.nomenclatureCategory != null
+                    ? div.nomenclatureCategory
+                    : battleGroup.nomenclatureCategory;
+            advanceCombatDivisionDynamicName(engine, div, cat, null);
+        }
+    }
+
+    public static String advanceCombatDivisionDynamicName(
+            com.fs.starfarer.api.combat.CombatEngineAPI engine,
+            DivisionModel.DivisionState div,
+            NomenclatureCategory category) {
+        return advanceCombatDivisionDynamicName(engine, div, category, null);
+    }
+
+    public static String advanceCombatDivisionDynamicName(
+            com.fs.starfarer.api.combat.CombatEngineAPI engine,
+            DivisionModel.DivisionState div,
+            NomenclatureCategory category,
+            java.util.Random rng) {
+        if (div == null) return "";
+        NomenclatureCategory effCat = category != null ? category : div.nomenclatureCategory;
+        if (effCat != NomenclatureCategory.THREAT_SWARM) {
+            return resolveDynamicDivisionDisplayName(effCat, div.archetype, div.divisionNumber, div.displayName);
+        }
+        float simNow = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
+        if (div.threatNameFrame < 0 || div.threatNameRemainingSeconds < 0f || Float.isNaN(div.lastThreatNameClockSeconds)) {
+            div.threatNameFrame = inferThreatFrameOrDefault(div.displayName, div.archetype, div.divisionNumber);
+            div.threatNameRemainingSeconds = sampleThreatNameIntervalSeconds(rng);
+            div.lastThreatNameClockSeconds = simNow;
+            div.displayName = formatThreatFrameText(div.archetype, div.divisionNumber, div.threatNameFrame);
+            return div.displayName;
+        }
+        // Spec 01 C2-INV-10(B): Timers ONLY progress when battle time is actively flowing (!engine.isPaused())!
+        if (engine != null && !engine.isPaused()) {
+            float dt = simNow - div.lastThreatNameClockSeconds;
+            div.lastThreatNameClockSeconds = simNow;
+            if (dt > 0f) {
+                div.threatNameRemainingSeconds -= dt;
+                if (div.threatNameRemainingSeconds <= 1e-5f) {
+                    div.threatNameFrame = pickNextDistinctThreatFrame(div.threatNameFrame, rng);
+                    div.threatNameRemainingSeconds = sampleThreatNameIntervalSeconds(rng);
+                    div.displayName = formatThreatFrameText(div.archetype, div.divisionNumber, div.threatNameFrame);
+                }
+            }
+        }
+        if (div.displayName == null || div.displayName.isEmpty()) {
+            div.displayName = formatThreatFrameText(div.archetype, div.divisionNumber, div.threatNameFrame);
+        }
+        return div.displayName;
+    }
+
+    private static int inferThreatFrameOrDefault(String existingName, DivisionArchetype archetype, int divisionNumber) {
+        if (existingName != null && !existingName.isEmpty()) {
+            for (int f = 0; f < THREAT_NAME_FRAME_COUNT; f++) {
+                if (existingName.equals(formatThreatFrameText(archetype, divisionNumber, f))) {
+                    return f;
+                }
+            }
+        }
+        return computeInitialThreatFrame(archetype, divisionNumber);
+    }
+
+    /**
+     * Domain legacy IFF transponder code broadcast by Derelict Explorarium automated formations (`IFF:EXP-*`),
+     * which modern Persean Sector avionics decode into {@link #getDerelictDroneDivisionPrefix(DivisionArchetype)}.
+     */
+    public static String getDerelictDomainIffCode(DivisionArchetype archetype) {
+        if (archetype == null) return "IFF:EXP-DRN";
+        switch (archetype) {
+            case BATTLESHIP_DIVISION:
+                return "IFF:EXP-BB";
+            case BATTLECRUISER_DIVISION:
+                return "IFF:EXP-BC";
+            case MISSILE_BATTLESHIP_DIVISION:
+                return "IFF:EXP-BBG";
+            case BATTLECARRIER_DIVISION:
+                return "IFF:EXP-BCV";
+            case MEDIUM_BATTLECARRIER_DIVISION:
+                return "IFF:EXP-CAV";
+            case LIGHT_BATTLECARRIER_DIVISION:
+                return "IFF:EXP-DDV";
+            case FLEET_CARRIER_DIVISION:
+            case LIGHT_CARRIER_DIVISION:
+            case ESCORT_CARRIER_DIVISION:
+            case CARRIER_GROUP:
+                return "IFF:EXP-CV";
+            case CRUISER_DIVISION:
+                return "IFF:EXP-CA";
+            case MISSILE_CRUISER_DIVISION:
+                return "IFF:EXP-CG";
+            case STRIKE_CRUISER_DIVISION:
+                return "IFF:EXP-CS";
+            case PHASE_CRUISER_DIVISION:
+                return "IFF:EXP-CP";
+            case DESTROYER_DIVISION:
+                return "IFF:EXP-DD";
+            case STRIKE_DESTROYER_DIVISION:
+                return "IFF:EXP-DDS";
+            case MISSILE_DESTROYER_DIVISION:
+                return "IFF:EXP-DDG";
+            case FRIGATE_DIVISION:
+                return "IFF:EXP-FF";
+            case STRIKE_FRIGATE_DIVISION:
+                return "IFF:EXP-FFS";
+            case MISSILE_FRIGATE_DIVISION:
+                return "IFF:EXP-FFG";
+            case PHASE_DIVISION:
+                return "IFF:EXP-FFP";
+            case MISSILE_PHASE_DIVISION:
+                return "IFF:EXP-FPG";
+            case SERVICE_GROUP:
+                return "IFF:EXP-AUX";
+            case FORCE_DIVISION:
+            default:
+                return "IFF:EXP-DRN";
+        }
+    }
+
+    public static String getDerelictDroneDivisionPrefix(DivisionArchetype archetype) {
+        if (archetype == null) return "Drone Division";
+        switch (archetype) {
+            case BATTLESHIP_DIVISION:
+                return "Drone Battle Division";
+            case BATTLECRUISER_DIVISION:
+                return "Drone Battlecruiser Division";
+            case MISSILE_BATTLESHIP_DIVISION:
+                return "Drone Missile Battle Division";
+            case BATTLECARRIER_DIVISION:
+                return "Drone Battlecarrier Division";
+            case MEDIUM_BATTLECARRIER_DIVISION:
+                return "Drone Aviation Cruiser Division";
+            case LIGHT_BATTLECARRIER_DIVISION:
+                return "Drone Aviation Destroyer Division";
+            case FLEET_CARRIER_DIVISION:
+            case LIGHT_CARRIER_DIVISION:
+            case ESCORT_CARRIER_DIVISION:
+            case CARRIER_GROUP:
+                return "Drone Carrier Division";
+            case CRUISER_DIVISION:
+                return "Drone Cruiser Division";
+            case MISSILE_CRUISER_DIVISION:
+                return "Drone Missile Cruiser Division";
+            case STRIKE_CRUISER_DIVISION:
+                return "Drone Strike Cruiser Division";
+            case PHASE_CRUISER_DIVISION:
+                return "Drone Phase Cruiser Division";
+            case DESTROYER_DIVISION:
+                return "Drone Destroyer Division";
+            case STRIKE_DESTROYER_DIVISION:
+                return "Drone Strike Destroyer Division";
+            case MISSILE_DESTROYER_DIVISION:
+                return "Drone Missile Destroyer Division";
+            case FRIGATE_DIVISION:
+                return "Drone Frigate Division";
+            case STRIKE_FRIGATE_DIVISION:
+                return "Drone Strike Frigate Division";
+            case MISSILE_FRIGATE_DIVISION:
+                return "Drone Missile Frigate Division";
+            case PHASE_DIVISION:
+                return "Drone Phase Division";
+            case MISSILE_PHASE_DIVISION:
+                return "Drone Missile Phase Division";
+            case SERVICE_GROUP:
+                return "Drone Survey Group";
+            case FORCE_DIVISION:
+            default:
+                return "Drone Division";
+        }
     }
 
     /**
@@ -1768,15 +2009,23 @@ public final class DivisionNomenclature {
             DivisionArchetype archetype,
             int divisionNumber,
             long timeBucket) {
-        String functionalUnit = getThreatBaseWord(archetype);
-        String typeTag = getThreatTypeDesignation(archetype);
         if (timeBucket == 0L) {
-            return functionalUnit + " // " + typeTag;
+            return formatThreatFrameText(archetype, divisionNumber, 0);
         }
         long seed = timeBucket * 6364136223846793005L
                 + (divisionNumber * 1442695040888963407L)
                 + (archetype != null ? archetype.ordinal() * 2654435761L : 0L);
-        int frame = Math.floorMod((int) (seed ^ (seed >>> 17)), 6);
+        int frame = Math.floorMod((int) (seed ^ (seed >>> 17)), THREAT_NAME_FRAME_COUNT);
+        return formatThreatFrameText(archetype, divisionNumber, frame);
+    }
+
+    public static String formatThreatFrameText(
+            DivisionArchetype archetype,
+            int divisionNumber,
+            int frameIndex) {
+        String functionalUnit = getThreatBaseWord(archetype);
+        String typeTag = getThreatTypeDesignation(archetype);
+        int frame = Math.floorMod(frameIndex, THREAT_NAME_FRAME_COUNT);
         switch (frame) {
             case 0:
                 return functionalUnit + " // " + typeTag;

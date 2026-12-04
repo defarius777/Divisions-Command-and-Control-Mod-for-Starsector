@@ -6039,11 +6039,10 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                 div.nomenclatureCategory != null
                         ? div.nomenclatureCategory
                         : rp.battleGroup.nomenclatureCategory;
-        String liveCallsign = DivisionNomenclature.resolveDynamicDivisionDisplayName(
-                nomCat,
-                div.archetype,
-                div.divisionNumber,
-                div.displayName);
+        String liveCallsign = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                this.engine,
+                div,
+                nomCat);
 
         String cacheKeyOverride = (nomCat == DivisionNomenclature.NomenclatureCategory.THREAT_SWARM)
                 ? ("THREAT_DIV:" + div.id)

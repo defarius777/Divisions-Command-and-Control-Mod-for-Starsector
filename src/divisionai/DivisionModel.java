@@ -496,10 +496,16 @@ public class DivisionModel {
         public final int side; // 0 = player, 1 = enemy
         public final int divisionNumber;
         public DivisionArchetype archetype;
-        public final String displayName;
+        public String displayName;
         public CommanderProfile commander;
         public DivisionNomenclature.NomenclatureCategory nomenclatureCategory =
                 DivisionNomenclature.NomenclatureCategory.HUMAN_NAVAL;
+        /** Spec 01 C2-INV-10: Active corrupted/functional Threat callsign frame (`0..5`), or `-1` before init. */
+        public int threatNameFrame = -1;
+        /** Spec 01 C2-INV-10: Remaining unpaused simulation seconds until the next Threat name change (`5.0..30.0s` in `0.1s` steps). */
+        public float threatNameRemainingSeconds = -1f;
+        /** Last unpaused `engine.getTotalElapsedTime(false)` reading used to advance {@link #threatNameRemainingSeconds}. */
+        public float lastThreatNameClockSeconds = Float.NaN;
 
         public final List<ShipAPI> members = new ArrayList<>();
         public final List<ShipCapabilityProfile> profiles = new ArrayList<>();

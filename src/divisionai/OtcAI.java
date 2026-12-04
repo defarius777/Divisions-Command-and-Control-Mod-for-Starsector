@@ -145,6 +145,7 @@ public class OtcAI {
             battleGroup.totalFriendlyStrength = preSeedFriendlyFp;
         }
         if (!battleGroup.isPassiveOpposingView) {
+            DivisionNomenclature.advanceBattleGroupDynamicNomenclature(engine, battleGroup);
             BattlefieldFirepowerEvaluator.updateEnemyReinforcementCorridor(engine, battleGroup);
         }
 
