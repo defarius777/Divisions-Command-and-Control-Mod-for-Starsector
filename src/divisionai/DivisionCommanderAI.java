@@ -3179,6 +3179,12 @@ public class DivisionCommanderAI {
                             || (!explicitStandoffPosture && now >= 18f && div.localEnemyStrength >= 12f && div.localForceRatio >= 1.15f)) {
                         div.currentIntent = DivisionIntentType.TOT_ALPHA_STRIKE;
                         div.stationPoint.set(OtcAI.getVisibleCentroidForSide(engine, div.side, target));
+                    } else if (!isMartyrdomActive(div, myGroup, now)
+                            && !OtcAI.isFullAssaultActive(engine, myGroup)
+                            && div.localEnemyStrength >= 16f
+                            && div.localForceRatio < 0.75f) {
+                        div.currentIntent = DivisionIntentType.WORK_FLANK;
+                        DivisionFormationNavigator.computeFlankStation(engine, div, target, div.stationPoint, myGroup);
                     } else {
                         div.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
                         DivisionFormationNavigator.computeStandoffStation(engine, div, target, div.stationPoint);

@@ -610,6 +610,53 @@ public class OtcBattlePlanner {
                 }
             }
         }
+        // C2-INV-12: Prevent Convergence Kill-Box / Setpiece strikes from drafting short-range surface gun divisions
+        // into a suicidal bow-on dive against an unbroken, heavily superior enemy battle line (> 2.08x local surface TSF).
+        // Carrier Voidstrike wings and standoff missile divisions remain eligible to strike from safe standoff.
+        boolean targetHealthyAndUnbroken = target.avgFluxLevel < 0.58f
+                && target.avgHullLevel >= 0.55f
+                && !target.isUnableDivision;
+        boolean allowSuicidalSurfaceCharge = OtcAI.isFullAssaultActive(engine, myGroup)
+                || myGroup.isPlayEnabled(PermanentDivisionManager.OtcPlay.MARTYRDOM);
+        if (targetHealthyAndUnbroken && !allowSuicidalSurfaceCharge && !strikers.isEmpty()) {
+            float hostileSurfaceTsfNearTarget = 0f;
+            if (visibleEnemies != null) {
+                for (int i = 0, n = visibleEnemies.size(); i < n; i++) {
+                    DivisionState e = visibleEnemies.get(i);
+                    if (e == null || !e.isCombatEffective() || e.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+                    if (e.archetype != null && e.archetype.isCarrierArchetype() && e != target) continue;
+                    Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, e);
+                    if (e == target || (ePos != null && DivisionUiWidgets.distance(ePos, targetPos) <= 2400f * rScale)) {
+                        hostileSurfaceTsfNearTarget += Math.max(0f, e.totalFpStrength);
+                    }
+                }
+            }
+            if (hostileSurfaceTsfNearTarget <= 0f) {
+                hostileSurfaceTsfNearTarget = Math.max(0f, target.totalFpStrength);
+            }
+            float friendlySurfacePackageTsf = 0f;
+            for (int i = 0, n = active.size(); i < n; i++) {
+                DivisionState f = active.get(i);
+                if (f == null || !f.isCombatEffective() || f == myGroup.reserveDivision) continue;
+                if (f.archetype == DivisionArchetype.SERVICE_GROUP
+                        || (f.archetype != null && f.archetype.isCarrierArchetype())) continue;
+                if (DivisionUiWidgets.distance(f.centroid, targetPos) <= 3600f * rScale) {
+                    friendlySurfacePackageTsf += Math.max(0f, f.totalFpStrength);
+                }
+            }
+            if (hostileSurfaceTsfNearTarget >= 16f
+                    && friendlySurfacePackageTsf < hostileSurfaceTsfNearTarget * 0.78f) {
+                for (Iterator<DivisionState> it = strikers.iterator(); it.hasNext(); ) {
+                    DivisionState s = it.next();
+                    boolean safeStandoffStriker = DivisionCommanderAI.isCarrierStandoffPosture(s, now)
+                            || (s.archetype != null && (s.archetype.isCarrierArchetype() || s.archetype.isMissileArchetype()))
+                            || s.primaryMissileLoadoutRatio >= 0.55f;
+                    if (!safeStandoffStriker) {
+                        it.remove();
+                    }
+                }
+            }
+        }
         if (strikers.isEmpty() || (strikers.size() < 2 && !mainEffortCanFix)) {
             return null;
         }

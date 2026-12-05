@@ -5220,10 +5220,17 @@ public class UITestHarness {
         divisionai.ShipSystemCoordinator.ShipSkillProfile jetsProf = divisionai.ShipSystemCoordinator.getSkillProfile(jetsCruiserMock);
         divisionai.ShipSystemCoordinator.ShipSkillProfile blinkProf = divisionai.ShipSystemCoordinator.getSkillProfile(blinkDdMock);
         divisionai.ShipSystemCoordinator.ShipSkillProfile ampProf = divisionai.ShipSystemCoordinator.getSkillProfile(ampDdMock);
+        ShipAPI novaMock = createMockShipWithSystem("nova_1", "nova", "nova_burst");
+        ShipAPI mslRackMock = createMockShipWithSystem("uaf_rack_1", "uaf_novayu", "uaf_acceleratedMissileRack");
+        divisionai.ShipSystemCoordinator.ShipSkillProfile novaProf = divisionai.ShipSystemCoordinator.getSkillProfile(novaMock);
+        divisionai.ShipSystemCoordinator.ShipSkillProfile mslRackProf = divisionai.ShipSystemCoordinator.getSkillProfile(mslRackMock);
         boolean shipSkillClassifierOk = ramProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.LINEAR_RAM_DRIVE
                 && ramProf.isDesignedToRam
                 && burnProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.LINEAR_THRUST_DRIVE
                 && !burnProf.isDesignedToRam
+                && novaProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.LINEAR_THRUST_DRIVE
+                && !novaProf.isDesignedToRam
+                && mslRackProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.AMMO_RELOAD
                 && jetsProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.OMNI_AGILITY_JETS
                 && blinkProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.BLINK_DISPLACER
                 && ampProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.OFFENSIVE_AMP;

@@ -909,7 +909,10 @@ public final class FactionFleetDoctrines {
                 }
                 if (JsonReflectBridge.has(dtJson, "standoffRange")) {
                     int rawSt = JsonReflectBridge.optInt(dtJson, "standoffRange", dt.defaultStandoffRangeUnits);
-                    cfg.setStandoffRange(dt, PermanentDivisionManager.scaleVanillaStandoffRange(dt, rawSt));
+                    cfg.setStandoffRangeBaselinePreservingMode(dt, PermanentDivisionManager.scaleVanillaStandoffRange(dt, rawSt));
+                }
+                if (JsonReflectBridge.has(dtJson, "standoffMatchGuns")) {
+                    cfg.setStandoffMatchGuns(dt, JsonReflectBridge.optBoolean(dtJson, "standoffMatchGuns", true));
                 }
                 if (JsonReflectBridge.has(dtJson, "stationKeepingMult")) {
                     cfg.setStationKeepingMult(dt, JsonReflectBridge.optFloat(dtJson, "stationKeepingMult", cfg.getStationKeepingMult(dt)));
@@ -1341,13 +1344,13 @@ public final class FactionFleetDoctrines {
     private static void recalculateNpcDivisionStandoffFast(
             PermanentDivisionSpec spec,
             Map<String, FleetMemberAPI> eligibleById) {
-        if (spec == null || eligibleById == null || spec.memberIds.isEmpty()) return;
-        List<FleetMemberAPI> resolved = new ArrayList<>(spec.memberIds.size());
-        for (int i = 0, n = spec.memberIds.size(); i < n; i++) {
-            FleetMemberAPI m = eligibleById.get(spec.memberIds.get(i));
-            if (m != null) resolved.add(m);
+        if (spec == null) return;
+        // C2-INV-11 / C2-INV-12: Keep NPC campaign divisions on clean Inherit (null) so FleetDoctrineConfig
+        // Match Guns dynamically resolves live P70 main-battery gun standoffs in both campaign and combat.
+        if (!spec.customStandoffManual) {
+            spec.customStandoffRange = null;
+            spec.customStandoffMatchGuns = false;
         }
-        PermanentDivisionManager.recalculateDivisionStandoffRangeFromMembers(spec, resolved);
     }
 
     private static List<PermanentDivisionSpec> updateStickyNpcFleetDivisions(
@@ -1962,7 +1965,9 @@ public final class FactionFleetDoctrines {
             PermanentDivisionSpec spec = new PermanentDivisionSpec(record.recordId, record.divisionName, archetype);
             spec.memberIds.addAll(memberIdList);
             spec.flagshipMemberId = bestFlagship.getId();
-            PermanentDivisionManager.recalculateDivisionStandoffRangeFromMembers(spec, sub);
+            spec.customStandoffRange = null;
+            spec.customStandoffManual = false;
+            spec.customStandoffMatchGuns = false;
             out.add(spec);
         }
     }

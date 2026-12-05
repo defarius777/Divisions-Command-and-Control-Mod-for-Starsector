@@ -9239,10 +9239,10 @@
           "divisionInterval": 1100,
           "standoffRange": 740,
           "stationKeepingMult": 0.92,
-          "openingMission": "CLOSE_ACTION",
-          "mainMission": "CLOSE_ACTION",
-          "lineStation": "VAN",
-          "formation": "LINE_ABREAST",
+          "openingMission": "ENVELOPMENT",
+          "mainMission": "ENVELOPMENT",
+          "lineStation": "CENTER",
+          "formation": "ECHELON_LEFT",
           "setpieceAttack": "ECHELON_STRIKE"
         },
         "BATTLECARRIER": {

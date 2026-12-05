@@ -248,44 +248,54 @@ public final class ShipSystemCoordinator {
                 burstPotential = 600f;
             } else if (sysIdLower.contains("burndrive") || sysIdLower.contains("combat_burn")
                     || sysIdLower.contains("microburn") || sysIdLower.contains("orion_device")
+                    || sysIdLower.contains("nova_burst")
                     || sysIdLower.contains("torchdrive") || sysIdLower.contains("turboburn")
                     || sysIdLower.contains("plasmaburn") || sysIdLower.contains("infernium")) {
-                jsonType = "ENGINE_MOD";
+                jsonType = sysIdLower.contains("nova_burst") ? "STAT_MOD" : "ENGINE_MOD";
                 jsonAiType = sysIdLower.contains("burndrive") || sysIdLower.contains("combat_burn") ? "BURN_DRIVE_TOGGLE" : "BURN_DRIVE";
-                alwaysAcc = !sysIdLower.contains("orion");
-                clampTurn = true;
-                turningAllowed = false;
-                shieldAllowed = sysIdLower.contains("orion") || sysIdLower.contains("combat_burn");
+                alwaysAcc = !sysIdLower.contains("orion") && !sysIdLower.contains("nova_burst");
+                clampTurn = !sysIdLower.contains("nova_burst");
+                turningAllowed = sysIdLower.contains("nova_burst");
+                shieldAllowed = sysIdLower.contains("orion") || sysIdLower.contains("combat_burn") || sysIdLower.contains("nova_burst");
                 firingAllowed = true;
                 isToggle = jsonAiType.contains("TOGGLE");
                 flameoutChance = 0.5f;
-                if (actDur <= 0f) actDur = sysIdLower.contains("microburn") ? 1.5f : 3.5f;
-                activeSpeedInc = 200f;
-                burstPotential = 400f;
+                if (actDur <= 0f) actDur = sysIdLower.contains("microburn") ? 1.5f : (sysIdLower.contains("nova_burst") ? 1.0f : 3.5f);
+                activeSpeedInc = sysIdLower.contains("nova_burst") ? 0f : 200f;
+                burstPotential = sysIdLower.contains("nova_burst") ? 850f : 400f;
             } else if (sysIdLower.contains("maneuvering") || sysIdLower.contains("plasmajets")
-                    || sysIdLower.contains("temporalshell") || sysIdLower.contains("drift")) {
+                    || sysIdLower.contains("temporalshell") || sysIdLower.contains("drift")
+                    || sysIdLower.contains("royaljets")) {
                 jsonType = "ENGINE_MOD";
                 jsonAiType = "MANEUVERING_JETS";
                 alwaysAcc = false;
                 turningAllowed = true;
                 if (actDur <= 0f) actDur = 3.0f;
                 activeSpeedInc = 100f;
-            } else if (sysIdLower.contains("displacer") || sysIdLower.contains("teleporter")
-                    || sysIdLower.contains("phaseskimmer") || sysIdLower.contains("nova_burst")
+            } else if (sysIdLower.contains("displacer") || sysIdLower.contains("teleport")
+                    || sysIdLower.contains("phaseskimmer") || sysIdLower.contains("phase_skip")
+                    || sysIdLower.contains("phaseskip") || sysIdLower.contains("abyssal_skimmer")
                     || sysIdLower.contains("flicker")) {
                 jsonType = "DISPLACER";
                 jsonAiType = "PHASE_DISPLACER";
                 if (actDur <= 0f) actDur = 0.5f;
                 burstPotential = 350f;
+            } else if (sysIdLower.contains("fastmissileracks") || sysIdLower.contains("missilerack")
+                    || sysIdLower.contains("autoforge") || sysIdLower.contains("forgevats")) {
+                jsonType = "AMMO_RELOAD";
+                jsonAiType = "FAST_RELOAD";
+                if (actDur <= 0f) actDur = 2.0f;
             } else if (sysIdLower.contains("ammofeed") || sysIdLower.contains("high_energy_focus")
-                    || sysIdLower.contains("lidar") || sysIdLower.contains("fastmissileracks")
+                    || sysIdLower.contains("highenergyfocus")
+                    || sysIdLower.contains("lidar") || sysIdLower.contains("turbofeeder")
                     || sysIdLower.contains("entropy") || sysIdLower.contains("targeting")
                     || sysIdLower.contains("overdrive")) {
                 jsonType = "STAT_MOD";
                 jsonAiType = "WEAPON_BOOST";
                 if (actDur <= 0f) actDur = 5.0f;
             } else if (sysIdLower.contains("damper") || sysIdLower.contains("fortress")
-                    || sysIdLower.contains("flare") || sysIdLower.contains("citadel")) {
+                    || sysIdLower.contains("flare") || sysIdLower.contains("citadel")
+                    || sysIdLower.contains("canister_flak")) {
                 jsonType = "SHIELD_MOD";
                 jsonAiType = "DAMPER_FIELD";
                 if (actDur <= 0f) actDur = 5.0f;
@@ -300,34 +310,69 @@ public final class ShipSystemCoordinator {
             if (hullSpec.getHullName() != null) hullNameLower = hullSpec.getHullName().toLowerCase(Locale.ROOT);
         }
 
-        // 1. Check Blink / Displacer / Teleporter
-        boolean isBlink = "DISPLACER".equals(jsonType)
+        // 0. Never force-trigger or toggle explicit suicide/detonation or safety-switch mode systems (C2-INV-12)
+        boolean isSuicideOrModeSwitch = sysIdLower.contains("_explode")
+                || sysIdLower.contains("selfdestruct")
+                || sysIdLower.contains("safeties")
+                || sysIdLower.contains("subsystemrealignment")
+                || sysIdLower.contains("opendoors")
+                || statsScriptLower.contains("_explode")
+                || statsScriptLower.contains("safetiesstats")
+                || statsScriptLower.contains("systemswap")
+                || statsScriptLower.contains("opendoors")
+                || aiScriptLower.contains("_noai")
+                || aiScriptLower.contains("safetiesai");
+
+        // 1. Check Blink / Displacer / Teleporter (excluding nova_burst, which is an 850u Orion-style BURN_DRIVE lunge!)
+        boolean isBlink = !sysIdLower.contains("nova_burst")
+                && ("DISPLACER".equals(jsonType)
                 || "TELEPORTER".equals(jsonType)
                 || jsonAiType.contains("DISPLACER")
                 || jsonAiType.contains("TELEPORTER")
                 || sysIdLower.contains("displacer")
-                || sysIdLower.contains("teleporter")
+                || sysIdLower.contains("teleport")
                 || sysIdLower.contains("phaseskimmer")
-                || sysIdLower.contains("nova_burst")
+                || sysIdLower.contains("phase_skip")
+                || sysIdLower.contains("phaseskip")
+                || sysIdLower.contains("abyssal_skimmer")
                 || sysIdLower.contains("flicker")
-                || sysIdLower.contains("minijump");
+                || sysIdLower.contains("skipdrive")
+                || statsScriptLower.contains("phasespaceskip")
+                || statsScriptLower.contains("abyssalskimmer"));
 
-        // 2. Check Linear Vector (Burn Drive / Ram Drive / Surge / Lunge / Orion)
-        boolean hasLinearAiOrFlags = alwaysAcc
-                || jsonAiType.contains("BURN_DRIVE")
-                || (clampTurn && ("ENGINE_MOD".equals(jsonType) || activeSpeedInc >= 100f || burstPotential >= 250f))
-                || (!turningAllowed && ("ENGINE_MOD".equals(jsonType) || activeSpeedInc >= 80f || burstPotential >= 200f))
-                || sysIdLower.contains("ramdrive")
+        // Explicit omni-directional thruster AI types (MANEUVERING_JETS / TEMPORAL_SHELL) routinely set
+        // clampTurnRateAfter=true in .system JSON (including vanilla maneuveringjets & plasmajets!), so never let
+        // clampTurn / noTurning misclassify them as linear Burn Drives unless explicitly named as a forward lunge!
+        boolean hasExplicitLinearLungeId = sysIdLower.contains("ramdrive")
                 || sysIdLower.contains("rampagedrive")
                 || sysIdLower.contains("drill_attack")
                 || sysIdLower.contains("burndrive")
                 || sysIdLower.contains("combat_burn")
                 || sysIdLower.contains("microburn")
                 || sysIdLower.contains("orion")
+                || sysIdLower.contains("nova_burst")
                 || sysIdLower.contains("torchdrive")
                 || sysIdLower.contains("turboburn")
                 || sysIdLower.contains("lunge")
-                || sysIdLower.contains("silverlight_dash");
+                || sysIdLower.contains("silverlight_dash")
+                || sysIdLower.contains("abyssal_charge")
+                || sysIdLower.contains("raguel_system")
+                || sysIdLower.contains("celeritydrive")
+                || sysIdLower.contains("impulsebooster")
+                || sysIdLower.contains("modifiedbooster")
+                || sysIdLower.contains("minijump");
+        boolean isExplicitOmniManeuverAi = (jsonAiType.contains("MANEUVERING_JETS")
+                || jsonAiType.contains("TEMPORAL_SHELL"))
+                && !alwaysAcc
+                && !hasExplicitLinearLungeId;
+
+        // 2. Check Linear Vector (Burn Drive / Ram Drive / Surge / Lunge / Orion / Nova Burst)
+        boolean hasLinearAiOrFlags = alwaysAcc
+                || jsonAiType.contains("BURN_DRIVE")
+                || hasExplicitLinearLungeId
+                || (!isExplicitOmniManeuverAi
+                && ((clampTurn && ("ENGINE_MOD".equals(jsonType) || activeSpeedInc >= 100f || burstPotential >= 250f))
+                || (!turningAllowed && ("ENGINE_MOD".equals(jsonType) || activeSpeedInc >= 80f || burstPotential >= 200f))));
 
         // 3. Distinguish Dedicated Ramming Linear Drive from Non-Ramming Linear Thrust Drive
         boolean hasRamNaming = sysIdLower.contains("ramdrive")
@@ -354,25 +399,11 @@ public final class ShipSystemCoordinator {
                 && (!shieldAllowed || ship.getShield() == null || ship.getShield().getType() == ShieldAPI.ShieldType.NONE)
                 && !firingAllowed;
 
-        boolean isDesignedToRam = !isBlink && hasLinearAiOrFlags && (hasRamNaming || hasZeroFlameoutWreckerProfile);
+        boolean isDesignedToRam = !isSuicideOrModeSwitch && !isBlink && hasLinearAiOrFlags
+                && (hasRamNaming || hasZeroFlameoutWreckerProfile);
 
-        ShipSkillCategory category;
-        if (isBlink) {
-            category = ShipSkillCategory.BLINK_DISPLACER;
-        } else if (isDesignedToRam) {
-            category = ShipSkillCategory.LINEAR_RAM_DRIVE;
-        } else if (hasLinearAiOrFlags) {
-            category = ShipSkillCategory.LINEAR_THRUST_DRIVE;
-        } else if ("ENGINE_MOD".equals(jsonType)
-                || jsonAiType.contains("MANEUVERING_JETS")
-                || jsonAiType.contains("TEMPORAL_SHELL")
-                || activeSpeedInc >= 40f
-                || avgSpeedInc >= 40f
-                || sysIdLower.contains("maneuvering")
-                || sysIdLower.contains("plasmajets")
-                || sysIdLower.contains("temporalshell")) {
-            category = ShipSkillCategory.OMNI_AGILITY_JETS;
-        } else if ("SHIELD_MOD".equals(jsonType)
+        // 4. Defensive Bulwark (evaluated BEFORE Omni Agility Jets so DAMPER_FIELD with speed bonus stays DEFENSIVE_BULWARK)
+        boolean isDefensiveBulwark = "SHIELD_MOD".equals(jsonType)
                 || "PHASE_CLOAK".equals(jsonType)
                 || isPhaseCloak
                 || jsonAiType.contains("DAMPER")
@@ -381,9 +412,33 @@ public final class ShipSystemCoordinator {
                 || jsonAiType.contains("CANISTER_FLAK")
                 || sysIdLower.contains("damper")
                 || sysIdLower.contains("fortress")
-                || sysIdLower.contains("flare")) {
-            category = ShipSkillCategory.DEFENSIVE_BULWARK;
-        } else if ("DRONE_LAUNCHER".equals(jsonType)
+                || sysIdLower.contains("flare")
+                || sysIdLower.contains("canister_flak")
+                || sysIdLower.contains("abyssal_cloak")
+                || sysIdLower.contains("primordial_cloak")
+                || sysIdLower.contains("temporal_stasis")
+                || sysIdLower.contains("draftrepairs")
+                || sysIdLower.contains("rapidrepair")
+                || statsScriptLower.contains("abyssalcloak")
+                || statsScriptLower.contains("primordialcloak")
+                || statsScriptLower.contains("temporalstasis")
+                || statsScriptLower.contains("repairsstats")
+                || statsScriptLower.contains("rapidrepair");
+
+        // 5. Ammo / Missile Reload (evaluated BEFORE Offensive Amp; matches singular 'missilerack' as well as 'racks'/'forge')
+        boolean isAmmoReload = "AMMO_RELOAD".equals(jsonType)
+                || "FAST_RELOAD".equals(jsonType)
+                || jsonAiType.contains("AMMO_RELOAD")
+                || jsonAiType.contains("FAST_RELOAD")
+                || sysIdLower.contains("forge")
+                || sysIdLower.contains("racks")
+                || sysIdLower.contains("missilerack")
+                || sysIdLower.contains("missile_reload")
+                || statsScriptLower.contains("forge")
+                || statsScriptLower.contains("missilerack");
+
+        // 6. Tactical Deployable (note: match exact "EMP" aiType so "TEMPORAL_SHELL" never substring-matches "EMP"!)
+        boolean isTacticalDeployable = "DRONE_LAUNCHER".equals(jsonType)
                 || "EMP".equals(jsonType)
                 || jsonAiType.contains("DRONE")
                 || jsonAiType.contains("MINE_STRIKE")
@@ -391,28 +446,77 @@ public final class ShipSystemCoordinator {
                 || jsonAiType.contains("RECALL_DEVICE")
                 || jsonAiType.contains("MOTE_ATTRACTOR")
                 || jsonAiType.contains("INTERDICTOR")
-                || jsonAiType.contains("EMP")) {
-            category = ShipSkillCategory.TACTICAL_DEPLOYABLE;
-        } else if ("AMMO_RELOAD".equals(jsonType)
-                || "FAST_RELOAD".equals(jsonType)
-                || jsonAiType.contains("AMMO_RELOAD")
-                || jsonAiType.contains("FAST_RELOAD")
-                || sysIdLower.contains("forge")
-                || sysIdLower.contains("racks")
-                || sysIdLower.contains("missile_reload")
-                || statsScriptLower.contains("forge")
-                || statsScriptLower.contains("missileracks")) {
-            category = ShipSkillCategory.AMMO_RELOAD;
-        } else if ("STAT_MOD".equals(jsonType)
-                || "WEAPON".equals(jsonType)
-                || jsonAiType.contains("WEAPON_BOOST")
+                || "EMP".equals(jsonAiType)
+                || jsonAiType.startsWith("EMP_")
+                || sysIdLower.contains("empburst")
+                || sysIdLower.endsWith("_emp")
+                || sysIdLower.contains("incursionsys")
+                || sysIdLower.contains("shockbuster")
+                || sysIdLower.contains("linnake_deploy")
+                || sysIdLower.contains("rafflesya_drone")
+                || sysIdLower.contains("mirage_swarm");
+
+        // 7. Omni Agility Jets
+        boolean isOmniAgility = "ENGINE_MOD".equals(jsonType)
+                || jsonAiType.contains("MANEUVERING_JETS")
+                || jsonAiType.contains("TEMPORAL_SHELL")
+                || activeSpeedInc >= 40f
+                || avgSpeedInc >= 40f
+                || sysIdLower.contains("maneuvering")
+                || sysIdLower.contains("plasmajets")
+                || sysIdLower.contains("temporalshell")
+                || sysIdLower.contains("drift");
+
+        // 8. Offensive Amplifier - require explicit weapon-boost AI types or weapon-amp identifiers; never sweep
+        //    opaque `aiType = CUSTOM / NONE` STAT_MOD scripts into OFFENSIVE_AMP!
+        boolean isCustomOrNoneAi = jsonAiType.isEmpty()
+                || "CUSTOM".equals(jsonAiType)
+                || "NONE".equals(jsonAiType);
+        boolean hasExplicitOffensiveAmpHint = jsonAiType.contains("WEAPON_BOOST")
                 || jsonAiType.contains("LIDAR_ARRAY")
                 || jsonAiType.contains("TARGETING_FEED")
                 || jsonAiType.contains("ENTROPY")
                 || jsonAiType.contains("ACAUSAL")
+                || jsonAiType.contains("HIGH_ENERGY_FOCUS")
                 || sysIdLower.contains("ammofeed")
+                || sysIdLower.contains("turbofeeder")
+                || sysIdLower.contains("arbalestloader")
                 || sysIdLower.contains("focus")
-                || sysIdLower.contains("lidar")) {
+                || sysIdLower.contains("highenergyfocus")
+                || sysIdLower.contains("lidar")
+                || sysIdLower.contains("overdrive")
+                || sysIdLower.contains("rangeoverclock")
+                || sysIdLower.contains("magnumsalvo")
+                || sysIdLower.contains("targeting")
+                || dispLower.contains("offensive override")
+                || statsScriptLower.contains("ammofeed")
+                || statsScriptLower.contains("turbofeeder")
+                || statsScriptLower.contains("arbalestloader")
+                || statsScriptLower.contains("lidarstats")
+                || statsScriptLower.contains("rangeoverclock")
+                || statsScriptLower.contains("magnumsalvo")
+                || statsScriptLower.contains("targeting");
+        boolean isOffensiveAmp = hasExplicitOffensiveAmpHint
+                || (!isCustomOrNoneAi && ("STAT_MOD".equals(jsonType) || "WEAPON".equals(jsonType)));
+
+        ShipSkillCategory category;
+        if (isSuicideOrModeSwitch) {
+            category = ShipSkillCategory.NONE;
+        } else if (isBlink) {
+            category = ShipSkillCategory.BLINK_DISPLACER;
+        } else if (isDesignedToRam) {
+            category = ShipSkillCategory.LINEAR_RAM_DRIVE;
+        } else if (hasLinearAiOrFlags) {
+            category = ShipSkillCategory.LINEAR_THRUST_DRIVE;
+        } else if (isDefensiveBulwark) {
+            category = ShipSkillCategory.DEFENSIVE_BULWARK;
+        } else if (isAmmoReload) {
+            category = ShipSkillCategory.AMMO_RELOAD;
+        } else if (isTacticalDeployable) {
+            category = ShipSkillCategory.TACTICAL_DEPLOYABLE;
+        } else if (isOmniAgility) {
+            category = ShipSkillCategory.OMNI_AGILITY_JETS;
+        } else if (isOffensiveAmp) {
             category = ShipSkillCategory.OFFENSIVE_AMP;
         } else {
             category = ShipSkillCategory.NONE;
@@ -1416,6 +1520,7 @@ public final class ShipSystemCoordinator {
             }
         } else if ((prof.category == ShipSkillCategory.BLINK_DISPLACER
                 || prof.category == ShipSkillCategory.OMNI_AGILITY_JETS)
+                && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))
                 && effTarget != null
                 && DivisionCommanderAI.distance(ship.getLocation(), effTarget.getLocation()) <= 1150f) {
             ship.useSystem();
@@ -1671,7 +1776,8 @@ public final class ShipSystemCoordinator {
         if (weapons == null || weapons.isEmpty()) return;
 
         String sysIdLower = prof.systemId != null ? prof.systemId.toLowerCase(Locale.ROOT) : "";
-        boolean isFastCooldownReset = sysIdLower.contains("racks") && !sysIdLower.contains("forge");
+        boolean isFastCooldownReset = (sysIdLower.contains("racks") || sysIdLower.contains("missilerack"))
+                && !sysIdLower.contains("forge");
 
         int finiteAmmoCur = 0;
         int finiteAmmoMax = 0;
@@ -1745,7 +1851,9 @@ public final class ShipSystemCoordinator {
         float maxGunRange = Math.max(1350f, div.avgEngageRange * 1.08f);
         if (distE > maxGunRange || (stage1Marshaling && distE > 1100f)) {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
-        } else if (isShipSystemReady(ship, prof) && ship.getFluxLevel() < 0.72f) {
+        } else if (isShipSystemReady(ship, prof)
+                && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))
+                && ship.getFluxLevel() < 0.72f) {
             ship.useSystem();
         }
     }

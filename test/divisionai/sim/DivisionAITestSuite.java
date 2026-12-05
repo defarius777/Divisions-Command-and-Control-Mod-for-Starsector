@@ -128,6 +128,7 @@ public class DivisionAITestSuite {
         testEndgameMopUpCruiserPursuitAndPennantScrollClip();
         testMessRemnantDerelictNomenclatureAndPauseGatedThreatTimers();
         testDoctrinalMatchGunsDefaultThreeStateInheritanceAndSaveMigration();
+        testShipSystemClassifierNpcMatchGunsAndKillBoxOvermatch();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -15792,5 +15793,287 @@ public class DivisionAITestSuite {
                         "defaultAllMatch=%b, roundTrip=%b, p70Gun=%du, inhMatch=%b, inhFixed800=%b, expMatch=%b, manual1350=%b, saveMig=%b",
                         allDefaultMatchGuns, roundTripOk, p70GunStandoff,
                         inheritMatchOk, inheritFixedOk, explicitMatchOk, manualCustomOk, saveMigrationOk));
+    }
+
+    private static com.fs.starfarer.api.combat.ShipAPI createRealJsonMockShipForClassifier(
+            final String shipId,
+            final String hullId,
+            final String sysId,
+            final String dispName,
+            final String rawSpecJson,
+            final boolean clampTurnAfter,
+            final boolean noTurning,
+            final boolean alwaysAcc,
+            final boolean isToggle,
+            final String statsScriptClass,
+            final String aiScriptClass) {
+        final Object specJsonObj;
+        Object parsed = null;
+        try {
+            Class<?> jsonCls = Class.forName("org.json.JSONObject");
+            parsed = jsonCls.getConstructor(String.class).newInstance(rawSpecJson);
+        } catch (Throwable ignored) {
+        }
+        specJsonObj = parsed;
+
+        final com.fs.starfarer.api.combat.ShipSystemSpecAPI sysSpec =
+                (com.fs.starfarer.api.combat.ShipSystemSpecAPI) Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipSystemSpecAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getId".equals(mn)) return sysId;
+                            if ("getName".equals(mn)) return dispName;
+                            if ("getSpecJson".equals(mn)) return specJsonObj;
+                            if ("isClampTurnRateAfter".equals(mn)) return clampTurnAfter;
+                            if ("isTurningAllowed".equals(mn)) return !noTurning;
+                            if ("isAlwaysAccelerate".equals(mn)) return alwaysAcc;
+                            if ("isShieldAllowed".equals(mn)) return true;
+                            if ("isFiringAllowed".equals(mn)) return true;
+                            if ("isToggle".equals(mn)) return isToggle;
+                            if ("isPhaseCloak".equals(mn)) return false;
+                            if ("getFlameoutOnImpactChance".equals(mn)) return 0.5f;
+                            if ("getIn".equals(mn)) return 0.1f;
+                            if ("getActive".equals(mn)) return 2.0f;
+                            if ("getOut".equals(mn)) return 0.5f;
+                            if ("getStatsScriptClassName".equals(mn)) return statsScriptClass;
+                            if ("getAIScriptClassName".equals(mn)) return aiScriptClass;
+                            if (m.getReturnType() == boolean.class) return false;
+                            if (m.getReturnType() == float.class) return 0f;
+                            if (m.getReturnType() == int.class) return 0;
+                            return null;
+                        });
+
+        final com.fs.starfarer.api.combat.ShipSystemAPI sysApi =
+                (com.fs.starfarer.api.combat.ShipSystemAPI) Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipSystemAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getId".equals(mn)) return sysId;
+                            if ("getDisplayName".equals(mn)) return dispName;
+                            if ("getSpecAPI".equals(mn)) return sysSpec;
+                            if ("getChargeActiveDur".equals(mn)) return 2.0f;
+                            if (m.getReturnType() == boolean.class) return false;
+                            if (m.getReturnType() == float.class) return 0f;
+                            if (m.getReturnType() == int.class) return 0;
+                            return null;
+                        });
+
+        final com.fs.starfarer.api.combat.ShipHullSpecAPI hullSpec =
+                (com.fs.starfarer.api.combat.ShipHullSpecAPI) Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipHullSpecAPI.class},
+                        (p, m, a) -> {
+                            String mn = m.getName();
+                            if ("getHullId".equals(mn)) return hullId;
+                            if ("getHullName".equals(mn)) return hullId;
+                            if ("getHullSize".equals(mn)) return HullSize.CRUISER;
+                            if (m.getReturnType() == boolean.class) return false;
+                            if (m.getReturnType() == float.class) return 0f;
+                            if (m.getReturnType() == int.class) return 0;
+                            return null;
+                        });
+
+        return (com.fs.starfarer.api.combat.ShipAPI) Proxy.newProxyInstance(
+                DivisionAITestSuite.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.combat.ShipAPI.class},
+                (p, m, a) -> {
+                    String mn = m.getName();
+                    if ("getId".equals(mn)) return shipId;
+                    if ("getName".equals(mn)) return shipId;
+                    if ("getHullSpec".equals(mn)) return hullSpec;
+                    if ("getHullSize".equals(mn)) return HullSize.CRUISER;
+                    if ("getSystem".equals(mn)) return sysApi;
+                    if ("getMaxSpeedWithoutBoost".equals(mn)) return 80f;
+                    if ("isAlive".equals(mn)) return true;
+                    if (m.getReturnType() == boolean.class) return false;
+                    if (m.getReturnType() == float.class) return 0f;
+                    if (m.getReturnType() == int.class) return 0;
+                    return null;
+                });
+    }
+
+    private static void testShipSystemClassifierNpcMatchGunsAndKillBoxOvermatch() {
+        System.out.println("\n--- Scenario 56: Ship-System Classification Fidelity, NPC Faction Match Guns & Convergence Kill-Box Overmatch (C2-INV-12) ---");
+
+        // 1. Verify ShipSystemCoordinator with REAL .system JSON specs (getSpecJson() != null)
+        divisionai.ShipSystemCoordinator.ShipSkillProfile novaProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_nova", "nova", "nova_burst", "Nova Burst",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"BURN_DRIVE\",\"aiHints\":{\"burstMovementPotential\":850}}",
+                        false, false, false, false,
+                        "com.fs.starfarer.api.impl.combat.NovaBurstStats", null));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile manJetsProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_conquest", "conquest", "maneuveringjets", "Maneuvering Jets",
+                        "{\"type\":\"ENGINE_MOD\",\"aiType\":\"MANEUVERING_JETS\",\"aiHints\":{\"activeSpeedIncrease\":50}}",
+                        true, false, false, false,
+                        "data.shipsystems.scripts.ManeuveringJetsStats", null));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile plasmaJetsProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_aurora", "aurora", "plasmajets", "Plasma Jets",
+                        "{\"type\":\"ENGINE_MOD\",\"aiType\":\"MANEUVERING_JETS\",\"aiHints\":{\"activeSpeedIncrease\":125}}",
+                        true, false, false, false,
+                        "com.fs.starfarer.api.impl.combat.PlasmaJetsStats", null));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile temporalProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_scarab", "scarab", "temporalshell", "Temporal Shell",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"TEMPORAL_SHELL\",\"aiHints\":{\"activeSpeedIncrease\":100}}",
+                        false, false, false, false,
+                        "com.fs.starfarer.api.impl.combat.TemporalShellStats", null));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile damperWaveProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_brisk", "diable_brisk", "diableavionics_damperwave", "Damping Wave",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"DAMPER_FIELD\",\"aiHints\":{\"activeSpeedIncrease\":200,\"burstMovementPotential\":300}}",
+                        false, false, false, false,
+                        "data.shipsystems.scripts.Diableavionics_damperWaveStats", null));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile scyTeleportProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_siren", "SCY_siren", "SCY_teleport", "Teleporting Shell",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"CUSTOM\"}",
+                        false, false, false, true,
+                        "", "org.scy.shipsystems.ai.SCY_teleportingShellAI"));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile uafMslRackProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_novayu", "uaf_novayu", "uaf_acceleratedMissileRack", "Missile Rack Accelerator",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"CUSTOM\"}",
+                        false, false, false, false,
+                        "data.shipsystems.scripts.uaf_missileRackAccelerator",
+                        "data.shipsystems.scripts.uaf_missileRackAcceleratorAI"));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile iedExplodeProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_ied", "lp_dram_missile", "le_explode", "Let Shine the Light of Ludd",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"CUSTOM\"}",
+                        false, false, false, false,
+                        "data.shipsystems.LE_Explode", "data.shipsystems.ai.LE_NoAI"));
+
+        divisionai.ShipSystemCoordinator.ShipSkillProfile threatSwarmProf = divisionai.ShipSystemCoordinator.getSkillProfile(
+                createRealJsonMockShipForClassifier(
+                        "c2_12_fab", "fabricator_unit", "construction_swarm", "Construction Swarm",
+                        "{\"type\":\"STAT_MOD\",\"aiType\":\"CUSTOM\"}",
+                        false, false, false, false,
+                        "com.fs.starfarer.api.impl.combat.threat.ConstructionSwarmSystemScript",
+                        "com.fs.starfarer.api.impl.combat.threat.ConstructionSwarmSystemAI"));
+
+        boolean classifierOk = novaProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.LINEAR_THRUST_DRIVE
+                && novaProf.category.isLinearVector()
+                && !novaProf.isDesignedToRam
+                && manJetsProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.OMNI_AGILITY_JETS
+                && !manJetsProf.category.isLinearVector()
+                && plasmaJetsProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.OMNI_AGILITY_JETS
+                && temporalProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.OMNI_AGILITY_JETS
+                && damperWaveProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.DEFENSIVE_BULWARK
+                && scyTeleportProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.BLINK_DISPLACER
+                && uafMslRackProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.AMMO_RELOAD
+                && iedExplodeProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.NONE
+                && threatSwarmProf.category == divisionai.ShipSystemCoordinator.ShipSkillCategory.NONE;
+
+        // 2. Verify NPC Faction Doctrines inherit Match Guns by default while preserving baseline fallback & Remnant Nova envelopment doctrine
+        PermanentDivisionManager.FleetDoctrineConfig hegDoc = FactionFleetDoctrines.getDoctrineForFactionId("hegemony", null);
+        PermanentDivisionManager.FleetDoctrineConfig remDoc = FactionFleetDoctrines.getDoctrineForFactionId("remnant", null);
+        PermanentDivisionManager.FleetDoctrineConfig ttDoc = FactionFleetDoctrines.getDoctrineForFactionId("tritachyon", null);
+        boolean npcMatchGunsOk = hegDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.CRUISER)
+                && hegDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.BATTLESHIP)
+                && remDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.BATTLECRUISER)
+                && ttDoc.isStandoffMatchGuns(PermanentDivisionManager.DoctrineDivisionType.BATTLECRUISER)
+                && remDoc.getLineStation(PermanentDivisionManager.DoctrineDivisionType.BATTLECRUISER) == PermanentDivisionManager.LineStation.CENTER
+                && remDoc.getMainMission(PermanentDivisionManager.DoctrineDivisionType.BATTLECRUISER) == DivisionMissionType.ENVELOPMENT;
+
+        // Verify NPC combat division with 1550u main-battery guns gets 1550u matched gun standoff instead of 740u JSON baseline!
+        CommanderProfile pCmdr = new CommanderProfile(null, "steady");
+        CommanderProfile eCmdr = new CommanderProfile(null, "reckless");
+        DivisionState npcBcDiv = new DivisionState(
+                "npc_bc_div", 1, 1, DivisionArchetype.BATTLECRUISER_DIVISION, "Undesignated Division", eCmdr);
+        BattleGroupState tmpP = new BattleGroupState(0, pCmdr);
+        BattleGroupState tmpE = new BattleGroupState(1, eCmdr);
+        SimArena tmpArena = new SimArena("NPC Gun Match Probe", "Probe", tmpP, tmpE);
+        SimShipState npcBcShip = tmpArena.addShip(
+                npcBcDiv, "c2_12_npc_bc", "TTDS Nova", "nova", HullSize.CAPITAL_SHIP, 0f, 2000f, 80f, 1550f, 4, 0);
+        npcBcDiv.flagship = npcBcShip.proxy;
+        divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(npcBcDiv);
+        FactionFleetDoctrines.applyFactionDoctrineToCombatDivision(npcBcDiv, null, remDoc);
+        boolean npcCombatMatchedGunOk = Math.abs(npcBcDiv.standoffRange - 1550f) < 1.5f
+                && !npcBcDiv.hasExplicitCustomStandoff;
+
+        // 3. Verify Convergence Positive-Control Kill-Box does NOT hurl a 2-ship Battlecruiser division bow-on into a 3x TSF battle line!
+        BattleGroupState playerStrongLine = new BattleGroupState(0, pCmdr);
+        playerStrongLine.authority = OtcAuthority.POSITIVE_CONTROL;
+        playerStrongLine.useConvergence = true;
+        BattleGroupState enemyRemnantGroup = new BattleGroupState(1, eCmdr);
+        enemyRemnantGroup.authority = OtcAuthority.POSITIVE_CONTROL;
+        enemyRemnantGroup.useConvergence = true;
+        enemyRemnantGroup.multiDivisionSetpieceDoctrine = PermanentDivisionManager.MultiDivisionSetpiece.CONVERGENCE_KILL_BOX;
+        SimArena arena = new SimArena(
+                "C2-INV-12 Kill-Box Overmatch Gate",
+                "Verifies Convergence OTC withholds surface battlecruisers from suicidal Kill-Box dives into a 3x stronger unbroken line.",
+                playerStrongLine,
+                enemyRemnantGroup);
+
+        // Player fortified battle line (~180 TSF across Battleship + 4x Line Cruisers + 2x Battlecruisers)
+        DivisionState pBattle = new DivisionState("p_bb", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", pCmdr);
+        SimShipState pOnslaught = arena.addShip(pBattle, "p_ons", "RDS Star Sector", "onslaught", HullSize.CAPITAL_SHIP, 0f, -600f, 55f, 1300f, 6, 0);
+        pBattle.flagship = pOnslaught.proxy;
+
+        DivisionState pCruisers = new DivisionState("p_ca", 0, 2, DivisionArchetype.CRUISER_DIVISION, "Line Cruiser Div 1", pCmdr);
+        for (int i = 0; i < 4; i++) {
+            SimShipState ch = arena.addShip(pCruisers, "p_ch_" + i, "Champion " + i, "champion", HullSize.CRUISER, -450f + i * 300f, -550f, 65f, 1100f, 5, 0);
+            if (i == 0) pCruisers.flagship = ch.proxy;
+        }
+        DivisionState pBc = new DivisionState("p_bc", 0, 3, DivisionArchetype.BATTLECRUISER_DIVISION, "Battlecruiser Div 1", pCmdr);
+        for (int i = 0; i < 2; i++) {
+            SimShipState cq = arena.addShip(pBc, "p_cq_" + i, "Conquest " + i, "conquest", HullSize.CAPITAL_SHIP, -900f + i * 1800f, -700f, 75f, 1600f, 6, 0);
+            if (i == 0) pBc.flagship = cq.proxy;
+        }
+        playerStrongLine.divisions.add(pBattle);
+        playerStrongLine.divisions.add(pCruisers);
+        playerStrongLine.divisions.add(pBc);
+        playerStrongLine.mainEffortDivision = pBattle;
+
+        // Enemy Remnant force: 1 Radiant anvil + 2 Nova Battlecruisers (~35% of player surface TSF -> < 0.48x local package ratio!)
+        DivisionState eRadiantDiv = new DivisionState("e_rad", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Undesignated Division", eCmdr);
+        SimShipState eRad = arena.addShip(eRadiantDiv, "e_rad_1", "TTDS Chi-Prince", "radiant", HullSize.CAPITAL_SHIP, 0f, 1600f, 65f, 900f, 5, 0);
+        eRadiantDiv.flagship = eRad.proxy;
+
+        DivisionState eNovaDiv = new DivisionState("e_nova", 1, 2, DivisionArchetype.BATTLECRUISER_DIVISION, "Undesignated Division 2", eCmdr);
+        eNovaDiv.openingMission = DivisionMissionType.ENVELOPMENT;
+        eNovaDiv.mainMission = DivisionMissionType.ENVELOPMENT;
+        eNovaDiv.lineStation = PermanentDivisionManager.LineStation.CENTER;
+        for (int i = 0; i < 2; i++) {
+            SimShipState nv = arena.addShip(eNovaDiv, "e_nv_" + i, "TTDS Nova " + i, "nova", HullSize.CAPITAL_SHIP, 600f + i * 350f, 1750f, 80f, 800f, 3, 0);
+            if (i == 0) eNovaDiv.flagship = nv.proxy;
+        }
+        enemyRemnantGroup.divisions.add(eRadiantDiv);
+        enemyRemnantGroup.divisions.add(eNovaDiv);
+        enemyRemnantGroup.mainEffortDivision = eRadiantDiv;
+
+        for (DivisionState d : playerStrongLine.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) playerStrongLine.shipIdToDivision.put(m.getId(), d);
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(d);
+        }
+        for (DivisionState d : enemyRemnantGroup.divisions) {
+            for (com.fs.starfarer.api.combat.ShipAPI m : d.members) enemyRemnantGroup.shipIdToDivision.put(m.getId(), d);
+            divisionai.DivisionAutoFormer.recomputeDivisionCapabilities(d);
+        }
+
+        arena.runSimulation(8.0f);
+        boolean noSuicidalKillBoxIssued = (enemyRemnantGroup.strikePlan == null
+                || !enemyRemnantGroup.strikePlan.participants.contains(eNovaDiv))
+                && eNovaDiv.currentIntent != DivisionIntentType.TOT_ALPHA_STRIKE;
+
+        check(classifierOk && npcMatchGunsOk && npcCombatMatchedGunOk && noSuicidalKillBoxIssued,
+                "Ship-System Classification Fidelity (nova_burst/Maneuvering Jets/Custom STAT_MODs), NPC Match Guns Inheritance & Kill-Box Overmatch Gate",
+                String.format(Locale.ROOT,
+                        "classifier=%b (nova=%s, manJets=%s, temporal=%s, damperWave=%s, scyTp=%s, mslRack=%s, ied=%s), npcMatchGuns=%b, npcCombatGun=%.0fu, noSuicideKillBox=%b (novaIntent=%s)",
+                        classifierOk, novaProf.category, manJetsProf.category, temporalProf.category,
+                        damperWaveProf.category, scyTeleportProf.category, uafMslRackProf.category, iedExplodeProf.category,
+                        npcMatchGunsOk, npcBcDiv.standoffRange, noSuicidalKillBoxIssued, eNovaDiv.currentIntent));
     }
 }
