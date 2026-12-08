@@ -740,7 +740,7 @@ public final class CombatPhysicsProfile {
                         FighterWingAPI fw = wings.get(fIdx);
                         if (fw == null || fw.getSpec() == null || fw.getSpec().isSupport()) continue;
                         float wr = VoidstrikeCoordinator.resolveEffectiveWingEngagementRange(s, fw);
-                        if (wr > maxFighterEngageSeen && wr < 100000f) {
+                        if (wr > maxFighterEngageSeen && wr < 50000f) {
                             maxFighterEngageSeen = wr;
                         }
                         List<ShipAPI> fMembers = fw.getWingMembers();
@@ -767,7 +767,9 @@ public final class CombatPhysicsProfile {
         float gFighterScale = getGlobalFighterRangeScale();
         cachedLiveWeaponRangeScale = Math.max(gGunScale, liveGunScale);
 
-        float liveWingScale = (maxFighterEngageSeen > 5200f)
+        // Vanilla Thunder is 6,000u (up to ~6,900u with deck bonuses); deadzone at 7,200u prevents a single
+        // vanilla Thunder wing from falsely inflating fighterRangeScale to 1.5x in a 1.0x vanilla battle.
+        float liveWingScale = (maxFighterEngageSeen > 7200f)
                 ? clamp(maxFighterEngageSeen / VANILLA_FIGHTER_ENGAGE_RANGE, 1.0f, 8.0f)
                 : 1.0f;
         cachedLiveFighterRangeScale = Math.max(gFighterScale, liveWingScale);
@@ -1577,7 +1579,7 @@ public final class CombatPhysicsProfile {
         for (int i = 0; i < n; i++) {
             ShipAPI other = obsShips[i];
             if (other == shooter || other == target) continue;
-            if (obsParents[i] == shooter || myParent == other) continue;
+            if (obsParents[i] == shooter || myParent == other || (myParent != null && myParent == obsParents[i])) continue;
 
             boolean isHulk = obsIsHulk[i];
             boolean isFriendly = !isHulk && (obsOwners[i] == myOwner);
@@ -1817,6 +1819,70 @@ public final class CombatPhysicsProfile {
     }
 
     /**
+     * Returns true when {@code ship}'s propulsion is flamed out or critically disabled ({@code >= 50%} thrust offline),
+     * leaving the hull adrift or unable to maneuver out of rear-arc engine-sniping fire.
+     */
+    public static boolean isShipEnginesAdriftOrCrippled(ShipAPI ship) {
+        if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isStation() || ship.isStationModule()) {
+            return false;
+        }
+        com.fs.starfarer.api.combat.ShipEngineControllerAPI ec = ship.getEngineController();
+        if (ec == null) {
+            return false;
+        }
+        return ec.isFlamedOut() || ec.computeDisabledFraction() >= 0.50f;
+    }
+
+    /**
+     * Returns true when {@code ship} mounts a fixed {@code ShieldType.FRONT} (< 330 deg arc) with a slow hull turn
+     * rate (<= 26 deg/s, e.g. line cruisers and capitals like {@code Champion}, {@code Eagle}, {@code Onslaught})
+     * whose stern engines cannot rapidly pivot away from close-range blink flankers and must never turn tail in crisis.
+     */
+    public static boolean isSlowTurnFrontShieldHull(ShipAPI ship) {
+        if (ship == null) return false;
+        ShieldAPI shield = ship.getShield();
+        if (shield == null || shield.getType() != ShieldAPI.ShieldType.FRONT) {
+            return false;
+        }
+        return shield.getArc() < 330f && ship.getMaxTurnRate() <= 26f;
+    }
+
+    /**
+     * Returns true when an enemy at {@code (ex, ey)} sits in {@code ship}'s unshielded flank/stern cone outside its
+     * current {@code ShieldType.FRONT} arc (or outside {@code ShieldType.OMNI} coverage by {@code > 25 deg}), using
+     * pure dot products (zero {@code CallLeafNoFP} trig and zero allocations).
+     */
+    public static boolean isPointInShipUnshieldedSternOrFlankCone(
+            ShipAPI ship,
+            float ex,
+            float ey,
+            float extraMarginDeg) {
+        if (ship == null || ship.getLocation() == null) return false;
+        ShieldAPI shield = ship.getShield();
+        if (shield == null || shield.getType() == ShieldAPI.ShieldType.NONE) {
+            return false;
+        }
+        float arc = shield.getArc();
+        if (arc >= 340f) return false;
+        float dx = ex - ship.getLocation().x;
+        float dy = ey - ship.getLocation().y;
+        float dSq = dx * dx + dy * dy;
+        if (dSq < 1f) return false;
+        float invD = 1.0f / (float) Math.sqrt(dSq);
+        float refDeg = (shield.getType() == ShieldAPI.ShieldType.OMNI && shield.isOn())
+                ? shield.getFacing()
+                : ship.getFacing();
+        float halfCov = Math.max(45f, Math.min(170f, arc * 0.5f - extraMarginDeg));
+        if (shield.getType() == ShieldAPI.ShieldType.OMNI && !shield.isOn()) {
+            // Omni shields rotate faster than hull turn rate, so only flag deep rear-hemisphere blind spots (> 115 deg)
+            halfCov = Math.max(halfCov, 115f);
+        }
+        float cosHalf = fastCosDeg(halfCov);
+        float cosRel = (dx * invD) * fastCosDeg(refDeg) + (dy * invD) * fastSinDeg(refDeg);
+        return cosRel < cosHalf;
+    }
+
+    /**
      * Evaluates whether {@code ship} is currently inside a live direct-fire combat envelope (either within its own
      * direct-fire gun reach of a visible enemy OR within an enemy warship's live direct-fire gun reach), populating
      * {@code outThreat}:
@@ -1828,6 +1894,9 @@ public final class CombatPhysicsProfile {
      * </ul>
      *
      * <p>Zero allocations and zero C2-unsafe trig; uses the flat per-frame {@code obsShips} snapshot when {@code engine != null}.
+     * Close-range hostile warships that have blinked or flanked into a {@code FRONT}-shield hull's unshielded stern/engine
+     * cone receive a physics-derived unshielded-lethality priority boost so {@code FACING_OVERRIDE} never pins the bow
+     * toward a distant front-line target while point-blank blinkers strip the exposed engines.
      */
     public static boolean evaluateLiveDirectFireThreat(
             CombatEngineAPI engine,
@@ -1859,6 +1928,19 @@ public final class CombatPhysicsProfile {
         int myOwner = ship.getOwner();
         float ownGunReach = resolveCachedMaxNonMissileReach(ship, elapsed);
         float myRad = resolvePhysicalShieldOrHullRadius(ship);
+        float wScale = getWeaponRangeScale(engine);
+
+        ShieldAPI shield = ship.getShield();
+        boolean hasFrontShield = shield != null
+                && shield.getType() == ShieldAPI.ShieldType.FRONT
+                && shield.getArc() < 330f;
+        float shipFacing = ship.getFacing();
+        float bowX = fastCosDeg(shipFacing);
+        float bowY = fastSinDeg(shipFacing);
+        float cosFrontHalf = hasFrontShield
+                ? fastCosDeg(Math.max(45f, Math.min(165f, shield.getArc() * 0.5f - 6f)))
+                : -1.0f;
+        float sternAlertHorizon = 1020f * Math.max(1.0f, Math.min(1.6f, wScale)) + myRad;
 
         float bestThreatScore = -Float.MAX_VALUE;
         float bestDist = Float.MAX_VALUE;
@@ -1866,6 +1948,7 @@ public final class CombatPhysicsProfile {
         float bestDy = 0f;
         float maxHostileReachInEnvelope = 0f;
         boolean anyLiveDirectThreat = false;
+        float frontThreatDist = Float.MAX_VALUE;
 
         if (focusEnemyHint != null && focusEnemyHint.isAlive() && !focusEnemyHint.isHulk()
                 && focusEnemyHint.getOwner() != myOwner && focusEnemyHint.getLocation() != null) {
@@ -1880,6 +1963,7 @@ public final class CombatPhysicsProfile {
                 bestDist = fDist;
                 bestDx = fdx;
                 bestDy = fdy;
+                frontThreatDist = fDist;
                 bestThreatScore = 2500f - fDist * 0.35f + fEnemyGun * 0.25f;
             }
         }
@@ -1903,9 +1987,36 @@ public final class CombatPhysicsProfile {
                     if (enemyGun > maxHostileReachInEnvelope) {
                         maxHostileReachInEnvelope = enemyGun;
                     }
+                    float cosRel = (dist > 1f) ? ((edx * bowX + edy * bowY) / dist) : 1.0f;
+                    if (cosRel >= cosFrontHalf && dist < frontThreatDist) {
+                        frontThreatDist = dist;
+                    }
                 }
                 boolean isFocus = (obsShips[i] == focusEnemyHint);
                 float score = (isFocus ? 2500f : 1200f) - dist * 0.35f + enemyGun * 0.25f;
+
+                // Unshielded-Stern / Blink Engine-Sniper Priority (Spec 01 C2-INV-17):
+                // When an active enemy warship penetrates inside sternAlertHorizon behind a FRONT-shielded hull's
+                // unshielded flank/stern cone (and no enemy capital/cruiser is already point-blank < 520u on the bow),
+                // boost its threat score by real unshielded engine exposure so FACING_OVERRIDE pivots the shield
+                // before the exposed engines are flamed out!
+                if (hasFrontShield && !obsOverloadedOrVenting[i] && dist <= sternAlertHorizon && dist <= enemyGun * 1.16f + myRad) {
+                    float cosRel = (dist > 1f) ? ((edx * bowX + edy * bowY) / dist) : 1.0f;
+                    if (cosRel < cosFrontHalf) {
+                        float sternSeverity = clamp((cosFrontHalf - cosRel) / Math.max(0.25f, 1.0f + cosFrontHalf), 0f, 1.0f);
+                        float proxWeight = clamp((sternAlertHorizon - dist) / Math.max(250f, sternAlertHorizon * 0.65f), 0.15f, 1.0f);
+                        ShipAPI eShip = obsShips[i];
+                        ShipSystemCoordinator.ShipSkillProfile eProf = (eShip != null)
+                                ? ShipSystemCoordinator.getSkillProfile(eShip)
+                                : null;
+                        float blinkBonus = (eProf != null && eProf.category == ShipSystemCoordinator.ShipSkillCategory.BLINK_DISPLACER)
+                                ? 340f
+                                : 0f;
+                        // Only yield bow shield if the frontal threat isn't point-blank (< dist * 0.72f and < 560u)
+                        float frontPinDiscount = (frontThreatDist < 560f && frontThreatDist < dist * 0.85f) ? 0.42f : 1.0f;
+                        score += (1420f + 920f * sternSeverity + blinkBonus) * proxWeight * frontPinDiscount;
+                    }
+                }
                 if (score > bestThreatScore) {
                     bestThreatScore = score;
                     bestDist = dist;

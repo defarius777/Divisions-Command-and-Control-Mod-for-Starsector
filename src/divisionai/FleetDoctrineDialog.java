@@ -151,6 +151,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     private static final int[] STATION_SPACING_PRESETS = {200, 300, 400, 500, 600, 750, 900, 1100};
     private static final int[] DIVISION_INTERVAL_PRESETS = {500, 700, 900, 1100, 1300, 1500, 1800, 2100};
     private static final int[] STANDOFF_RANGE_PRESETS = {450, 650, 800, 950, 1150, 1400, 1700, 2000};
+    private static final int[] CARRIER_STANDOFF_RANGE_PRESETS = {1600, 2000, 2400, 2800, 3200, 3800, 4400};
 
     private static int[] getEffectiveStationSpacingPresets() {
         if (CombatPhysicsProfile.getGlobalStationSpacingMult() <= 1.05f) return STATION_SPACING_PRESETS;
@@ -177,6 +178,18 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         int[] out = new int[STANDOFF_RANGE_PRESETS.length];
         for (int i = 0; i < STANDOFF_RANGE_PRESETS.length; i++) {
             out[i] = PermanentDivisionManager.scaleVanillaStandoffRange(dt, STANDOFF_RANGE_PRESETS[i]);
+        }
+        return out;
+    }
+
+    private static int[] getEffectiveCarrierStandoffRangePresets() {
+        if (Math.max(CombatPhysicsProfile.getGlobalFighterRangeScale(),
+                CombatPhysicsProfile.getGlobalWeaponRangeScale()) <= 1.05f) {
+            return CARRIER_STANDOFF_RANGE_PRESETS;
+        }
+        int[] out = new int[CARRIER_STANDOFF_RANGE_PRESETS.length];
+        for (int i = 0; i < CARRIER_STANDOFF_RANGE_PRESETS.length; i++) {
+            out[i] = PermanentDivisionManager.scaleVanillaCarrierStandoffRange(CARRIER_STANDOFF_RANGE_PRESETS[i]);
         }
         return out;
     }
@@ -816,6 +829,9 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 int spacingStep = scaledUi ? 100 : 50;
                 int intervalStep = scaledUi ? 250 : 100;
                 int standoffStep = scaledUi ? 250 : 100;
+                int carrierStandoffStep = scaledUi ? 500 : 200;
+                int currCarrierStandoff = doctrine.getCarrierStandoffRange(dt);
+                boolean currMatchFighters = doctrine.isCarrierStandoffMatchFighterRange(dt);
 
                 // 1. Standing Orders first (matching Configure Division): Opening, Main, Line Station, Standoff, Formation, Cohesion
                 addMissionDropdownRow(
@@ -854,23 +870,52 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                         darkColor,
                         positive);
 
-                addStandoffModifierRow(
-                        body,
-                        bodyWidth - 16f,
-                        currMatchGuns
-                                ? "Standoff Range: Match Guns"
-                                : String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
-                        currStandoff,
-                        currMatchGuns,
-                        standoffStep,
-                        PermanentDivisionManager.MIN_STANDOFF_RANGE_UNITS,
-                        PermanentDivisionManager.getEffectiveMaxStandoffRangeUnits(),
-                        getEffectiveStandoffRangePresets(dt),
-                        "SET_STANDOFF_RANGE:" + dt.name() + ":",
-                        baseColor,
-                        darkColor,
-                        highlight,
-                        positive);
+                boolean openIsCarrierStandoff = currOpenMis == DivisionMissionType.CARRIER_STANDOFF
+                        || (currOpenMis != null && currOpenMis.isCarrierMission);
+                boolean mainIsCarrierStandoff = currMainMis == DivisionMissionType.CARRIER_STANDOFF
+                        || (currMainMis != null && currMainMis.isCarrierMission);
+                boolean usesCarrierStandoff = openIsCarrierStandoff || mainIsCarrierStandoff;
+                boolean usesGunStandoff = !openIsCarrierStandoff || !mainIsCarrierStandoff;
+
+                if (usesGunStandoff) {
+                    addStandoffModifierRow(
+                            body,
+                            bodyWidth - 16f,
+                            currMatchGuns
+                                    ? "Standoff Range: Match Guns"
+                                    : String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
+                            currStandoff,
+                            currMatchGuns,
+                            standoffStep,
+                            PermanentDivisionManager.MIN_STANDOFF_RANGE_UNITS,
+                            PermanentDivisionManager.getEffectiveMaxStandoffRangeUnits(),
+                            getEffectiveStandoffRangePresets(dt),
+                            "SET_STANDOFF_RANGE:" + dt.name() + ":",
+                            baseColor,
+                            darkColor,
+                            highlight,
+                            positive);
+                }
+
+                if (usesCarrierStandoff) {
+                    addCarrierStandoffModifierRow(
+                            body,
+                            bodyWidth - 16f,
+                            currMatchFighters
+                                    ? "Carrier Standoff: Match Fighter Range"
+                                    : String.format(Locale.ROOT, "Carrier Standoff: %du", currCarrierStandoff),
+                            currCarrierStandoff,
+                            currMatchFighters,
+                            carrierStandoffStep,
+                            PermanentDivisionManager.MIN_CARRIER_STANDOFF_RANGE_UNITS,
+                            PermanentDivisionManager.getEffectiveMaxCarrierStandoffRangeUnits(),
+                            getEffectiveCarrierStandoffRangePresets(),
+                            "SET_CARRIER_STANDOFF_RANGE:" + dt.name() + ":",
+                            baseColor,
+                            darkColor,
+                            highlight,
+                            positive);
+                }
 
                 addFormationSelectorRow(
                         body,
@@ -1925,7 +1970,15 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 || metaScMain != StrikeCraftMissionType.MATCH_DIVISION)
                 ? ("  |  SC: " + metaScOpen.shortName + " -> " + metaScMain.shortName)
                 : "";
-        String standoffSummary = currMatchGuns ? "Match Guns" : (currStandoff + "u");
+        boolean cardUsesCarrierStandoff = (currOpenMis == DivisionMissionType.CARRIER_STANDOFF
+                || (currOpenMis != null && currOpenMis.isCarrierMission))
+                && (currMainMis == DivisionMissionType.CARRIER_STANDOFF
+                || (currMainMis != null && currMainMis.isCarrierMission));
+        String standoffSummary = cardUsesCarrierStandoff
+                ? (docMeta.isCarrierStandoffMatchFighterRange(dt)
+                        ? "Match Fighter Range"
+                        : (docMeta.getCarrierStandoffRange(dt) + "u"))
+                : (currMatchGuns ? "Match Guns" : (currStandoff + "u"));
         String meta = String.format(
                 Locale.ROOT,
                 "%s  |  %s  |  Spacing %du / Interval %du / Standoff %s  |  %s -> %s%s",
@@ -2645,13 +2698,30 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                     tpl.summary + " Populates the four operational options below, which can be adjusted individually.");
         }
 
-        String tplStatus = matchedTpl != null
-                ? matchedTpl.summary
-                : "Custom conduct active - select a preset above to reset all four rows.";
-        LabelAPI tplSumLbl = Global.getSettings().createLabel(tplStatus, Fonts.GROUP_NUM_FONT);
-        tplSumLbl.setColor(matchedTpl != null ? new Color(195, 220, 240, 245) : highlight);
+        OtcAuthority curAuthForCoupling = doctrine.getOtcAuthority();
+        String couplingTitle = PermanentDivisionManager.resolveOtcConductCouplingTitle(
+                curAuthForCoupling,
+                doctrine.getOperationalAnchor(),
+                doctrine.getDecisiveArm(),
+                doctrine.getEngagementDiscipline());
+        String couplingSummary = PermanentDivisionManager.resolveOtcConductCouplingSummary(
+                curAuthForCoupling,
+                doctrine.getOperationalAnchor(),
+                doctrine.getDecisiveArm(),
+                doctrine.getEngagementDiscipline());
+        String tplStatusRaw = couplingTitle + ": " + couplingSummary;
+        LabelAPI tplSumLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
+        tplSumLbl.setColor(matchedTpl != null ? new Color(195, 225, 245, 248) : highlight);
         tplSumLbl.setAlignment(Alignment.MID);
         tplPanel.addComponent((UIComponentAPI) tplSumLbl).setSize(rowWidth - 24f, 18f).inTL(12f, topPad + cardSize + 36f);
+        tplSumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(tplStatusRaw, tplSumLbl, rowWidth - 32f));
+        DivisionUiWidgets.addTooltip(
+                tplUi,
+                (UIComponentAPI) tplSumLbl,
+                "Active OTC Posture: " + couplingTitle,
+                "Command Style (" + curAuthForCoupling.dropdownLabel + ") x "
+                        + (matchedTpl != null ? matchedTpl.displayName : "Custom Conduct") + ". "
+                        + couplingSummary);
 
         tplUi.setHeightSoFar(tplPanelH);
         tplPanel.addUIElement(tplUi).inTL(0f, 0f);
@@ -3354,6 +3424,110 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         body.addCustom(rowPanel, 2f);
     }
 
+    private void addCarrierStandoffModifierRow(
+            TooltipMakerAPI body,
+            float rowWidth,
+            String labelText,
+            int currentValue,
+            boolean isMatchFighterRange,
+            int step,
+            int minVal,
+            int maxVal,
+            int[] presets,
+            String actionPrefix,
+            Color baseColor,
+            Color darkColor,
+            Color activeValueColor,
+            Color positive) {
+
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 28f, false);
+
+        LabelAPI unitLbl = rowUi.addPara(labelText, 0f, isMatchFighterRange ? positive : activeValueColor, labelText);
+        float unitLblBot = DivisionUiWidgets.wrapLabelInPlace(unitLbl, CONTROL_COL_X - 24f, 14f, 5f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) unitLbl, labelText);
+
+        float xCursor = CONTROL_COL_X;
+
+        String autoAct = actionPrefix + "AUTO";
+        ButtonAPI bMatch = registerButton(
+                rowUi.addButton(
+                        "Match Fighter Range",
+                        autoAct,
+                        isMatchFighterRange ? positive : baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.TL_BR,
+                        152f,
+                        22f,
+                        0f),
+                autoAct);
+        if (isMatchFighterRange) {
+            bMatch.highlight();
+        }
+        bMatch.getPosition().inTL(xCursor, 3f);
+        xCursor += 158f;
+
+        String decAct = actionPrefix + Math.max(minVal, currentValue - step);
+        ButtonAPI bDec = registerButton(
+                rowUi.addButton(
+                        "-" + step + "u",
+                        decAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                decAct);
+        bDec.setEnabled(isMatchFighterRange || currentValue > minVal);
+        bDec.getPosition().inTL(xCursor, 3f);
+        xCursor += 60f;
+
+        for (int p : presets) {
+            boolean selected = !isMatchFighterRange && Math.abs(p - currentValue) < 10;
+            String valAct = actionPrefix + p;
+            ButtonAPI bVal = registerButton(
+                    rowUi.addButton(
+                            p + "u",
+                            valAct,
+                            selected ? activeValueColor : baseColor,
+                            darkColor,
+                            Alignment.MID,
+                            CutStyle.ALL,
+                            62f,
+                            22f,
+                            0f),
+                    valAct);
+            if (selected) {
+                bVal.highlight();
+            }
+            bVal.getPosition().inTL(xCursor, 3f);
+            xCursor += 66f;
+        }
+
+        String incAct = actionPrefix + Math.min(maxVal, currentValue + step);
+        ButtonAPI bInc = registerButton(
+                rowUi.addButton(
+                        "+" + step + "u",
+                        incAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                incAct);
+        bInc.setEnabled(isMatchFighterRange || currentValue < maxVal);
+        bInc.getPosition().inTL(xCursor, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(28f, unitLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        body.addCustom(rowPanel, 2f);
+    }
+
     private void addLimitRow(
             TooltipMakerAPI body,
             float rowWidth,
@@ -3982,6 +4156,23 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 } else {
                     int val = Integer.parseInt(valStr);
                     PermanentDivisionManager.updateDivisionTypeStandoffRange(dt, val);
+                }
+                rebuildContent();
+            }
+            return;
+        }
+        if (cmd.startsWith("SET_CARRIER_STANDOFF_RANGE:")) {
+            String rest = cmd.substring("SET_CARRIER_STANDOFF_RANGE:".length());
+            int sep = rest.indexOf(':');
+            if (sep > 0) {
+                String dtStr = rest.substring(0, sep);
+                String valStr = rest.substring(sep + 1);
+                DoctrineDivisionType dt = DoctrineDivisionType.valueOf(dtStr);
+                if ("AUTO".equals(valStr)) {
+                    PermanentDivisionManager.updateDivisionTypeCarrierStandoffMatchFighterRange(dt, true);
+                } else {
+                    int val = Integer.parseInt(valStr);
+                    PermanentDivisionManager.updateDivisionTypeCarrierStandoffRange(dt, val);
                 }
                 rebuildContent();
             }

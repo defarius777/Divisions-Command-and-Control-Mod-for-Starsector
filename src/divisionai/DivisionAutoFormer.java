@@ -106,9 +106,9 @@ public class DivisionAutoFormer {
                 if (s == null || !s.isAlly()) continue;
                 PersonAPI cap = s.getCaptain();
                 if (cap != null && !cap.isDefault()) {
-                    float fp = ShipCapabilityProfile.resolveShipFpStrength(s);
-                    if (fp > bestFp) {
-                        bestFp = fp;
+                    float tsf = ShipCapabilityProfile.resolveShipLiveTsfPower(s);
+                    if (tsf > bestFp) {
+                        bestFp = tsf;
                         commander = cap;
                     }
                 }
@@ -157,7 +157,7 @@ public class DivisionAutoFormer {
         Collections.sort(unassigned, new Comparator<ShipCapabilityProfile>() {
             @Override
             public int compare(ShipCapabilityProfile a, ShipCapabilityProfile b) {
-                int cmp = Float.compare(b.fpStrength, a.fpStrength);
+                int cmp = Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 if (cmp != 0) return cmp;
                 return Float.compare(a.ship.getLocation().x, b.ship.getLocation().x);
             }
@@ -294,7 +294,7 @@ public class DivisionAutoFormer {
         Collections.sort(unassigned, new Comparator<ShipCapabilityProfile>() {
             @Override
             public int compare(ShipCapabilityProfile a, ShipCapabilityProfile b) {
-                int cmp = Float.compare(b.fpStrength, a.fpStrength);
+                int cmp = Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 if (cmp != 0) return cmp;
                 return Float.compare(a.ship.getLocation().x, b.ship.getLocation().x);
             }
@@ -697,7 +697,7 @@ public class DivisionAutoFormer {
                     if (cntA != cntB) return Integer.compare(cntB, cntA);
                     int exCmp = exA.compareTo(exB);
                     if (exCmp != 0) return exCmp;
-                    return Float.compare(b.fpStrength, a.fpStrength);
+                    return Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 }
             });
             remByFam.put(e.getKey(), grp.size() % cap);
@@ -710,7 +710,7 @@ public class DivisionAutoFormer {
                 int sA = byFamily.get(a).size();
                 int sB = byFamily.get(b).size();
                 if (sA != sB) return Integer.compare(sB, sA);
-                return Float.compare(byFamily.get(b).get(0).fpStrength, byFamily.get(a).get(0).fpStrength);
+                return Float.compare(byFamily.get(b).get(0).intrinsicTsfMass, byFamily.get(a).get(0).intrinsicTsfMass);
             }
         });
 
@@ -751,7 +751,7 @@ public class DivisionAutoFormer {
             @Override
             public int compare(List<ShipCapabilityProfile> a, List<ShipCapabilityProfile> b) {
                 if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
-                return Float.compare(b.get(0).fpStrength, a.get(0).fpStrength);
+                return Float.compare(b.get(0).intrinsicTsfMass, a.get(0).intrinsicTsfMass);
             }
         });
 
@@ -816,7 +816,6 @@ public class DivisionAutoFormer {
                 }
             }
             if (!duplicate
-                    || nomCat == DivisionNomenclature.NomenclatureCategory.POST_AI_WAR
                     || nomCat == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR
                     || nameSeq > number + 64) {
                 break;
@@ -830,6 +829,7 @@ public class DivisionAutoFormer {
         CommanderProfile cmdr = new CommanderProfile(captain, displayName + " Cmdr");
 
         DivisionState div = new DivisionState(divId, battleGroup.side, number, archetype, displayName, cmdr);
+        div.isAlliedDivision = isAlliedAi;
         div.nomenclatureCategory = nomCat;
         div.flagship = leaderShip;
         for (ShipCapabilityProfile prof : members) {
@@ -862,7 +862,7 @@ public class DivisionAutoFormer {
         int ramShips = 0;
 
         for (ShipCapabilityProfile p : div.profiles) {
-            fpSum += p.fpStrength;
+            fpSum += p.intrinsicTsfMass;
             speedSum += p.baseMaxSpeed;
             rangeSum += p.avgWeaponRange;
             if (p.hasHeavyMissileLoadout) missileShips++;
@@ -879,8 +879,11 @@ public class DivisionAutoFormer {
         }
 
         int count = Math.max(1, div.profiles.size());
-        div.totalFpStrength = fpSum;
         div.avgMaxSpeed = speedSum / count;
+        div.tsfCombatPower = 0f;
+        BattlefieldFirepowerEvaluator.updateDivisionBaseTimeSpace(div);
+        float liveTsf = div.getLiveTsfPower();
+        div.tsfCombatPower = (liveTsf > 0.5f) ? liveTsf : fpSum;
         div.avgEngageRange = rangeSum / count;
         if (!div.profiles.isEmpty()) {
             List<Float> mainBatRanges = new ArrayList<>(div.profiles.size());
@@ -965,6 +968,11 @@ public class DivisionAutoFormer {
             div.hasExplicitCustomStandoff = !docCfg.isStandoffMatchGuns(docType);
             div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
                     div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
+            div.carrierStandoffMatchFighterRange = docCfg.isCarrierStandoffMatchFighterRange(docType);
+            div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
+            div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
+                    ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, docCfg)
+                    : docCfg.getCarrierStandoffRange(docType);
             div.stationKeepingMult = docCfg.getStationKeepingMult(docType);
             div.doctrinalMovementStickiness = docCfg.getMovementStickiness(docType);
             div.activeMovementStickiness = div.doctrinalMovementStickiness;
@@ -978,6 +986,20 @@ public class DivisionAutoFormer {
             div.strikeCraftOpeningMission = docCfg.getStrikeCraftOpeningMission(docType);
             div.strikeCraftMainMission = docCfg.getStrikeCraftMainMission(docType);
             div.strikeCraftCapReserve = docCfg.getStrikeCraftCapReserve(docType);
+            div.voidstrikeTargetingBias = docCfg.getVoidstrikeTargetingBias(docType);
+            div.voidstrikeFocusCarriers = docCfg.isVoidstrikeFocusCarriers(docType);
+            div.voidstrikeObservance = docCfg.getVoidstrikeObservance(docType);
+            div.voidstrikeCoordination = docCfg.getVoidstrikeCoordination(docType);
+            div.voidstrikeAttackGeometry = docCfg.getVoidstrikeAttackGeometry(docType);
+            div.voidstrikeSplitMode = docCfg.getVoidstrikeSplitMode(docType);
+            div.voidstrikeGunneryMode = docCfg.getVoidstrikeGunneryMode(docType);
+            div.voidstrikeAoaCorrection = docCfg.getVoidstrikeAoaCorrection(docType);
+            div.fighterFormation = docCfg.getFighterFormation(docType);
+            div.fighterVoidstrikeFormation = docCfg.getFighterVoidstrikeFormation(docType);
+            div.bomberFormation = docCfg.getBomberFormation(docType);
+            div.bomberVoidstrikeFormation = docCfg.getBomberVoidstrikeFormation(docType);
+            div.voidstrikeSquadronDepth = docCfg.getVoidstrikeSquadronDepth(docType);
+            div.voidstrikeSquadronWidth = docCfg.getVoidstrikeSquadronWidth(docType);
             div.lineStation = docCfg.getLineStation(docType);
             div.doctrinalFormation = docCfg.getFormation(docType);
         } else {
@@ -993,6 +1015,11 @@ public class DivisionAutoFormer {
                         : aiDocCfg.getStandoffRange(docType);
                 div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
                         div, docType, cfgStandoff, false);
+                div.carrierStandoffMatchFighterRange = aiDocCfg.isCarrierStandoffMatchFighterRange(docType);
+                div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
+                div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
+                        ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, aiDocCfg)
+                        : aiDocCfg.getCarrierStandoffRange(docType);
                 div.stationKeepingMult = aiDocCfg.getStationKeepingMult(docType);
                 div.doctrinalMovementStickiness = aiDocCfg.getMovementStickiness(docType);
                 div.activeMovementStickiness = div.doctrinalMovementStickiness;
@@ -1007,6 +1034,20 @@ public class DivisionAutoFormer {
                 div.strikeCraftOpeningMission = aiDocCfg.getStrikeCraftOpeningMission(docType);
                 div.strikeCraftMainMission = aiDocCfg.getStrikeCraftMainMission(docType);
                 div.strikeCraftCapReserve = aiDocCfg.getStrikeCraftCapReserve(docType);
+                div.voidstrikeTargetingBias = aiDocCfg.getVoidstrikeTargetingBias(docType);
+                div.voidstrikeFocusCarriers = aiDocCfg.isVoidstrikeFocusCarriers(docType);
+                div.voidstrikeObservance = aiDocCfg.getVoidstrikeObservance(docType);
+                div.voidstrikeCoordination = aiDocCfg.getVoidstrikeCoordination(docType);
+                div.voidstrikeAttackGeometry = aiDocCfg.getVoidstrikeAttackGeometry(docType);
+                div.voidstrikeSplitMode = aiDocCfg.getVoidstrikeSplitMode(docType);
+                div.voidstrikeGunneryMode = aiDocCfg.getVoidstrikeGunneryMode(docType);
+                div.voidstrikeAoaCorrection = aiDocCfg.getVoidstrikeAoaCorrection(docType);
+                div.fighterFormation = aiDocCfg.getFighterFormation(docType);
+                div.fighterVoidstrikeFormation = aiDocCfg.getFighterVoidstrikeFormation(docType);
+                div.bomberFormation = aiDocCfg.getBomberFormation(docType);
+                div.bomberVoidstrikeFormation = aiDocCfg.getBomberVoidstrikeFormation(docType);
+                div.voidstrikeSquadronDepth = aiDocCfg.getVoidstrikeSquadronDepth(docType);
+                div.voidstrikeSquadronWidth = aiDocCfg.getVoidstrikeSquadronWidth(docType);
                 div.lineStation = aiDocCfg.getLineStation(docType);
                 div.doctrinalFormation = aiDocCfg.getFormation(docType);
             } else {
@@ -1029,6 +1070,34 @@ public class DivisionAutoFormer {
                         PermanentDivisionManager.FleetDoctrineConfig.defaultStrikeCraftMainMissionFor(docType);
                 div.strikeCraftCapReserve =
                         PermanentDivisionManager.FleetDoctrineConfig.defaultStrikeCraftCapReserveFor(docType);
+                div.voidstrikeTargetingBias =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeTargetingBiasFor(docType);
+                div.voidstrikeFocusCarriers =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeFocusCarriersFor(docType);
+                div.voidstrikeObservance =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeObservanceFor(docType);
+                div.voidstrikeCoordination =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeCoordinationFor(docType);
+                div.voidstrikeAttackGeometry =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeAttackGeometryFor(docType);
+                div.voidstrikeSplitMode =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSplitModeFor(docType);
+                div.voidstrikeGunneryMode =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeGunneryModeFor(docType);
+                div.voidstrikeAoaCorrection =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeAoaCorrectionFor(docType);
+                div.fighterFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultFighterFormationFor(docType);
+                div.fighterVoidstrikeFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultFighterVoidstrikeFormationFor(docType);
+                div.bomberFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultBomberFormationFor(docType);
+                div.bomberVoidstrikeFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultBomberVoidstrikeFormationFor(docType);
+                div.voidstrikeSquadronDepth =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSquadronDepthFor(docType);
+                div.voidstrikeSquadronWidth =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSquadronWidthFor(docType);
                 div.lineStation = docType.defaultLineStation;
                 div.doctrinalFormation = docType.defaultFormation;
             }
@@ -1233,12 +1302,18 @@ public class DivisionAutoFormer {
             BattleGroupState battleGroup,
             DivisionArchetype archetype,
             boolean isAlliedAi) {
-        String bucketKey = DivisionNomenclature.resolvePrefixBucketKey(archetype);
+        boolean isPostAiWar = battleGroup != null
+                && battleGroup.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.POST_AI_WAR;
+        String bucketKey = isPostAiWar
+                ? DivisionNomenclature.getPostAiWarOpForTypeCode(archetype)
+                : DivisionNomenclature.resolvePrefixBucketKey(archetype);
         int count = 0;
         for (DivisionState existing : battleGroup.divisions) {
             boolean existingAlly = existing.flagship != null && existing.flagship.isAlly();
-            if (existingAlly == isAlliedAi
-                    && bucketKey.equals(DivisionNomenclature.resolvePrefixBucketKey(existing.archetype))) {
+            String existingBucket = isPostAiWar
+                    ? DivisionNomenclature.getPostAiWarOpForTypeCode(existing.archetype)
+                    : DivisionNomenclature.resolvePrefixBucketKey(existing.archetype);
+            if (existingAlly == isAlliedAi && bucketKey.equals(existingBucket)) {
                 count++;
             }
         }
@@ -1250,7 +1325,7 @@ public class DivisionAutoFormer {
         float bestScore = -1f;
         boolean preferCarrier = archetype != null && archetype.isCarrierArchetype();
         for (ShipCapabilityProfile p : members) {
-            float score = p.fpStrength;
+            float score = p.intrinsicTsfMass;
             if (p.ship.getCaptain() != null && !p.ship.getCaptain().isDefault()) {
                 // Ships that already have a commander naturally become division flagships
                 score += 1000f + p.ship.getCaptain().getStats().getLevel() * 25f;
@@ -1503,7 +1578,7 @@ public class DivisionAutoFormer {
                 }
                 ShipCapabilityProfile prof = new ShipCapabilityProfile(s);
                 if (prof.primaryTag == TacticalTag.CIVILIAN_AUX) continue;
-                float fp = Math.max(1f, prof.fpStrength);
+                float fp = Math.max(1f, prof.intrinsicTsfMass);
                 totalFp += fp;
                 HullSize sz = prof.hullSize;
                 if (prof.primaryTag == TacticalTag.BATTLECARRIER) {

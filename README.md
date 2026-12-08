@@ -190,7 +190,7 @@ bash test.sh
 | :--- | :--- |
 | `src/divisionai/DivisionModel.java` | Core enums (`DivisionArchetype` x16, `MissionContextType`, `BattlePhase`, `DivisionIntentType`, `OtcOrderType`) and runtime state (`CommanderProfile`, `DivisionState`, `BattleGroupState`). |
 | `src/divisionai/PermanentDivisionManager.java` | Campaign persistence (`divisionai_permanent_divisions_v2`, `divisionai_fleet_doctrine_v1`), 16 doctrine enums (`OtcAuthority`, `FleetWideFormation`, `DivisionFormation`, etc.), ship archetype classifier, and campaign-to-combat bridge. |
-| `src/divisionai/ShipCapabilityProfile.java` | Inspects `ShipAPI` / `FleetMemberAPI` hull class, DP cost (`resolveShipFpStrength`), weapon arcs/ranges, `AIHints.STRIKE` missiles, PD weight, and fighter wings. |
+| `src/divisionai/ShipCapabilityProfile.java` | Inspects `ShipAPI` / `FleetMemberAPI` hull class, physical TSFC mass (`intrinsicTsfMass`), weapon arcs/ranges, `AIHints.STRIKE` missiles, PD weight, and fighter wings. |
 | `src/divisionai/JsonReflectBridge.java` | `MethodHandles`-based bridge for `Global.getSettings().loadJSON` / `getMergedJSONForMod` and `org.json.JSONObject` / `JSONArray` using `Object`-only signatures. |
 | `src/divisionai/FactionLibrary.java` | Loads `mod/data/config/division_faction_library.json` (139 vanilla + modded faction IDs, aliases, and cultural nomenclature mappings). |
 | `src/divisionai/FactionFleetDoctrines.java` | Loads `mod/data/config/division_faction_doctrines.json` (lore-accurate faction `FleetDoctrineConfig` presets) and manages persistent NPC faction division tables (`$divisionai_factionDivisionTables_v1`). |

@@ -125,7 +125,8 @@ public class DivisionCombatLog {
                 div.divisionNumber,
                 div.displayName);
         String text = String.format(
-                "[C2] Formed \"%s\" (%d hulls: %s | Cmdr: %s [%s])",
+                "[C2] [%s] Formed \"%s\" (%d hulls: %s | Cmdr: %s [%s])",
+                div.getTelemetryTag(),
                 divName,
                 alive.size(),
                 hullSummary.toString(),
@@ -170,7 +171,8 @@ public class DivisionCombatLog {
                 ? (ship.isAlly() ? "Allied" : "Friendly")
                 : "Enemy";
         emitLogLine(0f, String.format(
-                "[C2] Reinforcement (%s): %s (%s) joined \"%s\" (now %d hulls)",
+                "[C2] [%s] Reinforcement (%s): %s (%s) joined \"%s\" (now %d hulls)",
+                div.getTelemetryTag(),
                 sideTag,
                 ship.getName(),
                 hullName,
@@ -208,8 +210,15 @@ public class DivisionCombatLog {
         battleGroup.lastOtcSignalLogTime = now;
 
         String sideTag = resolveOtcTag(battleGroup);
-        emitLogLine(now, String.format("%s (%s) Phase=%s -> %s",
-                sideTag, battleGroup.otc.personalityId, battleGroup.currentPhase.displayName, directiveSummary));
+        String otcTelemetryTag = (battleGroup.side == 0)
+                ? (battleGroup.isAlliedAi ? "[ally_otc]" : "[player_otc]")
+                : "[enemy_otc]";
+        emitLogLine(now, String.format("%s %s (%s) Phase=%s -> %s",
+                sideTag,
+                otcTelemetryTag,
+                battleGroup.otc.personalityId,
+                battleGroup.currentPhase.displayName,
+                appendDivisionTelemetryTagsForLog(battleGroup, directiveSummary)));
 
         CombatUIAPI ui = engine != null ? engine.getCombatUI() : null;
         DivisionAISettings.ChatterVerbosity verbosity = DivisionAISettings.getChatterVerbosity();
@@ -264,9 +273,16 @@ public class DivisionCombatLog {
     public static void logOtcOrder(CombatEngineAPI engine, BattleGroupState battleGroup, String orderText) {
         if (battleGroup == null || orderText == null) return;
         String sideTag = resolveOtcTag(battleGroup);
+        String otcTelemetryTag = (battleGroup.side == 0)
+                ? (battleGroup.isAlliedAi ? "[ally_otc]" : "[player_otc]")
+                : "[enemy_otc]";
         float now = engine != null ? engine.getTotalElapsedTime(false) : 0f;
-        emitLogLine(now, String.format("%s (%s) Order [%s]: %s",
-                sideTag, battleGroup.otc.personalityId, battleGroup.authority.shortName, orderText));
+        emitLogLine(now, String.format("%s %s (%s) Order [%s]: %s",
+                sideTag,
+                otcTelemetryTag,
+                battleGroup.otc.personalityId,
+                battleGroup.authority.shortName,
+                appendDivisionTelemetryTagsForLog(battleGroup, orderText)));
 
         CombatUIAPI ui = engine != null ? engine.getCombatUI() : null;
         DivisionAISettings.ChatterVerbosity verbosity = DivisionAISettings.getChatterVerbosity();
@@ -409,13 +425,32 @@ public class DivisionCombatLog {
             cleanTarget = (div.side == 0 ? "Enemy " : "Player ") + cleanTarget;
         }
 
+        boolean friendlySupportIntent = div.currentIntent == DivisionIntentType.TAKE_SCREENING_STATION
+                || div.currentIntent == DivisionIntentType.FLY_COMBAT_SPACE_PATROL
+                || div.currentIntent == DivisionIntentType.REINFORCE_DIVISION
+                || div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET;
+        String targetTelemetrySuffix = "";
+        if (!cleanTarget.isEmpty()) {
+            if (!friendlySupportIntent && div.targetEnemyDivision != null) {
+                targetTelemetrySuffix = " [" + div.targetEnemyDivision.getTelemetryTag() + "]";
+            } else if (friendlySupportIntent && div.targetFriendlyDivision != null) {
+                targetTelemetrySuffix = " [" + div.targetFriendlyDivision.getTelemetryTag() + "]";
+            } else if (div.targetEnemyDivision != null
+                    && div.targetEnemyDivision.displayName != null
+                    && cleanTarget.endsWith(div.targetEnemyDivision.displayName)) {
+                targetTelemetrySuffix = " [" + div.targetEnemyDivision.getTelemetryTag() + "]";
+            }
+        }
+
         String fullLine;
         if (!cleanTarget.isEmpty()) {
             fullLine = String.format(
-                    "\"%s\" intends to %s \"%s\"%s.",
+                    "\"%s\" intends to %s \"%s\"%s%s.",
                     actorName,
                     div.currentIntent.verbPhrase,
                     cleanTarget,
+                    targetTelemetrySuffix,
                     reasonSuffix);
         } else {
             fullLine = String.format(
@@ -425,11 +460,12 @@ public class DivisionCombatLog {
                     reasonSuffix);
         }
 
+        boolean isAllied = div.isAlliedDivision || (div.flagship != null && div.flagship.isAlly());
         String sideTag = (div.side == 0)
-                ? (div.flagship != null && div.flagship.isAlly() ? "[Allied]" : "[Friendly]")
+                ? (isAllied ? "[Allied]" : "[Friendly]")
                 : "[Enemy]";
         // Always write the full verbose chatter to starsector.log regardless of HUD verbosity
-        emitLogLine(now, "[DivisionAI] " + sideTag + " " + fullLine);
+        emitLogLine(now, "[DivisionAI] " + sideTag + " [" + div.getTelemetryTag() + "] " + fullLine);
 
         CombatUIAPI ui = engine != null ? engine.getCombatUI() : null;
         if (ui != null && DivisionAISettings.shouldShowIntentOnHud(div.side, div.currentIntent)) {
@@ -519,6 +555,87 @@ public class DivisionCombatLog {
                 }
             }
         }
+    }
+
+    /**
+     * Appends {@code [<telemetryTag>]} after quoted division names in OTC file-log lines when
+     * an unambiguous division match exists across active battlegroups (HUD text remains untouched).
+     */
+    private static String appendDivisionTelemetryTagsForLog(BattleGroupState actorGroup, String text) {
+        if (text == null || text.indexOf('"') < 0) return text;
+        java.util.List<BattleGroupState> groups = new java.util.ArrayList<>(4);
+        if (actorGroup != null) groups.add(actorGroup);
+        BattleGroupState pG = BattlefieldFirepowerEvaluator.activePlayerGroupRef;
+        BattleGroupState aG = BattlefieldFirepowerEvaluator.activeAlliedGroupRef;
+        BattleGroupState eG = BattlefieldFirepowerEvaluator.activeEnemyGroupRef;
+        if (pG != null && !groups.contains(pG)) groups.add(pG);
+        if (aG != null && !groups.contains(aG)) groups.add(aG);
+        if (eG != null && !groups.contains(eG)) groups.add(eG);
+        if (groups.isEmpty()) return text;
+
+        StringBuilder out = new StringBuilder(text.length() + 32);
+        int idx = 0;
+        while (idx < text.length()) {
+            int q1 = text.indexOf('"', idx);
+            if (q1 < 0) {
+                out.append(text, idx, text.length());
+                break;
+            }
+            int q2 = text.indexOf('"', q1 + 1);
+            if (q2 < 0) {
+                out.append(text, idx, text.length());
+                break;
+            }
+            out.append(text, idx, q2 + 1);
+            String quotedName = text.substring(q1 + 1, q2);
+            DivisionState matched = resolveDivisionForOtcLogQuote(actorGroup, groups, text, q1, quotedName);
+            if (matched != null) {
+                out.append(" [").append(matched.getTelemetryTag()).append("]");
+            }
+            idx = q2 + 1;
+        }
+        return out.toString();
+    }
+
+    private static DivisionState resolveDivisionForOtcLogQuote(
+            BattleGroupState actorGroup,
+            java.util.List<BattleGroupState> groups,
+            String fullText,
+            int quoteStart,
+            String quotedName) {
+        if (quotedName == null || quotedName.isEmpty()) return null;
+        String before = fullText.substring(Math.max(0, quoteStart - 28), quoteStart).toLowerCase(java.util.Locale.ROOT);
+        boolean likelyEnemyTarget = before.contains("against ")
+                || before.contains("strike ")
+                || before.contains("envelop ")
+                || before.contains("on ")
+                || before.contains("into ")
+                || before.contains("target ")
+                || before.contains("fix ");
+        int actorSide = actorGroup != null ? actorGroup.side : 0;
+        DivisionState sameSideMatch = null;
+        DivisionState oppSideMatch = null;
+        for (BattleGroupState g : groups) {
+            if (g == null || g.divisions == null) continue;
+            for (DivisionState d : g.divisions) {
+                if (d == null || d.displayName == null) continue;
+                String dDyn = DivisionNomenclature.resolveDynamicDivisionDisplayName(
+                        d.nomenclatureCategory, d.archetype, d.divisionNumber, d.displayName);
+                if (quotedName.equals(d.displayName) || quotedName.equals(dDyn)) {
+                    if (d.side == actorSide) {
+                        if (sameSideMatch == null || (actorGroup != null && g == actorGroup)) {
+                            sameSideMatch = d;
+                        }
+                    } else if (oppSideMatch == null) {
+                        oppSideMatch = d;
+                    }
+                }
+            }
+        }
+        if (sameSideMatch != null && oppSideMatch != null) {
+            return likelyEnemyTarget ? oppSideMatch : sameSideMatch;
+        }
+        return oppSideMatch != null ? oppSideMatch : sameSideMatch;
     }
 
     private static Color resolveTargetColor(DivisionState actor, String targetLabel) {

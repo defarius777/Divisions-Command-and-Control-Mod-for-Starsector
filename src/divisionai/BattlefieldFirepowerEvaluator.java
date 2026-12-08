@@ -425,7 +425,7 @@ public class BattlefieldFirepowerEvaluator {
                 DivisionState d = divs.get(i);
                 if (d == null || !d.isCombatEffective() || d.isUnableDivision) continue;
                 int coreShips = Math.max(1, d.coreMemberCount > 0 ? d.coreMemberCount : d.members.size());
-                if (coreShips <= 1 && d.totalFpStrength < 14f) continue;
+                if (coreShips <= 1 && d.getLiveTsfPower() < 14f) continue;
                 outCx[count] = d.centroid.x;
                 outCy[count] = d.centroid.y;
                 outRad[count] = clampVal(d.spreadRadius * 0.46f + 65f, 85f, 320f);
@@ -707,7 +707,8 @@ public class BattlefieldFirepowerEvaluator {
         if (playerFog == null) return true;
         float now = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
         String id = ship.getId();
-        if (playerFog.isVisible(ship)) {
+        ShipAPI parentStation = ship.getParentStation();
+        if (playerFog.isVisible(ship) || (parentStation != null && playerFog.isVisible(parentStation))) {
             if (id != null) {
                 enemyShipLastSeenTimeById.put(id, now);
             }
@@ -715,6 +716,42 @@ public class BattlefieldFirepowerEvaluator {
         }
         if (id != null && engine != null) {
             Float lastSeen = enemyShipLastSeenTimeById.get(id);
+            if (lastSeen != null && now >= lastSeen && (now - lastSeen) <= STICKY_ENEMY_VISIBILITY_GRACE_SECONDS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isShipVisibleStickyForSide(CombatEngineAPI engine, int observerSide, ShipAPI ship) {
+        if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isExpired()) {
+            return false;
+        }
+        if (engine == null || ship.getOwner() == observerSide) {
+            return true;
+        }
+        FogOfWarAPI fog = engine.getFogOfWar(observerSide);
+        if (fog == null) {
+            return true;
+        }
+        float now = engine.getTotalElapsedTime(false);
+        String shipId = ship.getId();
+        String sideKey = (shipId != null) ? (observerSide + ":" + shipId) : null;
+        ShipAPI parentSt = ship.getParentStation();
+        if (fog.isVisible(ship) || (parentSt != null && fog.isVisible(parentSt))) {
+            if (sideKey != null) {
+                enemyShipLastSeenTimeById.put(sideKey, now);
+            }
+            if (observerSide == 0 && shipId != null) {
+                enemyShipLastSeenTimeById.put(shipId, now);
+            }
+            return true;
+        }
+        if (sideKey != null) {
+            Float lastSeen = enemyShipLastSeenTimeById.get(sideKey);
+            if (lastSeen == null && observerSide == 0 && shipId != null) {
+                lastSeen = enemyShipLastSeenTimeById.get(shipId);
+            }
             if (lastSeen != null && now >= lastSeen && (now - lastSeen) <= STICKY_ENEMY_VISIBILITY_GRACE_SECONDS) {
                 return true;
             }
@@ -820,7 +857,7 @@ public class BattlefieldFirepowerEvaluator {
         if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isExpired()) return false;
         if (ship.isShuttlePod() || ship.isDrone()) return false;
         if (ship.isStation() || ship.isStationModule() || ship.getParentStation() != null) {
-            return hasAnyUsableCombatWeapon(ship);
+            return hasAnyUsableCombatWeapon(ship) || ship.getNumFighterBays() > 0;
         }
         if (ship.isFighter()) {
             // Represent each airborne Strike Craft squadron (FighterWingAPI) via its live representative so the whole
@@ -865,6 +902,16 @@ public class BattlefieldFirepowerEvaluator {
         if (div.id != null && div.id.startsWith("station_bastion_")) return true;
         return div.flagship != null
                 && (div.flagship.isStation() || div.flagship.isStationModule() || div.flagship.getParentStation() != null);
+    }
+
+    public static boolean isSameStationHierarchy(ShipAPI a, ShipAPI b) {
+        if (a == null || b == null) return false;
+        boolean aSt = a.isStation() || a.isStationModule() || a.getParentStation() != null;
+        boolean bSt = b.isStation() || b.isStationModule() || b.getParentStation() != null;
+        if (!aSt || !bSt) return false;
+        ShipAPI rootA = a.getParentStation() != null ? a.getParentStation() : a;
+        ShipAPI rootB = b.getParentStation() != null ? b.getParentStation() : b;
+        return rootA == rootB;
     }
 
     // Preallocated zero-allocation scratch buffers for updateSingleShipRose (eliminates 14 float[24] allocations per ship every 0.10s)
@@ -1955,14 +2002,33 @@ public class BattlefieldFirepowerEvaluator {
         float maxFp = Math.max(5f, computeShipLiveFirepowerScore(ship, true));
         float weaponReadinessMod = clampVal(liveFp / maxFp, 0.12f, 1.0f);
 
-        // Pure physical firepower term: on ships with >= 2 combat weapons or carrier wings, use 100% measured
-        // weapon + strike-craft lethality (zero DP!); on 1-weapon SimArena mocks, use physical intrinsic TSF mass.
-        boolean hasDetailedWeapons = (wList != null && wList.size() >= 2) || ship.getNumFighterBays() > 0;
+        // Pure physical firepower term: on ships with >= 2 real anti-ship weapons or carrier wings, use 100% measured
+        // weapon + strike-craft lethality (zero DP!); on 0/1-gun SimArena mocks, use physical intrinsic TSF mass.
+        int nonPdCount = 0;
+        if (wList != null) {
+            for (int i = 0, n = wList.size(); i < n; i++) {
+                WeaponAPI w = wList.get(i);
+                if (isUsableCombatWeapon(w)
+                        && !w.hasAIHint(WeaponAPI.AIHints.PD)
+                        && !w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)
+                        && classifyWeaponFire(w) != FireClassification.POINT_DEFENSE
+                        && computeWeaponBaseAntiShipScore(w) > 1.0f) {
+                    nonPdCount++;
+                }
+            }
+        }
+        boolean isStationElement = ship.isStation() || ship.isStationModule() || ship.getParentStation() != null;
+        boolean isUnarmedStationElement = isStationElement
+                && !hasAnyUsableCombatWeapon(ship)
+                && ship.getNumFighterBays() <= 0;
+        boolean hasDetailedWeapons = nonPdCount >= 2 || ship.getNumFighterBays() > 0;
         float measuredFirepowerFp = liveFp / 13.5f;
         float baselineFirepowerFp = intrinsicMass * readiness * weaponReadinessMod;
-        float firepowerTerm = hasDetailedWeapons
+        float firepowerTerm = isUnarmedStationElement
+                ? 0.35f
+                : (hasDetailedWeapons
                 ? Math.max(measuredFirepowerFp, baselineFirepowerFp * 0.55f)
-                : Math.max(baselineFirepowerFp, measuredFirepowerFp * 0.50f);
+                : Math.max(baselineFirepowerFp, measuredFirepowerFp * 0.50f));
 
         // Space reach factor from cached ShipFirepowerRose max sector range
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(null);
@@ -1970,15 +2036,18 @@ public class BattlefieldFirepowerEvaluator {
         float spaceReachFactor = clampVal(0.84f + maxReach / (3600f * wScale), 0.84f, 1.24f);
         float spaceTerm = Math.max(0.35f, ehpStrength * spaceReachFactor);
 
-        // Time mobility / initiative factor
+        // Time mobility / initiative factor (station elements have translation Time=0 in the Time domain,
+        // so keep bastion combat power unpenalized by engine flameout / speed clamps)
         FluxTrackerAPI ft = ship.getFluxTracker();
         boolean overloadedOrVenting = ft != null && ft.isOverloadedOrVenting();
-        boolean enginesFlamedOut = ship.getEngineController() != null && ship.getEngineController().isFlamedOut();
+        boolean enginesFlamedOut = !isStationElement
+                && ship.getEngineController() != null
+                && ship.getEngineController().isFlamedOut();
         float rawSpd = Math.max(20f, ShipCaptainAI.resolveUngovernedMaxSpeed(ship));
         float spdNormDenom = 560f * Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale() * 0.58f);
         float timeMult = (overloadedOrVenting || enginesFlamedOut)
                 ? 0.58f
-                : clampVal(0.86f + rawSpd / spdNormDenom, 0.80f, 1.18f);
+                : (isStationElement ? 1.0f : clampVal(0.86f + rawSpd / spdNormDenom, 0.80f, 1.18f));
         boolean crippled = (rose != null && rose.shipFlagsInitialized)
                 ? rose.cachedCrippledOrExhausted
                 : computeShipCrippledOrPeakExhaustedUncached(ship, wList);
@@ -2005,15 +2074,25 @@ public class BattlefieldFirepowerEvaluator {
         float wepScore = 0f;
         float maxReach = 850f;
         List<WeaponAPI> wList = ship.getAllWeapons();
+        int nonPdWeaponCount = 0;
         if (wList != null && !wList.isEmpty()) {
             for (int i = 0, n = wList.size(); i < n; i++) {
                 WeaponAPI w = wList.get(i);
                 if (!isUsableCombatWeapon(w) || w.isPermanentlyDisabled()) continue;
                 float r = w.getRange();
                 if (r <= 50f) continue;
-                wepScore += computeWeaponBaseAntiShipScore(w);
-                if (r > maxReach && classifyWeaponFire(w) != FireClassification.POINT_DEFENSE) {
-                    maxReach = r;
+                float baseWepScore = computeWeaponBaseAntiShipScore(w);
+                wepScore += baseWepScore;
+                boolean isPdMount = w.hasAIHint(WeaponAPI.AIHints.PD)
+                        || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)
+                        || classifyWeaponFire(w) == FireClassification.POINT_DEFENSE;
+                if (!isPdMount) {
+                    if (baseWepScore > 1.0f) {
+                        nonPdWeaponCount++;
+                    }
+                    if (r > maxReach) {
+                        maxReach = r;
+                    }
                 }
             }
         }
@@ -2037,16 +2116,20 @@ public class BattlefieldFirepowerEvaluator {
             case DESTROYER:    minBaselineFpScore = 11.2f; break;
             default:           minBaselineFpScore = 4.9f; break;
         }
-        float fpTerm = (wList != null && wList.size() >= 2) || bays > 0
+        boolean isStationElement = ship.isStation() || ship.isStationModule() || ship.getParentStation() != null;
+        boolean isUnarmedStationElement = isStationElement && !hasAnyUsableCombatWeapon(ship) && bays <= 0;
+        float fpTerm = isUnarmedStationElement
+                ? 0.5f
+                : ((nonPdWeaponCount >= 2 || bays > 0)
                 ? Math.max(2.0f, wepScore / 13.5f)
-                : Math.max(minBaselineFpScore, wepScore / 13.5f);
+                : Math.max(minBaselineFpScore, wepScore / 13.5f));
 
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(null);
         float reachFactor = clampVal(0.84f + maxReach / (3600f * Math.max(1f, wScale)), 0.84f, 1.24f);
         float ehpTerm = Math.max(1.0f, (maxEhp / 1950f) * reachFactor);
         float rawSpd = Math.max(20f, ShipCaptainAI.resolveUngovernedMaxSpeed(ship));
         float spdDenom = 560f * Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale() * 0.58f);
-        float timeMod = clampVal(0.86f + rawSpd / spdDenom, 0.82f, 1.18f);
+        float timeMod = isStationElement ? 1.0f : clampVal(0.86f + rawSpd / spdDenom, 0.82f, 1.18f);
 
         float mass = (float) Math.sqrt(fpTerm * ehpTerm) * timeMod;
         com.fs.starfarer.api.combat.ShipHullSpecAPI spec = ship.getHullSpec();
@@ -2153,7 +2236,8 @@ public class BattlefieldFirepowerEvaluator {
                     return true;
                 }
             }
-            if (ship.getEngineController() != null) {
+            boolean isStationElem = ship.isStation() || ship.isStationModule() || ship.getParentStation() != null;
+            if (!isStationElem && ship.getEngineController() != null) {
                 if (ship.getEngineController().isFlamedOut()
                         || ship.getEngineController().computeDisabledFraction() >= 0.45f) {
                     return true;
@@ -2177,6 +2261,177 @@ public class BattlefieldFirepowerEvaluator {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /**
+     * First-principles engine propulsion loss check (Spec 01 C2-INV-17): returns {@code true} when a non-station
+     * warship's engines are flamed out ("adrift") or {@code >= 50%} disabled, stripping its translational and
+     * rotational authority regardless of hullsize or hull ID.
+     */
+    public static boolean isShipEnginesAdriftOrCrippled(ShipAPI ship) {
+        if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isFighter()) return false;
+        try {
+            if (ship.isStation() || ship.isStationModule() || ship.getParentStation() != null) {
+                return false;
+            }
+            if (ship.getEngineController() != null) {
+                return ship.getEngineController().isFlamedOut()
+                        || ship.getEngineController().computeDisabledFraction() >= 0.50f;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * First-principles fixed-front-shield stern-exposure physics check (Spec 01 C2-INV-17): returns {@code true}
+     * when {@code ship} relies on a fixed {@link ShieldAPI.ShieldType#FRONT} shield ({@code < 325 deg} arc) and
+     * has limited base yaw rate ({@code <= 28 deg/s}), leaving its rear engine cluster exposed to blink/flank strikes
+     * that jump behind its forward shield hemisphere.
+     */
+    public static boolean isSlowFrontShieldHull(ShipAPI ship) {
+        if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isFighter()) return false;
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) return false;
+        ShieldAPI shield = ship.getShield();
+        if (shield == null || shield.getType() != ShieldAPI.ShieldType.FRONT) return false;
+        float arc = computeShipShieldArcForEval(ship);
+        if (arc >= 325f) return false;
+        return ship.getMaxTurnRate() <= 28f;
+    }
+
+    /**
+     * Evaluates live TSFC + shield-geometry rear-engine infiltration across {@code div} (Spec 01 C2-INV-17):
+     * identifies the highest-lethality visible enemy warship that has either:
+     * <ol>
+     *   <li>Penetrated inside the unshielded stern cone of a {@code div} member within direct weapon reach,</li>
+     *   <li>Closed within {@code BLINK_DISPLACER} jump range ({@code <= 1,150u * wScale}) on the flank/stern
+     *       hemisphere of a slow {@code FRONT}-shield member, or</li>
+     *   <li>Closed onto an engine-adrift member ({@code isShipEnginesAdriftOrCrippled}).</li>
+     * </ol>
+     * Populates {@code outVictim[0]} (if non-null) with the endangered friendly hull so wingmen can cross-cover.
+     */
+    public static ShipAPI findUnshieldedSternThreatForDivision(
+            CombatEngineAPI engine,
+            DivisionState div,
+            ShipAPI[] outVictim) {
+        if (outVictim != null && outVictim.length > 0) {
+            outVictim[0] = null;
+        }
+        if (engine == null || div == null) return null;
+        List<ShipAPI> members = div.getAliveMembers();
+        if (members.isEmpty()) return null;
+        List<ShipAPI> allShips = engine.getShips();
+        if (allShips == null || allShips.isEmpty()) return null;
+
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float maxScan = 1280f * wScale;
+        float maxScanSq = maxScan * maxScan;
+        int mySide = div.side;
+
+        ShipAPI bestEnemy = null;
+        ShipAPI bestVictim = null;
+        float bestUrgency = 0f;
+
+        for (int mi = 0, mn = members.size(); mi < mn; mi++) {
+            ShipAPI m = members.get(mi);
+            if (m == null || !m.isAlive() || m.isHulk() || DivisionState.isShipUnable(m)) continue;
+            if (div.detachedStragglerIds != null
+                    && div.detachedStragglerIds.contains(m.getId())
+                    && !isShipEnginesAdriftOrCrippled(m)) {
+                continue;
+            }
+            Vector2f mLoc = m.getLocation();
+            if (mLoc == null) continue;
+
+            boolean mAdrift = isShipEnginesAdriftOrCrippled(m);
+            ShieldAPI shield = m.getShield();
+            boolean hasFrontShield = shield != null && shield.getType() == ShieldAPI.ShieldType.FRONT;
+            float shieldArc = (shield != null && shield.getType() != ShieldAPI.ShieldType.NONE)
+                    ? computeShipShieldArcForEval(m)
+                    : 0f;
+            boolean hasExposedStern = shieldArc > 0f && shieldArc < 325f
+                    && (hasFrontShield || m.getMaxTurnRate() <= 24f);
+            if (!mAdrift && !hasExposedStern) continue;
+
+            float refFacing = (hasFrontShield || shield == null || !shield.isOn())
+                    ? m.getFacing()
+                    : shield.getFacing();
+            float fx = CombatPhysicsProfile.fastCosDeg(refFacing);
+            float fy = CombatPhysicsProfile.fastSinDeg(refFacing);
+            float halfShieldDeg = Math.min(172f, Math.max(35f, shieldArc * 0.5f));
+            float unshieldedEdgeCos = CombatPhysicsProfile.fastCosDeg(Math.min(176f, halfShieldDeg + 6f));
+            boolean slowFrontHull = isSlowFrontShieldHull(m);
+            float turnVulnMult = slowFrontHull
+                    ? (1.25f + clampVal((28f - m.getMaxTurnRate()) / 20f, 0f, 0.75f))
+                    : 1.0f;
+
+            for (int ei = 0, en = allShips.size(); ei < en; ei++) {
+                ShipAPI es = allShips.get(ei);
+                if (es == null || es.isFighter() || !es.isAlive() || es.isHulk()) continue;
+                if (es.getOwner() == m.getOwner() || es.getOwner() == 100) continue;
+                if (es.isRetreating() || DivisionState.isShipUnable(es)) continue;
+                if (!OtcAI.isShipVisibleToSide(engine, mySide, es)) continue;
+                Vector2f eLoc = es.getLocation();
+                if (eLoc == null) continue;
+
+                float dx = eLoc.x - mLoc.x;
+                float dy = eLoc.y - mLoc.y;
+                float dSq = dx * dx + dy * dy;
+                if (dSq > maxScanSq || dSq < 1f) continue;
+
+                float dist = (float) Math.sqrt(dSq);
+                float ux = dx / dist;
+                float uy = dy / dist;
+                float bowDot = fx * ux + fy * uy;
+
+                ShipFirepowerRose eRose = getShipRose(es);
+                float eGunReach = (eRose != null && eRose.maxGeneralRange > 220f)
+                        ? (eRose.maxGeneralRange + 160f)
+                        : (1050f * wScale);
+                float eShortDps = (eRose != null && eRose.peakSectorShortDot > 15f)
+                        ? eRose.peakSectorShortDot
+                        : (es.isCapital() ? 780f : (es.isCruiser() ? 460f : (es.isDestroyer() ? 260f : 155f)));
+                if (es.getFluxTracker() != null && es.getFluxTracker().isOverloadedOrVenting()) {
+                    eShortDps *= 0.25f;
+                }
+
+                ShipSystemCoordinator.ShipSkillProfile eSkill = ShipSystemCoordinator.getSkillProfile(es);
+                boolean isBlinkAssassin = eSkill != null
+                        && eSkill.category == ShipSystemCoordinator.ShipSkillCategory.BLINK_DISPLACER;
+
+                boolean insideUnshieldedStern = hasExposedStern
+                        && bowDot < unshieldedEdgeCos
+                        && dist <= Math.min(1080f * wScale, eGunReach);
+                boolean coiledBlinkFlanker = slowFrontHull
+                        && isBlinkAssassin
+                        && bowDot < 0.34f
+                        && dist <= 1160f * wScale;
+                boolean threateningAdriftHull = mAdrift
+                        && dist <= Math.min(1250f * wScale, Math.max(920f * wScale, eGunReach));
+
+                if (!insideUnshieldedStern && !coiledBlinkFlanker && !threateningAdriftHull) {
+                    continue;
+                }
+
+                float proxFactor = clampVal(1.35f - (dist / Math.max(400f, 1150f * wScale)) * 0.75f, 0.45f, 1.35f);
+                float sternDepthMult = insideUnshieldedStern
+                        ? (1.30f + Math.max(0f, unshieldedEdgeCos - bowDot) * 0.65f)
+                        : 1.0f;
+                float blinkMult = isBlinkAssassin ? 1.35f : 1.0f;
+                float adriftMult = mAdrift ? 1.65f : 1.0f;
+                float urgency = eShortDps * proxFactor * sternDepthMult * blinkMult * adriftMult * turnVulnMult;
+                if (urgency > bestUrgency) {
+                    bestUrgency = urgency;
+                    bestEnemy = es;
+                    bestVictim = m;
+                }
+            }
+        }
+
+        if (outVictim != null && outVictim.length > 0) {
+            outVictim[0] = bestVictim;
+        }
+        return bestEnemy;
     }
 
     /**
@@ -2207,7 +2462,7 @@ public class BattlefieldFirepowerEvaluator {
                 ShipAPI es = targetDiv.members.get(i);
                 if (es == null || !es.isAlive() || es.isHulk() || DivisionState.isShipUnable(es)) continue;
                 if (engine != null && !OtcAI.isShipVisibleToSide(engine, attackerDiv.side, es)) continue;
-                float w = Math.max(2f, ShipCapabilityProfile.resolveShipFpStrength(es));
+                float w = Math.max(2f, computeEffectiveShipCombatPower(es));
                 totalFp += w;
                 boolean ovl = es.getFluxTracker() != null && es.getFluxTracker().isOverloadedOrVenting();
                 if (isShieldlessArmorTank(es) || ovl || es.getFluxLevel() >= 0.68f) {
@@ -2255,7 +2510,7 @@ public class BattlefieldFirepowerEvaluator {
         if (!OtcAI.isDivisionVisibleToSide(engine, myDiv.side, enemyDiv)) return 1.5f;
 
         Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, myDiv.side, enemyDiv);
-        float myTsf = Math.max(1.5f, myDiv.tsfCombatPower > 0.5f ? myDiv.tsfCombatPower : myDiv.totalFpStrength);
+        float myTsf = Math.max(1.5f, myDiv.getLiveTsfPower());
 
         // Include sibling friendly divisions already fixing or converging onto this same enemy division
         float siblingCommittedTsf = 0f;
@@ -2277,7 +2532,7 @@ public class BattlefieldFirepowerEvaluator {
                         || sib.engagementLevel >= 0.12f;
                 if (dSib <= sibEngageReach || (targetingSame && distantSupportCounts && dSib <= 3250f * wScaleSib)) {
                     float w = (dSib <= sibEngageReach) ? 0.90f : (dSib <= 2200f * wScaleSib ? 0.68f : 0.50f);
-                    float sibPower = sib.tsfCombatPower > 0.5f ? sib.tsfCombatPower : sib.totalFpStrength;
+                    float sibPower = sib.getLiveTsfPower();
                     siblingCommittedTsf += sibPower * w;
                     if (dSib <= sibEngageReach) fixingSiblings++;
                 }
@@ -2349,7 +2604,7 @@ public class BattlefieldFirepowerEvaluator {
         float enTime = Math.max(220f, enDirTime > 50f
                 ? enDirTime
                 : (enemyDiv.effectiveTimeRadius > 50f ? enemyDiv.effectiveTimeRadius : enemyDiv.avgMaxSpeed * 6f));
-        float timeAdv = clampVal(myTime / enTime, 0.74f, 1.30f);
+        float timeAdv = isStationBastionDivision(enemyDiv) ? 1.0f : clampVal(myTime / enTime, 0.74f, 1.30f);
 
         // Reinforcement Corridor penalty: engaging an enemy division sitting inside its own active northern spawn chute
         // carries a steep TSF hazard because fresh 600 su/s enemy hulls can enter behind/beside it at any moment!
@@ -2375,7 +2630,7 @@ public class BattlefieldFirepowerEvaluator {
         if (myGroup == null) return;
         if (engine == null || OtcAI.isPursuitBattle(engine, myGroup)) {
             myGroup.enemyUndeployedReserveCount = 0;
-            myGroup.enemyUndeployedReserveFp = 0f;
+            myGroup.enemyUndeployedReserveTsf = 0f;
             myGroup.enemyReinforcementHazard = 0f;
             return;
         }
@@ -2400,7 +2655,7 @@ public class BattlefieldFirepowerEvaluator {
             }
         }
         myGroup.enemyUndeployedReserveCount = resCount;
-        myGroup.enemyUndeployedReserveFp = resFp;
+        myGroup.enemyUndeployedReserveTsf = resFp;
         if (resCount <= 0 || resFp <= 1f) {
             myGroup.enemyReinforcementHazard = 0f;
         } else {
@@ -2465,7 +2720,7 @@ public class BattlefieldFirepowerEvaluator {
                         && gateDanger < 0.35f)
                         ? 240f
                         : 0f;
-                float score = (cand.tsfCombatPower > 0.5f ? cand.tsfCombatPower : cand.totalFpStrength) * 9f
+                float score = cand.getLiveTsfPower() * 9f
                         + incumbentBonus
                         - d * 0.14f
                         - cand.avgFluxLevel * 320f
@@ -2570,6 +2825,7 @@ public class BattlefieldFirepowerEvaluator {
                 WeaponAPI w = weapons.get(i);
                 if (!isUsableCombatWeapon(w)) continue;
                 if (w.isPermanentlyDisabled()) continue;
+                if (w.usesAmmo() && w.getMaxAmmo() <= 0) continue;
                 if (!maxCapacityOnly) {
                     if (w.isDisabled()) continue;
                     if (w.usesAmmo() && w.getAmmo() <= 0) continue;
@@ -2595,6 +2851,9 @@ public class BattlefieldFirepowerEvaluator {
         if (isPhaseShip && ship.getVariant() != null && ship.getVariant().hasHullMod("phase_anchor")) {
             score *= 1.28f;
         }
+        if (score <= 0f && (ship.isStation() || ship.isStationModule() || ship.getParentStation() != null)) {
+            return 0f;
+        }
         return Math.max(5f, score);
     }
 
@@ -2603,6 +2862,22 @@ public class BattlefieldFirepowerEvaluator {
      * (within weapon range and firing arc, graded against target shields vs armor).
      */
     public static float computeShipInRangeFirepowerAgainstTarget(ShipAPI attacker, ShipAPI target) {
+        return computeShipInRangeFirepowerAgainstTarget(attacker, target, null, null, null, null, 0);
+    }
+
+    /**
+     * Spec 01 C2-INV-15: Pairwise in-range firepower with optional friendly-hull direct-fire shot-shadow attenuation
+     * (guided missiles and strike-craft bays arc around allied hulls at 1.0x; direct-fire guns/beams blocked by an
+     * allied non-fighter warship hull >= 55u radius along [attacker -> target] attenuate to 0.32x).
+     */
+    static float computeShipInRangeFirepowerAgainstTarget(
+            ShipAPI attacker,
+            ShipAPI target,
+            float[] allyOccX,
+            float[] allyOccY,
+            float[] allyOccR,
+            ShipAPI[] allyOccShips,
+            int allyOccCount) {
         if (attacker == null || target == null || !attacker.isAlive() || !target.isAlive()) return 0f;
         FluxTrackerAPI ft = attacker.getFluxTracker();
         if (ft != null && ft.isOverloadedOrVenting()) return 0f;
@@ -2636,6 +2911,27 @@ public class BattlefieldFirepowerEvaluator {
                 && (target.getFluxTracker() == null || !target.getFluxTracker().isOverloadedOrVenting())
                 && target.getFluxLevel() < 0.90f;
 
+        boolean directFireBlockedByAlly = false;
+        if (allyOccCount > 0 && dist > 140f && attacker.getLocation() != null && target.getLocation() != null) {
+            float ax = attacker.getLocation().x;
+            float ay = attacker.getLocation().y;
+            float ux = (target.getLocation().x - ax) / dist;
+            float uy = (target.getLocation().y - ay) / dist;
+            for (int k = 0; k < allyOccCount; k++) {
+                ShipAPI occ = allyOccShips[k];
+                if (occ == attacker || occ == target || isSameStationHierarchy(attacker, occ)) continue;
+                float rx = allyOccX[k] - ax;
+                float ry = allyOccY[k] - ay;
+                float proj = rx * ux + ry * uy;
+                if (proj <= 55f || proj >= dist - 75f) continue;
+                float perp = Math.abs(-rx * uy + ry * ux);
+                if (perp <= allyOccR[k]) {
+                    directFireBlockedByAlly = true;
+                    break;
+                }
+            }
+        }
+
         float inRangeScore = 0f;
         List<WeaponAPI> weapons = attacker.getAllWeapons();
         if (weapons != null) {
@@ -2659,6 +2955,9 @@ public class BattlefieldFirepowerEvaluator {
                 float wScore = computeWeaponBaseAntiShipScore(w) * defenseMatchMult;
                 if (w.isBeam()) {
                     wScore *= CombatPhysicsProfile.evaluateBeamDamageMultiplier(attacker, w, dist);
+                }
+                if (directFireBlockedByAlly && w.getType() != WeaponType.MISSILE) {
+                    wScore *= 0.32f;
                 }
                 if (!isPhaseShip) {
                     float cdRem = w.getCooldownRemaining();
@@ -2711,7 +3010,7 @@ public class BattlefieldFirepowerEvaluator {
                 roseWeightSum += mMax;
             }
             if (!DivisionState.isShipUnable(m)) {
-                float w = Math.max(2f, ShipCapabilityProfile.resolveShipFpStrength(m));
+                float w = Math.max(2f, computeEffectiveShipCombatPower(m));
                 defWeightSum += w;
                 boolean ovl = m.getFluxTracker() != null && m.getFluxTracker().isOverloadedOrVenting();
                 boolean shdLess = isShieldlessArmorTank(m);
@@ -2745,6 +3044,7 @@ public class BattlefieldFirepowerEvaluator {
         if (grid == null) return;
 
         List<ShipAPI> nearbyEnemies = new ArrayList<>();
+        List<ShipAPI> nearbyFriendlies = new ArrayList<>();
         float inRangeGridSpan = Math.max(6800f,
                 6800f * Math.max(CombatPhysicsProfile.getWeaponRangeScale(engine), CombatPhysicsProfile.getMapScale(engine)));
         Iterator<Object> iter = grid.getCheckIterator(div.centroid, inRangeGridSpan, inRangeGridSpan);
@@ -2754,7 +3054,12 @@ public class BattlefieldFirepowerEvaluator {
             ShipAPI es = (ShipAPI) obj;
             if ((!DivisionAutoFormer.isEligibleCombatHull(es) && !isStationOrModuleCombatUnit(es))
                     || DivisionState.isShipUnable(es)) continue;
-            if (es.getOwner() == div.side) continue;
+            if (es.getOwner() == div.side) {
+                if (!es.isFighter() && !es.isPhased() && es.getLocation() != null && es.getCollisionRadius() >= 55f) {
+                    nearbyFriendlies.add(es);
+                }
+                continue;
+            }
             if (!OtcAI.isShipVisibleToSide(engine, div.side, es)) continue;
             nearbyEnemies.add(es);
         }
@@ -2766,6 +3071,39 @@ public class BattlefieldFirepowerEvaluator {
         float[] shipOutFp = new float[numAlive];
         float[] shipInFp = new float[numAlive];
         if (numEnemies > 0) {
+            int fOccCap = Math.min(48, nearbyFriendlies.size());
+            float[] fOccX = fOccCap > 0 ? new float[fOccCap] : null;
+            float[] fOccY = fOccCap > 0 ? new float[fOccCap] : null;
+            float[] fOccR = fOccCap > 0 ? new float[fOccCap] : null;
+            ShipAPI[] fOccShips = fOccCap > 0 ? new ShipAPI[fOccCap] : null;
+            int fOccCount = 0;
+            for (int k = 0; k < fOccCap; k++) {
+                ShipAPI fs = nearbyFriendlies.get(k);
+                fOccX[fOccCount] = fs.getLocation().x;
+                fOccY[fOccCount] = fs.getLocation().y;
+                fOccR[fOccCount] = clampVal(fs.getCollisionRadius() * 0.92f, 65f, 240f);
+                fOccShips[fOccCount] = fs;
+                fOccCount++;
+            }
+
+            int eOccCap = Math.min(48, numEnemies);
+            float[] eOccX = eOccCap > 1 ? new float[eOccCap] : null;
+            float[] eOccY = eOccCap > 1 ? new float[eOccCap] : null;
+            float[] eOccR = eOccCap > 1 ? new float[eOccCap] : null;
+            ShipAPI[] eOccShips = eOccCap > 1 ? new ShipAPI[eOccCap] : null;
+            int eOccCount = 0;
+            if (eOccCap > 1) {
+                for (int k = 0; k < eOccCap; k++) {
+                    ShipAPI es = nearbyEnemies.get(k);
+                    if (es.isFighter() || es.isPhased() || es.getLocation() == null || es.getCollisionRadius() < 55f) continue;
+                    eOccX[eOccCount] = es.getLocation().x;
+                    eOccY[eOccCount] = es.getLocation().y;
+                    eOccR[eOccCount] = clampVal(es.getCollisionRadius() * 0.92f, 65f, 240f);
+                    eOccShips[eOccCount] = es;
+                    eOccCount++;
+                }
+            }
+
             // Compute each attacker->target pair's in-range firepower ONCE per tick (outFp[i][j] and inFp[j][i]).
             // Each enemy splits its fire among the ships of ours it can reach, so a ship's expected incoming fire is
             // sum_e(inFp(e->m) / targetsInReachOf(e)); comparable to its own single-target outgoing fire.
@@ -2777,7 +3115,8 @@ public class BattlefieldFirepowerEvaluator {
                 int c = 0;
                 float bestIn = 0f;
                 for (int i = 0; i < numAlive; i++) {
-                    float inFp = computeShipInRangeFirepowerAgainstTarget(e, alive.get(i));
+                    float inFp = computeShipInRangeFirepowerAgainstTarget(
+                            e, alive.get(i), eOccX, eOccY, eOccR, eOccShips, eOccCount);
                     row[i] = inFp;
                     if (inFp > 0f) c++;
                     if (inFp > bestIn) bestIn = inFp;
@@ -2791,7 +3130,8 @@ public class BattlefieldFirepowerEvaluator {
                 float totalInOnShip = 0f;
                 for (int j = 0; j < numEnemies; j++) {
                     ShipAPI e = nearbyEnemies.get(j);
-                    float outFp = computeShipInRangeFirepowerAgainstTarget(m, e);
+                    float outFp = computeShipInRangeFirepowerAgainstTarget(
+                            m, e, fOccX, fOccY, fOccR, fOccShips, fOccCount);
                     if (outFp > bestOut) bestOut = outFp;
                     totalInOnShip += inFpPair[j][i] / targetsInReach[j];
                 }
@@ -2851,7 +3191,7 @@ public class BattlefieldFirepowerEvaluator {
             div.inDoubleLineRelief = false;
             div.engagementZoneShipCount = 0;
             div.safeZoneShipCount = 0;
-            div.engagementZoneFp = 0f;
+            div.engagementZoneTsf = 0f;
             return;
         }
 
@@ -2984,13 +3324,13 @@ public class BattlefieldFirepowerEvaluator {
                 reliefCount++;
             } else {
                 frontCount++;
-                frontFp += ShipCapabilityProfile.resolveShipFpStrength(m);
+                frontFp += computeEffectiveShipCombatPower(m);
             }
         }
 
         div.engagementZoneShipCount = frontCount;
         div.safeZoneShipCount = reliefCount;
-        div.engagementZoneFp = frontFp;
+        div.engagementZoneTsf = frontFp;
 
         if (inKillZoneCordon) {
             div.currentDivisionZone = TacticalZoneType.KILL_ZONE;
@@ -3007,7 +3347,7 @@ public class BattlefieldFirepowerEvaluator {
         // its FP with >= 2 active ships) remain healthy in the Front-Rank Engagement Zone.
         int n = effectiveLineShips;
         boolean minFrontMaintained = n >= 2 && (frontCount >= Math.max(1, (n + 1) / 2)
-                || (n >= 3 && frontCount >= 1 && frontFp >= div.totalFpStrength * 0.45f));
+                || (n >= 3 && frontCount >= 1 && frontFp >= div.getLiveTsfPower() * 0.45f));
         boolean defensiveRankRelief = !inKillZoneCordon
                 && !div.archetype.isCarrierArchetype()
                 && div.archetype != DivisionArchetype.SERVICE_GROUP
@@ -3150,7 +3490,7 @@ public class BattlefieldFirepowerEvaluator {
         float latSign = (leftClear >= rightClear) ? 1f : -1f;
         if (myGroup != null && myGroup.mainEffortDivision != null && myGroup.mainEffortDivision != div) {
             // Slide toward friendly Main Effort / independent mass for mutual fire support
-            Vector2f anchor = (myGroup.organizationRatio < 0.65f && myGroup.friendlyIndependentFp > 15f)
+            Vector2f anchor = (myGroup.organizationRatio < 0.65f && myGroup.friendlyIndependentTsf > 15f)
                     ? myGroup.independentCentroid
                     : myGroup.mainEffortDivision.centroid;
             float toAnchor = (anchor.x - div.centroid.x) * latX + (anchor.y - div.centroid.y) * latY;
@@ -3219,7 +3559,7 @@ public class BattlefieldFirepowerEvaluator {
             BattleGroupState myGroup,
             BattleGroupState enemyGroup) {
         if (myGroup == null || enemyGroup == null || enemyGroup.divisions.isEmpty()) return;
-        Vector2f myRef = (myGroup.organizationRatio < 0.50f && myGroup.friendlyIndependentFp > 15f)
+        Vector2f myRef = (myGroup.organizationRatio < 0.50f && myGroup.friendlyIndependentTsf > 15f)
                 ? myGroup.independentCentroid
                 : myGroup.fleetCentroid;
 
@@ -3309,7 +3649,7 @@ public class BattlefieldFirepowerEvaluator {
             float sectorRatio = bearingShortDot / Math.max(1f, rose.peakSectorShortDot);
 
             // If this bearing has < 55% of the ship's peak arc firepower (e.g. stern/quarter blind spot or disunified facing)
-            float fp = ShipCapabilityProfile.resolveShipFpStrength(e);
+            float fp = computeEffectiveShipCombatPower(e);
             if (sectorRatio < 0.55f) {
                 totalAdvantage += (0.55f - sectorRatio) * fp * 14f;
             }
@@ -3359,11 +3699,24 @@ public class BattlefieldFirepowerEvaluator {
 
         float baseAngleDeg = (float) Math.toDegrees(Math.atan2(dy, dx));
         float shieldArc = computeDivisionAvgShieldArc(myDiv);
+        boolean missileStandoffDiv = myDiv.hasMissileStrikeCapability
+                && ((myDiv.archetype != null && myDiv.archetype.isMissileArchetype())
+                || myDiv.primaryMissileLoadoutRatio >= 0.45f
+                || myDiv.currentIntent == DivisionModel.DivisionIntentType.TOT_MISSILE_STRIKE
+                || myDiv.currentIntent == DivisionModel.DivisionIntentType.HARASSING_MISSILE_ATTACK);
+        BattleGroupState myGroup = (myDiv.side == 0)
+                ? (activePlayerGroupRef != null ? activePlayerGroupRef : activeAlliedGroupRef)
+                : activeEnemyGroupRef;
+        BattleGroupState enemyGroup = (myDiv.side == 0)
+                ? (activeEnemyGroupRef != null ? activeEnemyGroupRef : activeSide1OpposingViewRef)
+                : (activePlayerGroupRef != null ? activePlayerGroupRef : activeAlliedGroupRef);
 
         // Evaluate the default preferredPos first so we only shift if another angle is meaningfully better
         PointFirepowerEval prefEval = evaluatePoint(engine, myDiv.side, preferredPos, shieldArc);
-        // Fast path: if preferredPos has zero crossfire cordon and low danger, keep exact preferredPos
-        if (prefEval.cordonIndex < 0.18f && prefEval.effectiveDanger < 120f) {
+        // Fast path: if preferredPos has zero crossfire cordon and low danger (and low PD saturation for missile boats), keep preferredPos
+        if (prefEval.cordonIndex < 0.18f
+                && prefEval.effectiveDanger < 120f
+                && (!missileStandoffDiv || (prefEval.incomingPd + prefEval.incomingHybrid) < 75f)) {
             outStation.set(preferredPos);
             return;
         }
@@ -3389,25 +3742,30 @@ public class BattlefieldFirepowerEvaluator {
             float blindSpotBonus = (targetEnemyDiv != null)
                     ? evaluateBlindSpotAdvantage(engine, myDiv.side, targetEnemyDiv, cand)
                     : 0f;
+            float netSpace = (myGroup != null || enemyGroup != null)
+                    ? evaluateNetSpaceControlAtPoint(engine, myDiv.side, cand, myGroup, enemyGroup)
+                    : 0f;
 
-            // Score candidate: reward blind spots and friendly fire support; heavily penalize L/U crossfire cordons
+            // Score candidate: reward blind spots, 24-spoke friendly Space continuity, and friendly fire; penalize L/U cordons
             float score = blindSpotBonus * 1.15f
+                    + netSpace * 0.85f
                     + eval.friendlyShortDot * 0.12f
                     - eval.effectiveDanger * 0.55f
                     - eval.cordonIndex * 520f;
+
+            if (missileStandoffDiv) {
+                score -= eval.incomingPd * 0.28f + eval.incomingHybrid * 0.24f;
+            }
 
             // Penalize high-alpha delete zones when our division already has elevated flux
             if (myDiv.avgFluxLevel >= 0.40f || myDiv.maxMemberFluxLevel >= 0.60f) {
                 score -= eval.incomingAlpha * 0.45f;
             }
 
-            // Deviation penalty from doctrinal preferred angle (keeps doctrinal geometry unless crossfire forces a shift)
+            // Deviation penalty from doctrinal preferred angle (keeps doctrinal geometry unless crossfire/PD forces a shift)
             score -= Math.abs(offsetFraction) * 165f;
 
             // Map-edge tactical awareness (Item D):
-            //  - Penalize getting wedged into a narrow edge trap when attacking/flanking,
-            //  - Reward defensive map-edge anchoring when outnumbered/pressured and the map edge is behind our division
-            //    (blocking rear encirclement and concentrating fire into a restricted frontal arc).
             score += evaluateMapEdgeStationScore(engine, myDiv, arcCenter, cand, myDiv.localForceRatio < 0.85f);
 
             // Temporal hysteresis stickiness toward current stationPoint so station never flickers
@@ -3416,9 +3774,14 @@ public class BattlefieldFirepowerEvaluator {
                 score -= distToPrev * 0.18f;
             }
 
-            // Travel distance cost from current division centroid
+            // 24-spoke directional Time reachability cost from current division centroid
             float distFromDiv = distance(cand, myDiv.centroid);
-            score -= distFromDiv * 0.08f;
+            float bearingFromDiv = (float) Math.toDegrees(Math.atan2(cand.y - myDiv.centroid.y, cand.x - myDiv.centroid.x));
+            float dirTimeR = getDirectionalTimeRadius(myDiv, bearingFromDiv);
+            float timeCost = (dirTimeR > 120f && distFromDiv > dirTimeR)
+                    ? (dirTimeR * 0.06f + (distFromDiv - dirTimeR) * 0.18f)
+                    : (distFromDiv * 0.08f);
+            score -= timeCost;
 
             if (score > bestScore) {
                 bestScore = score;
@@ -3436,16 +3799,324 @@ public class BattlefieldFirepowerEvaluator {
         if (alive.isEmpty()) return 180f;
         float sum = 0f;
         for (ShipAPI s : alive) {
-            ShieldAPI sh = s.getShield();
-            if (sh != null && sh.getType() != ShieldAPI.ShieldType.NONE && sh.getArc() > 0f) {
-                sum += sh.getArc();
-            } else if (ShipCapabilityProfile.hasTruePhaseCloak(s)) {
-                sum += 270f;
-            } else {
-                sum += 90f; // Unshielded hulls are vulnerable to multi-angle crossfire
-            }
+            sum += computeShipShieldArcForEval(s);
         }
         return sum / alive.size();
+    }
+
+    public static float computeShipShieldArcForEval(ShipAPI s) {
+        if (s == null) return 180f;
+        ShieldAPI sh = s.getShield();
+        if (sh != null && sh.getType() != ShieldAPI.ShieldType.NONE && sh.getArc() > 0f) {
+            return sh.getArc();
+        }
+        if (ShipCapabilityProfile.hasTruePhaseCloak(s)) {
+            return 270f;
+        }
+        return 90f; // Unshielded hulls are vulnerable to multi-angle crossfire
+    }
+
+    /**
+     * Resolves an officer or captain's aggression bias from their Starsector personality
+     * ({@code STEADY = 1.00f} default when un-officered or default captain).
+     */
+    public static float resolveOfficerAggressionBias(com.fs.starfarer.api.characters.PersonAPI person) {
+        if (person == null || person.isDefault()
+                || person.getPersonalityAPI() == null
+                || person.getPersonalityAPI().getId() == null) {
+            return 1.00f;
+        }
+        String pId = person.getPersonalityAPI().getId();
+        switch (pId) {
+            case com.fs.starfarer.api.impl.campaign.ids.Personalities.TIMID:
+                return 0.55f;
+            case com.fs.starfarer.api.impl.campaign.ids.Personalities.CAUTIOUS:
+                return 0.78f;
+            case com.fs.starfarer.api.impl.campaign.ids.Personalities.AGGRESSIVE:
+                return 1.28f;
+            case com.fs.starfarer.api.impl.campaign.ids.Personalities.RECKLESS:
+                return 1.55f;
+            case "fearless":
+                return 1.60f;
+            case com.fs.starfarer.api.impl.campaign.ids.Personalities.STEADY:
+            default:
+                return 1.00f;
+        }
+    }
+
+    /**
+     * Combines the Division Commander's personality ({@code div.commander}) with the individual
+     * Ship Captain's personality ({@code ship.getCaptain()}, default {@code Steady = 1.00f}).
+     * On standoff/scouting missions (or when an individual ship captain is more cautious than the
+     * division commander), weights toward survival so a Steady/Cautious captain refuses suicidal
+     * pocket dives while Aggressive/Reckless captains retain their doctrinal willingness to press.
+     */
+    public static float resolveEffectivePursuitAggression(
+            ShipAPI ship,
+            DivisionState div,
+            boolean standoffPosture) {
+        float divBias = (div != null && div.commander != null) ? div.commander.aggressionBias : 1.00f;
+        float capBias = (ship != null) ? resolveOfficerAggressionBias(ship.getCaptain()) : divBias;
+        if (ship == null) {
+            return divBias;
+        }
+        if (standoffPosture || capBias < divBias) {
+            return Math.min(divBias, capBias) * 0.65f + (divBias + capBias) * 0.175f;
+        }
+        return divBias * 0.45f + capBias * 0.55f;
+    }
+
+    /**
+     * Computes the non-suicidal effective damage/flux absorption buffer (in EHP units matching
+     * {@link PointFirepowerEval#effectiveDanger}) that {@code ship} can absorb before its captain
+     * faces shield collapse / lethal hull loss.
+     */
+    public static float computeShipPursuitSurvivalBuffer(ShipAPI ship, float effAggression) {
+        if (ship == null) return 6000f;
+        float shieldHeadroom = 0f;
+        ShieldAPI sh = ship.getShield();
+        com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+        boolean ovlOrVent = ft != null && ft.isOverloadedOrVenting();
+        if (!ovlOrVent && sh != null && sh.getType() != ShieldAPI.ShieldType.NONE && ft != null && ft.getMaxFlux() > 1f) {
+            float remFlux = Math.max(0f, ft.getMaxFlux() - ft.getCurrFlux());
+            float eff = Math.max(0.35f, sh.getFluxPerPointOfDamage());
+            shieldHeadroom = remFlux / eff;
+        } else if (!ovlOrVent && ShipCapabilityProfile.hasTruePhaseCloak(ship) && ft != null && ft.getMaxFlux() > 1f) {
+            shieldHeadroom = Math.max(0f, ft.getMaxFlux() - ft.getCurrFlux()) * 1.15f;
+        }
+        float anvilNow = computeShipAnvilDurability(ship, false);
+        boolean shieldlessTank = isShieldlessArmorTank(ship);
+        float hullWillingness = shieldlessTank
+                ? 0.55f
+                : (effAggression <= 0.82f ? 0.10f : (effAggression <= 1.12f ? 0.18f : (effAggression <= 1.40f ? 0.28f : 0.42f)));
+        return Math.max(400f, shieldHeadroom + anvilNow * hullWillingness);
+    }
+
+    public static float computeShipEscapeHorizonSeconds(ShipAPI ship, boolean standoffPosture) {
+        if (ship == null) return standoffPosture ? 8.0f : 6.0f;
+        float maxSpd = Math.max(35f, ship.getMaxSpeed());
+        float decel = Math.max(12f, ship.getDeceleration());
+        return (maxSpd / decel) + (standoffPosture ? 5.0f : 3.6f);
+    }
+
+    /**
+     * Measures how deeply {@code targetLoc} sits behind forward/flanking visible able enemy warships
+     * along the {@code [origin -> targetLoc]} approach corridor ({@code > 0} su = target has fallen back
+     * behind closer screening or flanking enemy hulls that form the jaws of an L/U salient).
+     */
+    public static float computeEnemyScreeningPocketDepth(
+            CombatEngineAPI engine,
+            int observerSide,
+            Vector2f origin,
+            Vector2f targetLoc,
+            ShipAPI targetShip,
+            DivisionState targetDiv) {
+        if (engine == null || origin == null || targetLoc == null) return 0f;
+        float dx = targetLoc.x - origin.x;
+        float dy = targetLoc.y - origin.y;
+        float dTarget = (float) Math.sqrt(dx * dx + dy * dy);
+        if (dTarget <= 720f) return 0f;
+        float ux = dx / dTarget;
+        float uy = dy / dTarget;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float maxLaneHalfWidth = 1400f * rScale;
+
+        float maxPocketDepth = 0f;
+        for (ShipFirepowerRose rose : rosesByShipId.values()) {
+            ShipAPI es = rose.ship;
+            if (es == null || es == targetShip || es.isFighter() || !es.isAlive() || es.isHulk() || es.isExpired()) {
+                continue;
+            }
+            if (es.getOwner() == observerSide) continue;
+            if (DivisionState.isShipUnable(es) || es.isRetreating()) continue;
+            if (!OtcAI.isShipVisibleToSide(engine, observerSide, es)) continue;
+            if (targetShip == null && targetDiv != null && targetDiv.members != null && targetDiv.members.contains(es)) {
+                continue;
+            }
+            if (rose.maxGeneralRange <= 200f && es.getNumFighterBays() == 0) continue;
+            Vector2f eLoc = es.getLocation();
+            if (eLoc == null) continue;
+            float odx = eLoc.x - origin.x;
+            float ody = eLoc.y - origin.y;
+            float proj = odx * ux + ody * uy;
+            if (proj <= 120f || proj >= dTarget - 120f) continue;
+            float perp = Math.abs(odx * (-uy) + ody * ux);
+            float hullReach = Math.min(maxLaneHalfWidth, Math.max(850f * rScale, rose.maxGeneralRange * 0.85f));
+            if (perp <= hullReach) {
+                float depth = dTarget - proj;
+                if (depth > maxPocketDepth) {
+                    maxPocketDepth = depth;
+                }
+            }
+        }
+        return maxPocketDepth;
+    }
+
+    private static final Vector2f SCRATCH_PURSUIT_SAMPLE = new Vector2f();
+
+    /**
+     * Unified TSFC + Officer-Personality Pursuit & Pocket-Entry Governor.
+     *
+     * <p>Determines whether {@code div} (and optional individual {@code ship}) may drop {@code DO_NOT_PURSUE} /
+     * step forward into enemy space at {@code chaseTargetLoc} to press a retreating, kiting, or high-flux enemy,
+     * weighing:
+     * <ol>
+     *   <li><b>Command (Personality)</b>: Effective aggression blending {@code div.commander} and {@code ship.getCaptain()}
+     *       (default {@code Steady = 1.00}, averse to suicidal trades unless explicitly ordered via Full Assault / Eliminate).</li>
+     *   <li><b>Space (Crossfire & Pocket Depth)</b>: Projected {@code cordonIndex} (L/U crossfire) and forward screening
+     *       depth ({@link #computeEnemyScreeningPocketDepth}).</li>
+     *   <li><b>Firepower</b>: Cordon-discounted {@code localForceRatio} against personality commitment floor.</li>
+     *   <li><b>Time</b>: Counter-attack collapse horizon {@code T_counter = BufferEHP / effectiveDanger} vs Newtonian
+     *       braking/escape horizon {@code T_escape}, plus vent-completion race when chasing a venting hull behind cover.</li>
+     * </ol>
+     */
+    public static boolean isPursuitIntoEnemySpacePermissible(
+            CombatEngineAPI engine,
+            DivisionState div,
+            DivisionModel.BattleGroupState myGroup,
+            ShipAPI ship,
+            Vector2f chaseTargetLoc,
+            ShipAPI targetShip,
+            DivisionState targetDiv,
+            boolean standoffPosture) {
+        if (engine == null || div == null) return true;
+        if (OtcAI.isFullAssaultActive(engine, myGroup)
+                || div.isEliminateEnemyOrder()
+                || div.isAssaultObjectiveOrder()) {
+            return true;
+        }
+        if (myGroup != null) {
+            if (myGroup.missionContext == DivisionModel.MissionContextType.INTERCEPTION) {
+                return true;
+            }
+            if (myGroup.isPlayEnabled(PermanentDivisionManager.OtcPlay.MARTYRDOM)
+                    && div.currentIntent == DivisionIntentType.PRESS_HOME) {
+                return true;
+            }
+            float now = engine.getTotalElapsedTime(false);
+            if (OtcAI.isEndgameMopUpActive(engine, myGroup, null, now)
+                    || (myGroup.currentPhase == DivisionModel.BattlePhase.GENERAL_CHASE
+                            && div.localForceRatio >= 2.60f
+                            && div.crossfireCordonIndex < 0.25f)) {
+                return true;
+            }
+        }
+
+        float effBias = resolveEffectivePursuitAggression(ship, div, standoffPosture);
+        // Timid / Cautious captains NEVER break Standoff discipline to chase retreating targets
+        if (standoffPosture && effBias <= 0.82f) {
+            return false;
+        }
+
+        float minForceRatio;
+        float maxPermittedCordon;
+        float minHorizonMult;
+        float maxPocketDepth;
+        if (effBias <= 0.82f) {
+            minForceRatio = 1.50f;
+            maxPermittedCordon = 0.28f;
+            minHorizonMult = 2.60f;
+            maxPocketDepth = 180f;
+        } else if (effBias <= 1.12f) {
+            // Steady (default): averse to dying; refuses pocket entries or marginal-ratio chases
+            minForceRatio = standoffPosture ? 1.38f : 1.24f;
+            maxPermittedCordon = standoffPosture ? 0.34f : 0.38f;
+            minHorizonMult = standoffPosture ? 2.00f : 1.65f;
+            maxPocketDepth = standoffPosture ? 240f : 340f;
+        } else if (effBias <= 1.40f) {
+            // Aggressive: presses wounded targets on moderate advantage, still avoids deep U-pockets on Standoff
+            minForceRatio = standoffPosture ? 1.14f : 1.02f;
+            maxPermittedCordon = standoffPosture ? 0.44f : 0.50f;
+            minHorizonMult = 1.25f;
+            maxPocketDepth = 480f;
+        } else {
+            // Reckless / Fearless: lunges for kills unless walking into instant overload collapse
+            minForceRatio = standoffPosture ? 0.86f : 0.72f;
+            maxPermittedCordon = 0.62f;
+            minHorizonMult = 0.80f;
+            maxPocketDepth = 820f;
+        }
+
+        Vector2f origin = (ship != null && ship.getLocation() != null) ? ship.getLocation() : div.centroid;
+        if (origin == null) return true;
+        Vector2f tgtPt = chaseTargetLoc;
+        if (tgtPt == null && targetShip != null) {
+            tgtPt = targetShip.getLocation();
+        }
+        if (tgtPt == null && targetDiv != null) {
+            tgtPt = OtcAI.getVisibleCentroidForSide(engine, div.side, targetDiv);
+        }
+        if (tgtPt == null) return true;
+
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float pocketDepth = computeEnemyScreeningPocketDepth(engine, div.side, origin, tgtPt, targetShip, targetDiv);
+        if (pocketDepth > maxPocketDepth * rScale) {
+            return false;
+        }
+
+        // Project chase point partway along [origin -> tgtPt] (up to 720u forward step toward firing band)
+        float dx = tgtPt.x - origin.x;
+        float dy = tgtPt.y - origin.y;
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
+        float stepDist = Math.min(720f * rScale, dist * 0.50f);
+        if (dist > 1f) {
+            SCRATCH_PURSUIT_SAMPLE.set(origin.x + (dx / dist) * stepDist, origin.y + (dy / dist) * stepDist);
+        } else {
+            SCRATCH_PURSUIT_SAMPLE.set(origin);
+        }
+
+        float shieldArc = (ship != null) ? computeShipShieldArcForEval(ship) : computeDivisionAvgShieldArc(div);
+        PointFirepowerEval eval = evaluatePoint(engine, div.side, SCRATCH_PURSUIT_SAMPLE, shieldArc);
+
+        // Negligible enemy counter-attack envelope at the chase point (e.g. lone kiting frigate in open space)
+        if (eval.effectiveDanger <= 28f && eval.incomingSustainedDot <= 22f) {
+            return div.localEnemyStrength < 12f || div.localForceRatio >= minForceRatio * 0.85f;
+        }
+
+        if (eval.cordonIndex >= maxPermittedCordon && eval.effectiveDanger >= 35f) {
+            return false;
+        }
+
+        float cordonDiscountedRatio = div.localForceRatio / (1.0f + eval.cordonIndex * 0.90f);
+        if (div.localEnemyStrength >= 10f && cordonDiscountedRatio < minForceRatio) {
+            return false;
+        }
+
+        float bufferEhp;
+        float tEscape;
+        if (ship != null) {
+            bufferEhp = computeShipPursuitSurvivalBuffer(ship, effAggressionForBuffer(effBias));
+            tEscape = computeShipEscapeHorizonSeconds(ship, standoffPosture);
+        } else {
+            int nAlive = Math.max(1, div.getAliveMembers().size());
+            float perShipEhp = div.totalEffectiveHp / nAlive;
+            bufferEhp = Math.max(600f, perShipEhp * (effBias <= 1.12f ? 0.42f : 0.58f));
+            tEscape = (Math.max(40f, div.avgMaxSpeed) / 18f) + (standoffPosture ? 5.0f : 3.8f);
+        }
+        float tCounter = bufferEhp / Math.max(1f, eval.effectiveDanger);
+        if (tCounter < minHorizonMult * tEscape) {
+            return false;
+        }
+
+        // Vent-Recovery Time Race: if targetShip is venting behind partial enemy screening and will finish venting
+        // before we can close into weapon reach, chasing only arrives into a freshly-vented enemy line!
+        if (targetShip != null
+                && pocketDepth > 120f * rScale
+                && targetShip.getFluxTracker() != null
+                && targetShip.getFluxTracker().isVenting()) {
+            float reach = Math.max(700f, div.avgEngageRange);
+            float gapToClose = Math.max(0f, dist - reach * 0.95f);
+            float closeSpd = Math.max(25f, (ship != null ? ship.getMaxSpeed() : div.avgMaxSpeed));
+            float tClose = gapToClose / closeSpd;
+            if (tClose > targetShip.getFluxTracker().getTimeToVent() + 1.0f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static float effAggressionForBuffer(float effBias) {
+        return effBias;
     }
 
     /**
@@ -3466,12 +4137,198 @@ public class BattlefieldFirepowerEvaluator {
         return computeShipEffectiveHpInternal(ship, true);
     }
 
+    /**
+     * First-principles structural hull + 3-point Starsector Armor DR Effective HP for pre-combat / reserve
+     * {@link com.fs.starfarer.api.fleet.FleetMemberAPI} evaluation (campaign flagship election, NPC division
+     * organization, deployment waves, and undeployed reserve TSF). Shares the exact physical DR quadrature,
+     * {@code getEffectiveArmorBonus()} (e.g. {@code ablative_armor}), {@code minArmorFraction}, {@code maxArmorDR},
+     * and shieldless hard-flux poise as live {@link #computeShipEffectiveHp(ShipAPI)}.
+     */
+    public static float computeFleetMemberArmorAndHullEhp(
+            HullSize size,
+            float hullHp,
+            float rawArmor,
+            com.fs.starfarer.api.combat.MutableShipStatsAPI mStats,
+            com.fs.starfarer.api.combat.ShipVariantAPI var,
+            String systemId,
+            boolean isShieldlessWarship) {
+        float effArmor = rawArmor;
+        if (mStats != null && mStats.getEffectiveArmorBonus() != null) {
+            float computed = mStats.getEffectiveArmorBonus().computeEffective(rawArmor);
+            if (computed > 0f) {
+                effArmor = computed;
+            }
+        } else if (var != null && var.hasHullMod("ablative_armor")) {
+            effArmor = rawArmor * 0.10f;
+        }
+        float minArmorFrac = 0.05f;
+        if (mStats != null && mStats.getMinArmorFraction() != null) {
+            float v = mStats.getMinArmorFraction().getModifiedValue();
+            if (v > 0.0005f && v <= 0.50f) {
+                minArmorFrac = v;
+            }
+        } else if (var != null && var.hasHullMod("ablative_armor")) {
+            minArmorFrac = 0.005f;
+        }
+        float maxDr = resolveMaxArmorDamageReduction(mStats);
+        float armorEhp = computeArmorStripEhp(size, rawArmor, effArmor, minArmorFrac, maxDr, 1.0f);
+        float hullEhp = computeResidualArmorHullEhp(hullHp, effArmor, minArmorFrac, maxDr, 1.0f);
+        if (mStats != null) {
+            if (mStats.getArmorDamageTakenMult() != null) {
+                float adm = mStats.getArmorDamageTakenMult().getModifiedValue();
+                if (adm > 0.05f && adm < 5.0f) {
+                    armorEhp /= adm;
+                }
+            }
+            if (mStats.getHullDamageTakenMult() != null) {
+                float hdm = mStats.getHullDamageTakenMult().getModifiedValue();
+                if (hdm > 0.05f && hdm < 5.0f) {
+                    hullEhp /= hdm;
+                }
+            }
+        }
+        float combined = hullEhp + armorEhp;
+        if (systemId != null) {
+            String sid = systemId.toLowerCase(Locale.ROOT);
+            if (sid.contains("damper")) {
+                combined *= 1.32f;
+            } else if (sid.contains("fortressshield")) {
+                combined *= 1.25f;
+            }
+        }
+        if (isShieldlessWarship) {
+            combined *= 1.12f;
+        }
+        return combined;
+    }
+
+    private static float computeStarsectorArmorDrMultiplier(float effArmorAtState, float maxDr) {
+        if (effArmorAtState <= 1.0f) return 1.0f;
+        float floorMult = Math.max(0.10f, 1.0f - maxDr);
+        // Mixed combat hit spectrum: 30% rapid kinetic/beams (180), 45% medium energy/ballistic (450), 25% heavy HE/torps (1100)
+        float m180 = Math.max(floorMult, 180f / (180f + effArmorAtState));
+        float m450 = Math.max(floorMult, 450f / (450f + effArmorAtState));
+        float m1100 = Math.max(floorMult, 1100f / (1100f + effArmorAtState));
+        float avgTakenMult = 0.30f * m180 + 0.45f * m450 + 0.25f * m1100;
+        return 1.0f / Math.max(floorMult, avgTakenMult);
+    }
+
+    private static float resolveEffectiveDrArmor(
+            ShipAPI ship,
+            com.fs.starfarer.api.combat.MutableShipStatsAPI mStats,
+            float rawArmor) {
+        if (mStats != null && mStats.getEffectiveArmorBonus() != null) {
+            float computed = mStats.getEffectiveArmorBonus().computeEffective(rawArmor);
+            if (computed > 0f) {
+                return computed;
+            }
+        }
+        if (ship.getVariant() != null && ship.getVariant().hasHullMod("ablative_armor")) {
+            return rawArmor * 0.10f;
+        }
+        return rawArmor;
+    }
+
+    private static float resolveMinArmorFraction(
+            ShipAPI ship,
+            com.fs.starfarer.api.combat.MutableShipStatsAPI mStats) {
+        if (mStats != null && mStats.getMinArmorFraction() != null) {
+            float v = mStats.getMinArmorFraction().getModifiedValue();
+            if (v > 0.0005f && v <= 0.50f) {
+                return v;
+            }
+        }
+        if (ship.getVariant() != null && ship.getVariant().hasHullMod("ablative_armor")) {
+            return 0.005f;
+        }
+        return 0.05f;
+    }
+
+    private static float resolveMaxArmorDamageReduction(com.fs.starfarer.api.combat.MutableShipStatsAPI mStats) {
+        if (mStats != null && mStats.getMaxArmorDamageReduction() != null) {
+            float v = mStats.getMaxArmorDamageReduction().getModifiedValue();
+            if (v >= 0.40f && v <= 0.95f) {
+                return v;
+            }
+        }
+        return 0.85f;
+    }
+
+    private static float computeArmorStripEhp(
+            HullSize size,
+            float rawArmor,
+            float effArmor,
+            float minArmorFrac,
+            float maxDr,
+            float armorIntegrity) {
+        float patchFac;
+        switch (size != null ? size : HullSize.DESTROYER) {
+            case CAPITAL_SHIP: patchFac = 5.8f; break;
+            case CRUISER:      patchFac = 4.55f; break;
+            case DESTROYER:    patchFac = 3.2f; break;
+            case FIGHTER:      patchFac = 1.0f; break;
+            case FRIGATE:
+            default:           patchFac = 2.4f; break;
+        }
+        // Sublinear cap above 2,800 raw armor models focus-fire boring through one exposed bow sector of an ablative slab
+        float effPoolArmor = (rawArmor <= 2800f)
+                ? rawArmor
+                : (2800f + (float) Math.pow(rawArmor - 2800f, 0.78) * 2.5f);
+        float rawPool = effPoolArmor * patchFac;
+        float armorFloor = minArmorFrac * effArmor;
+        float drStrip = 0.28f * computeStarsectorArmorDrMultiplier(Math.max(armorFloor, 0.85f * effArmor), maxDr)
+                + 0.44f * computeStarsectorArmorDrMultiplier(Math.max(armorFloor, 0.50f * effArmor), maxDr)
+                + 0.28f * computeStarsectorArmorDrMultiplier(Math.max(armorFloor, 0.15f * effArmor), maxDr);
+        return rawPool * drStrip * armorIntegrity;
+    }
+
+    private static float computeResidualArmorHullEhp(
+            float hullHp,
+            float effArmor,
+            float minArmorFrac,
+            float maxDr,
+            float armorIntegrity) {
+        float residualArmor = effArmor * (minArmorFrac + 0.12f * armorIntegrity);
+        float hullDrMult = Math.min(1.85f, computeStarsectorArmorDrMultiplier(residualArmor, maxDr));
+        return hullHp * hullDrMult;
+    }
+
+    private static boolean hasDamperDefenseSystem(ShipAPI ship) {
+        if (ship == null) return false;
+        if (ship.getSystem() != null && ship.getSystem().getId() != null) {
+            String sid = ship.getSystem().getId().toLowerCase(Locale.ROOT);
+            if (sid.contains("damper")) return true;
+        }
+        if (ship.getPhaseCloak() != null && ship.getPhaseCloak().getId() != null) {
+            String pid = ship.getPhaseCloak().getId().toLowerCase(Locale.ROOT);
+            if (pid.contains("damper")) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasFortressShieldSystem(ShipAPI ship) {
+        if (ship == null) return false;
+        if (ship.getSystem() != null && ship.getSystem().getId() != null) {
+            String sid = ship.getSystem().getId().toLowerCase(Locale.ROOT);
+            if (sid.contains("fortressshield")) return true;
+        }
+        return false;
+    }
+
     static float computeShipEffectiveHpInternal(ShipAPI ship, boolean maxOnly) {
-        if (ship == null) return 1000f;
+        return computeShipEffectiveHpComponents(ship, maxOnly, false)[2];
+    }
+
+    /**
+     * Returns {@code {structuralEhp, shieldOrPhaseEhp, totalEhp}} grounded in Starsector's real nonlinear armor DR
+     * ({@code hit / (hit + effArmor)} capped by {@code maxArmorDamageReduction}, honoring {@code AblativeArmor}),
+     * residual stripped-armor hull DR, detachable child armor plates ({@code Onslaught Mk.I}), and active defensive systems.
+     */
+    private static float[] computeShipEffectiveHpComponents(ShipAPI ship, boolean maxOnly, boolean bowArmorForAnvil) {
+        if (ship == null) return new float[]{1000f, 0f, 1000f};
         HullSize size = ship.getHullSize() != null ? ship.getHullSize() : HullSize.DESTROYER;
-        if (size == HullSize.FRIGATE
-                && (ship.isStationModule() || ship.getParentStation() != null)
-                && isStationOrModuleCombatUnit(ship)) {
+        boolean isStationElement = ship.isStation() || ship.isStationModule() || ship.getParentStation() != null;
+        if (size == HullSize.FRIGATE && (ship.isStationModule() || ship.getParentStation() != null)) {
             size = HullSize.CRUISER;
         }
 
@@ -3519,28 +4376,73 @@ public class BattlefieldFirepowerEvaluator {
             currHull = maxHull * (hullLevel > 0f ? hullLevel : 1.0f);
         }
 
-        // 2. Armor Effective HP (Armor Rating * Pool * Armor DR multiplier * remaining cell integrity)
+        // 2. Nonlinear Starsector Armor EHP + Residual Stripped-Armor Hull DR
+        com.fs.starfarer.api.combat.MutableShipStatsAPI mStats = ship.getMutableStats();
         com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
-        float armorRating = (grid != null && grid.getArmorRating() > 0f)
+        float rawArmor = (grid != null && grid.getArmorRating() > 0f)
                 ? grid.getArmorRating()
                 : ((ship.getHullSpec() != null && ship.getHullSpec().getArmorRating() > 0f)
                 ? ship.getHullSpec().getArmorRating()
                 : defaultArmor);
+        float effArmor = resolveEffectiveDrArmor(ship, mStats, rawArmor);
+        float minArmorFrac = resolveMinArmorFraction(ship, mStats);
+        float maxDr = resolveMaxArmorDamageReduction(mStats);
+
         float armorIntegrity = 1.0f;
         if (!maxOnly) {
-            ShipFirepowerRose cachedRose = (ship.getId() != null) ? rosesByShipId.get(ship.getId()) : null;
-            if (cachedRose != null && cachedRose.cachedFullArmorIntegrity > 0f
-                    && Math.abs(hullLevel - cachedRose.cachedPowerHull) < 0.04f) {
-                armorIntegrity = cachedRose.cachedFullArmorIntegrity;
+            if (bowArmorForAnvil) {
+                armorIntegrity = computeShipArmorIntegrityRatio(ship);
             } else {
-                armorIntegrity = computeFullGridArmorIntegrityUncached(ship);
-                if (cachedRose != null) {
-                    cachedRose.cachedFullArmorIntegrity = armorIntegrity;
+                ShipFirepowerRose cachedRose = (ship.getId() != null) ? rosesByShipId.get(ship.getId()) : null;
+                if (cachedRose != null && cachedRose.cachedFullArmorIntegrity > 0f
+                        && Math.abs(hullLevel - cachedRose.cachedPowerHull) < 0.04f) {
+                    armorIntegrity = cachedRose.cachedFullArmorIntegrity;
+                } else {
+                    armorIntegrity = computeFullGridArmorIntegrityUncached(ship);
+                    if (cachedRose != null) {
+                        cachedRose.cachedFullArmorIntegrity = armorIntegrity;
+                    }
                 }
             }
         }
-        float maxArmorEhp = armorRating * 7.5f * (1.0f + armorRating / 550f);
-        float armorEhp = maxOnly ? maxArmorEhp : (maxArmorEhp * armorIntegrity);
+        float hullEhp = computeResidualArmorHullEhp(currHull, effArmor, minArmorFrac, maxDr, armorIntegrity);
+        float armorEhp = computeArmorStripEhp(size, rawArmor, effArmor, minArmorFrac, maxDr, armorIntegrity);
+
+        // 2b. Detachable Child Armor / Weapon Modules on Mobile Warships (e.g. Onslaught Mk.I twin bow armor plates).
+        //     Excluded on orbital stations because syncAndGetStationBastionsForGroup aggregates station modules directly.
+        float childModuleStructuralEhp = 0f;
+        if (!isStationElement) {
+            List<ShipAPI> childMods = ship.getChildModulesCopy();
+            if (childMods != null && !childMods.isEmpty()) {
+                for (int i = 0, n = childMods.size(); i < n; i++) {
+                    ShipAPI cm = childMods.get(i);
+                    if (cm == null || (!maxOnly && (!cm.isAlive() || cm.isHulk() || cm.isExpired()))) continue;
+                    float cmMaxHull = cm.getMaxHitpoints() > 1f ? cm.getMaxHitpoints() : 6000f;
+                    float cmHull = maxOnly
+                            ? cmMaxHull
+                            : (cm.getHitpoints() > 1f ? Math.min(cmMaxHull, cm.getHitpoints()) : cmMaxHull * clampVal(cm.getHullLevel(), 0f, 1f));
+                    com.fs.starfarer.api.combat.ArmorGridAPI cmGrid = cm.getArmorGrid();
+                    float cmRawArmor = (cmGrid != null && cmGrid.getArmorRating() > 0f)
+                            ? cmGrid.getArmorRating()
+                            : ((cm.getHullSpec() != null && cm.getHullSpec().getArmorRating() > 0f)
+                            ? cm.getHullSpec().getArmorRating()
+                            : 800f);
+                    com.fs.starfarer.api.combat.MutableShipStatsAPI cmStats = cm.getMutableStats();
+                    float cmEffArmor = resolveEffectiveDrArmor(cm, cmStats, cmRawArmor);
+                    float cmMinFrac = resolveMinArmorFraction(cm, cmStats);
+                    float cmMaxDr = resolveMaxArmorDamageReduction(cmStats);
+                    float cmArmInt = maxOnly ? 1.0f : computeFullGridArmorIntegrityUncached(cm);
+                    float cmStruct = computeResidualArmorHullEhp(cmHull, cmEffArmor, cmMinFrac, cmMaxDr, cmArmInt)
+                            + computeArmorStripEhp(HullSize.DESTROYER, cmRawArmor, cmEffArmor, cmMinFrac, cmMaxDr, cmArmInt);
+                    childModuleStructuralEhp += cmStruct * 0.65f;
+                }
+            }
+        }
+
+        float structuralEhp = hullEhp + armorEhp + childModuleStructuralEhp;
+        if (hasDamperDefenseSystem(ship)) {
+            structuralEhp *= (size == HullSize.CAPITAL_SHIP || size == HullSize.CRUISER) ? 1.20f : 1.28f;
+        }
 
         // 3. Shield Effective HP (Flux Buffer after Weapon Soft-Flux Pressure + Hard-Flux Dissipation / Shield Eff * Arc)
         FluxTrackerAPI ft = ship.getFluxTracker();
@@ -3552,7 +4454,6 @@ public class BattlefieldFirepowerEvaluator {
                 ? Math.max(ft.getCurrFlux(), maxFlux * fluxLevel)
                 : (maxFlux * fluxLevel));
         boolean ovldOrVent = !maxOnly && ft != null && ft.isOverloadedOrVenting();
-        com.fs.starfarer.api.combat.MutableShipStatsAPI mStats = ship.getMutableStats();
         float diss = (mStats != null && mStats.getFluxDissipation() != null && mStats.getFluxDissipation().getModifiedValue() > 1f)
                 ? mStats.getFluxDissipation().getModifiedValue()
                 : ((ship.getHullSpec() != null && ship.getHullSpec().getFluxDissipation() > 1f)
@@ -3577,6 +4478,9 @@ public class BattlefieldFirepowerEvaluator {
                         : Math.max(0f, Math.min(maxFlux - currFlux, effectiveMaxPool * (1.0f - fluxLevel * 0.85f)));
                 float hardBleedPool = diss * hardDissFrac * 10.0f * (maxOnly ? 1.0f : (1.0f - fluxLevel * 0.35f));
                 shieldEhp = ((remFlux + hardBleedPool) / fluxPerDam) * arcFactor;
+                if (hasFortressShieldSystem(ship)) {
+                    shieldEhp *= 1.18f;
+                }
             }
         } else if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
             if (!ovldOrVent) {
@@ -3584,7 +4488,9 @@ public class BattlefieldFirepowerEvaluator {
                 boolean hasPhaseAnchor = ship.getVariant() != null && ship.getVariant().hasHullMod("phase_anchor");
                 shieldEhp = remFlux * (hasPhaseAnchor ? 1.45f : 1.15f);
             }
-        } else if (sh == null && ship.getHullSpec() == null && size != HullSize.FIGHTER) {
+        } else if (sh == null
+                && (ship.getHullSpec() == null || ship.getHullSpec().getShieldType() == null)
+                && size != HullSize.FIGHTER) {
             // Headless SimArena mock ship without explicit ShieldAPI mock: estimate baseline shield capacity from flux
             if (!ovldOrVent) {
                 float remFlux = Math.max(0f, maxFlux - currFlux);
@@ -3592,7 +4498,8 @@ public class BattlefieldFirepowerEvaluator {
             }
         }
 
-        return Math.max(100f, currHull + armorEhp + shieldEhp);
+        float totalEhp = Math.max(100f, structuralEhp + shieldEhp);
+        return new float[]{structuralEhp, shieldEhp, totalEhp};
     }
 
     private static float resolveCachedWeaponFluxPerSec(ShipAPI ship) {
@@ -3634,28 +4541,12 @@ public class BattlefieldFirepowerEvaluator {
         HullSize size = ship.getHullSize() != null ? ship.getHullSize() : HullSize.FRIGATE;
         if (size == HullSize.FIGHTER) return 200f;
 
-        float totalEhp = maxOnly ? computeShipMaxEffectiveHp(ship) : computeShipEffectiveHp(ship);
-        com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
-        float defaultArmor = (size == HullSize.CAPITAL_SHIP ? 1400f : (size == HullSize.CRUISER ? 900f : (size == HullSize.DESTROYER ? 550f : 300f)));
-        float armorRating = (grid != null && grid.getArmorRating() > 0f)
-                ? grid.getArmorRating()
-                : ((ship.getHullSpec() != null && ship.getHullSpec().getArmorRating() > 0f)
-                ? ship.getHullSpec().getArmorRating()
-                : defaultArmor);
-        float armorIntegrity = maxOnly ? 1.0f : computeShipArmorIntegrityRatio(ship);
-        float armorEhp = armorRating * 7.5f * (1.0f + armorRating / 550f) * armorIntegrity;
+        float[] comps = computeShipEffectiveHpComponents(ship, maxOnly, true);
+        float structuralEhp = comps[0];
+        float shieldEhp = comps[1];
 
-        float anvil;
-        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
-            // Phase ships cannot physically screen allies while phased; only structural hull + armor count as anvil mass
-            float maxHull = ship.getMaxHitpoints() > 1f ? ship.getMaxHitpoints() : 5000f;
-            float currHull = maxOnly ? maxHull : Math.min(maxHull, Math.max(100f, ship.getHitpoints() > 1f ? ship.getHitpoints() : maxHull * ship.getHullLevel()));
-            anvil = (currHull + armorEhp) * 0.55f;
-        } else {
-            // Extra weight on real armor DR so dreadnought bricks (Onslaught/Dominator) outrank thin-skinned cruisers/BCs
-            anvil = totalEhp + armorEhp * 0.25f;
-        }
         com.fs.starfarer.api.combat.ShipHullSpecAPI spec = ship.getHullSpec();
+        boolean isNonCombatCiv = false;
         if (spec != null && spec.getHints() != null) {
             java.util.EnumSet<com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints> hints = spec.getHints();
             boolean isCiv = hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.CIVILIAN)
@@ -3664,11 +4555,38 @@ public class BattlefieldFirepowerEvaluator {
                     || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.LINER)
                     || hints.contains(com.fs.starfarer.api.combat.ShipHullSpecAPI.ShipTypeHints.TRANSPORT);
             if (isCiv && !ShipCapabilityProfile.isCombatFreighterHull(spec)) {
-                anvil *= 0.15f;
+                isNonCombatCiv = true;
             }
         }
+
+        boolean shieldlessTank = isShieldlessArmorTank(ship);
+        float anvil;
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
+            // Phase ships cannot physically screen allies while phased; only structural hull + armor count as anvil mass
+            anvil = structuralEhp * 0.55f;
+        } else {
+            // Weight structural hull/armor above volatile shields so armored bricks hold the battle line
+            anvil = structuralEhp * 1.12f + shieldEhp * 0.90f;
+            if (shieldlessTank && !isNonCombatCiv) {
+                com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
+                float defaultArmor = (size == HullSize.CAPITAL_SHIP ? 1400f : (size == HullSize.CRUISER ? 900f : (size == HullSize.DESTROYER ? 550f : 300f)));
+                float rawArmor = (grid != null && grid.getArmorRating() > 0f)
+                        ? grid.getArmorRating()
+                        : ((spec != null && spec.getArmorRating() > 0f) ? spec.getArmorRating() : defaultArmor);
+                float effArmor = resolveEffectiveDrArmor(ship, ship.getMutableStats(), rawArmor);
+                if (effArmor >= 600f) {
+                    // Hard-flux overload immunity + dedicated weapon/system flux pool on heavily armored shieldless warships
+                    float ovlImmunityMult = 1.08f + 0.10f * clampVal((effArmor - 600f) / 1000f, 0f, 1.0f);
+                    anvil *= ovlImmunityMult;
+                }
+            }
+        }
+        if (isNonCombatCiv) {
+            anvil *= 0.15f;
+        }
         if (!maxOnly && ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
-            anvil *= 0.35f;
+            // Shieldless armor hulls venting soft weapon flux keep 100% physical armor DR while guns pause
+            anvil *= shieldlessTank ? 0.80f : 0.35f;
         }
         return Math.max(100f, anvil);
     }
@@ -3723,7 +4641,7 @@ public class BattlefieldFirepowerEvaluator {
             if (DivisionState.isShipUnable(s) && div.ableMemberCount >= 1) {
                 continue;
             }
-            float w = ShipCapabilityProfile.resolveShipFpStrength(s) * (s == div.flagship ? 1.35f : 1.0f);
+            float w = Math.max(1f, computeEffectiveShipCombatPower(s)) * (s == div.flagship ? 1.35f : 1.0f);
             boolean isStationElement = s.isStation() || s.isStationModule() || s.getParentStation() != null;
             boolean flamedOut = !isStationElement
                     && s.getEngineController() != null
@@ -3789,38 +4707,49 @@ public class BattlefieldFirepowerEvaluator {
             weightSum = 1f;
             minCoreSpeed = spd;
         }
-        float fpWeightedSpeed = weightedSpeedSum / weightSum;
-        div.turnAgilityRatio = clampVal(
-                totalFighterWings > 0 ? Math.max(0.62f, weightedAgilitySum / weightSum) : (weightedAgilitySum / weightSum),
-                0.18f,
-                1.0f);
-        div.forwardMobilityBurstRatio = clampVal(weightedBurstSum / weightSum, 0f, 0.26f);
-        if (minCoreSpeed == Float.MAX_VALUE) minCoreSpeed = fpWeightedSpeed;
-        if (totalFighterWings > 0) {
-            // Strike craft lift the division's operational Time floor so carrier divisions project Time via their wings
-            minCoreSpeed = Math.max(minCoreSpeed, fpWeightedSpeed * 0.78f);
-        }
-
-        // Mixed-speed weighting: 68% FP/flagship/wing-weighted mean + 32% slowest core member anchor
-        float targetSpeed = 0.68f * fpWeightedSpeed + 0.32f * minCoreSpeed;
-        if (div.weightedTimeSpeed <= 1f) {
-            div.weightedTimeSpeed = targetSpeed;
-        } else {
-            div.weightedTimeSpeed = div.weightedTimeSpeed * 0.65f + targetSpeed * 0.35f;
-        }
-
-        // Unencumbered Time radius over TIME_HORIZON_SECONDS (including strike-craft sortie projection)
+        boolean isStationBastion = isStationBastionDivision(div);
         float wScaleTime = CombatPhysicsProfile.getWeaponRangeScale(null);
         float mScaleTime = CombatPhysicsProfile.getMapScale(null);
         float fScaleTime = CombatPhysicsProfile.getFighterRangeScale(null);
-        float timeEnvScale = Math.max(1.0f, Math.max(mScaleTime, wScaleTime * 0.80f));
-        float wingTimeBonus = totalFighterWings > 0
-                ? Math.min(520f * Math.max(1.0f, fScaleTime * 0.55f), totalFighterWings * 95f * Math.max(1.0f, fScaleTime * 0.45f))
-                : 0f;
-        div.freeTimeRadius = clampVal(
-                div.weightedTimeSpeed * TIME_HORIZON_SECONDS + div.spreadRadius * 0.32f + wingTimeBonus,
-                850f,
-                3900f * timeEnvScale);
+        if (isStationBastion) {
+            // Immobile orbital bastions have strictly Time = 0 (zero hull translation/maneuver radius)
+            div.weightedTimeSpeed = 0f;
+            div.freeTimeRadius = 0f;
+            div.effectiveTimeRadius = 0f;
+            div.timeFreedomFactor = 0f;
+            div.turnAgilityRatio = 0f;
+            div.forwardMobilityBurstRatio = 0f;
+        } else {
+            float fpWeightedSpeed = weightedSpeedSum / weightSum;
+            div.turnAgilityRatio = clampVal(
+                    totalFighterWings > 0 ? Math.max(0.62f, weightedAgilitySum / weightSum) : (weightedAgilitySum / weightSum),
+                    0.18f,
+                    1.0f);
+            div.forwardMobilityBurstRatio = clampVal(weightedBurstSum / weightSum, 0f, 0.26f);
+            if (minCoreSpeed == Float.MAX_VALUE) minCoreSpeed = fpWeightedSpeed;
+            if (totalFighterWings > 0) {
+                // Strike craft lift the division's operational Time floor so carrier divisions project Time via their wings
+                minCoreSpeed = Math.max(minCoreSpeed, fpWeightedSpeed * 0.78f);
+            }
+
+            // Mixed-speed weighting: 68% FP/flagship/wing-weighted mean + 32% slowest core member anchor
+            float targetSpeed = 0.68f * fpWeightedSpeed + 0.32f * minCoreSpeed;
+            if (div.weightedTimeSpeed <= 1f) {
+                div.weightedTimeSpeed = targetSpeed;
+            } else {
+                div.weightedTimeSpeed = div.weightedTimeSpeed * 0.65f + targetSpeed * 0.35f;
+            }
+
+            // Unencumbered Time radius over TIME_HORIZON_SECONDS (including strike-craft sortie projection)
+            float timeEnvScale = Math.max(1.0f, Math.max(mScaleTime, wScaleTime * 0.80f));
+            float wingTimeBonus = totalFighterWings > 0
+                    ? Math.min(520f * Math.max(1.0f, fScaleTime * 0.55f), totalFighterWings * 95f * Math.max(1.0f, fScaleTime * 0.45f))
+                    : 0f;
+            div.freeTimeRadius = clampVal(
+                    div.weightedTimeSpeed * TIME_HORIZON_SECONDS + div.spreadRadius * 0.32f + wingTimeBonus,
+                    850f,
+                    3900f * timeEnvScale);
+        }
 
         // Effective HP (Shield HP + Armor HP + Hull HP) & Combat Readiness for the 'Space' Domain:
         // Glass-cannon hulls (e.g. Hammerheads/Sunders) or divisions with depleted shields/armor/hull project less
@@ -3831,18 +4760,19 @@ public class BattlefieldFirepowerEvaluator {
         div.anvilDurability = Math.max(100f, totalCurrAnvil);
         div.maxAnvilDurability = Math.max(div.anvilDurability, totalMaxAnvil);
 
+        float liveDivTsf = Math.max(2f, div.getLiveTsfPower());
         float ehpEquivalentStrength = div.totalEffectiveHp / 1600f;
-        float ehpDensityRatio = ehpEquivalentStrength / Math.max(4f, div.totalFpStrength);
+        float ehpDensityRatio = ehpEquivalentStrength / Math.max(4f, liveDivTsf);
         boolean isIndepOrUnassigned = (div.id != null
                 && (div.id.startsWith("indep_ship_") || div.id.startsWith("unassigned_")));
         // Force Mass Scale: differentiates an independent single frigate/destroyer from an organized multi-ship or capital division
         float forceMassScale = isIndepOrUnassigned
                 ? clampVal(
-                        0.72f + 0.28f * (float) Math.sqrt(clampVal(div.totalFpStrength / 26f, 0.14f, 1.50f)),
+                        0.72f + 0.28f * (float) Math.sqrt(clampVal(liveDivTsf / 26f, 0.14f, 1.50f)),
                         0.74f,
                         1.08f)
                 : clampVal(
-                        0.96f + 0.08f * (float) Math.sqrt(clampVal(div.totalFpStrength / 36f, 0.25f, 2.25f)),
+                        0.96f + 0.08f * (float) Math.sqrt(clampVal(liveDivTsf / 36f, 0.25f, 2.25f)),
                         1.00f,
                         1.14f);
         float ehpRadiusFactor = clampVal(
@@ -3870,16 +4800,20 @@ public class BattlefieldFirepowerEvaluator {
         float fScale = CombatPhysicsProfile.getFighterRangeScale(null);
         float wingInnerBonus = 0f;
         float wingDomBonus = Math.min(340f * Math.max(1.0f, fScale * 0.60f), totalFighterWings * 60f * readiness);
-        float minInnerFloor = (isIndepOrUnassigned && div.totalFpStrength < 20f) ? 240f : 380f;
+        float minInnerFloor = isStationBastion
+                ? Math.max(460f, div.spreadRadius * 0.90f)
+                : ((isIndepOrUnassigned && liveDivTsf < 20f) ? 240f : 380f);
+        float stationSpreadTerm = isStationBastion ? (div.spreadRadius * 0.88f) : (div.spreadRadius * 0.55f);
         div.spaceInnerRadius = clampVal(
-                (div.spreadRadius * 0.55f + Math.min(900f * wScale, coreHullEngageRange * 0.50f)) * ehpRadiusFactor + wingInnerBonus,
+                (stationSpreadTerm + Math.min(900f * wScale, coreHullEngageRange * 0.50f)) * ehpRadiusFactor + wingInnerBonus,
                 minInnerFloor,
-                1520f * wScale);
+                1720f * wScale);
+        float domSpreadTerm = isStationBastion ? (div.spreadRadius * 0.92f) : (div.spreadRadius * 0.72f);
         div.spaceDominatedRadius = clampVal(
-                (div.spreadRadius * 0.72f + effRange * (0.84f + 0.22f * readiness)) * ehpRadiusFactor + wingDomBonus,
+                (domSpreadTerm + effRange * (0.84f + 0.22f * readiness)) * ehpRadiusFactor + wingDomBonus,
                 div.spaceInnerRadius + 220f,
-                2680f * Math.max(wScale, fScale * 0.70f));
-        float effectiveSpaceMass = 0.38f * div.totalFpStrength + 0.62f * ehpEquivalentStrength;
+                2880f * Math.max(wScale, fScale * 0.70f));
+        float effectiveSpaceMass = 0.38f * liveDivTsf + 0.62f * ehpEquivalentStrength;
         float unableDiscount = div.isUnableDivision
                 ? 0.22f
                 : Math.max(0.25f, 1.0f - 0.72f * div.retreatingFraction);
@@ -3892,16 +4826,27 @@ public class BattlefieldFirepowerEvaluator {
         }
 
         // Default effectiveTimeRadius & spacePotentialRadius before cross-group engagement reduction
-        if (div.effectiveTimeRadius <= 1f) {
-            div.timeFreedomFactor = 1.0f - clampVal(div.engagementLevel, 0f, 0.82f);
-            div.effectiveTimeRadius = div.freeTimeRadius * div.timeFreedomFactor;
+        if (isStationBastion) {
+            div.timeFreedomFactor = 0f;
+            div.effectiveTimeRadius = 0f;
+            float wingSortiePot = totalFighterWings > 0
+                    ? Math.min(680f * Math.max(1.0f, fScale * 0.65f), Math.max(220f, avgWingReach * 0.28f))
+                    : 0f;
+            div.spacePotentialRadius = div.spaceDominatedRadius + wingSortiePot;
+            java.util.Arrays.fill(div.directionalTimeRadii, 0f);
+            div.directionalTimeInitialized = true;
+        } else {
+            if (div.effectiveTimeRadius <= 1f) {
+                div.timeFreedomFactor = 1.0f - clampVal(div.engagementLevel, 0f, 0.82f);
+                div.effectiveTimeRadius = div.freeTimeRadius * div.timeFreedomFactor;
+            }
+            float fpScale = clampVal((float) Math.sqrt(liveDivTsf / 38f), 0.55f, 1.35f) * unableDiscount;
+            float potEnvScale = Math.max(1.0f, Math.max(wScale, Math.max(mScaleTime, fScale * 0.70f)));
+            div.spacePotentialRadius = clampVal(
+                    div.spaceDominatedRadius + div.effectiveTimeRadius * 0.42f * fpScale,
+                    div.spaceDominatedRadius + 180f * Math.max(1.0f, wScale * 0.65f),
+                    Math.max(div.spaceDominatedRadius + 320f, 4100f * potEnvScale));
         }
-        float fpScale = clampVal((float) Math.sqrt(div.totalFpStrength / 38f), 0.55f, 1.35f) * unableDiscount;
-        float potEnvScale = Math.max(1.0f, Math.max(wScale, Math.max(mScaleTime, fScale * 0.70f)));
-        div.spacePotentialRadius = clampVal(
-                div.spaceDominatedRadius + div.effectiveTimeRadius * 0.42f * fpScale,
-                div.spaceDominatedRadius + 180f * Math.max(1.0f, wScale * 0.65f),
-                Math.max(div.spaceDominatedRadius + 320f, 4100f * potEnvScale));
         if (!div.directionalSpaceInitialized) {
             for (int s = 0; s < DivisionState.TIME_DIRECTIONS; s++) {
                 div.directionalSpaceInnerRadii[s] = div.spaceInnerRadius;
@@ -3974,6 +4919,7 @@ public class BattlefieldFirepowerEvaluator {
                 bastion.activeFormation = PermanentDivisionManager.DivisionFormation.CIRCLE;
                 stationBastionsByShipId.put(key, bastion);
             }
+            bastion.isAlliedDivision = group.isAlliedAi || st.isAlly();
             bastion.useConvergence = group.useConvergence || DivisionOtcCommandManager.isAlphaCoreControlledShip(st);
             bastion.flagship = st;
             bastion.members.clear();
@@ -4025,10 +4971,9 @@ public class BattlefieldFirepowerEvaluator {
                     if (d > maxSpread) maxSpread = d;
                 }
                 boolean armedOrCarrierMod = hasAnyUsableCombatWeapon(m) || m.getNumFighterBays() > 0;
-                float fp = ShipCapabilityProfile.resolveShipFpStrength(m);
-                if (m == st || armedOrCarrierMod) {
-                    totalFp += fp;
-                    totalEhp += computeShipEffectiveHp(m);
+                totalEhp += computeShipEffectiveHp(m);
+                if (armedOrCarrierMod || (m == st && bastion.members.size() == 1)) {
+                    totalFp += computeEffectiveShipCombatPower(m);
                 }
                 fluxSum += m.getFluxLevel();
                 hullSum += m.getHullLevel();
@@ -4052,7 +4997,7 @@ public class BattlefieldFirepowerEvaluator {
                 }
             }
             bastion.spreadRadius = clampVal(maxSpread, 240f, 850f);
-            bastion.totalFpStrength = Math.max(36f, totalFp);
+            bastion.tsfCombatPower = Math.max(36f, totalFp);
             bastion.totalEffectiveHp = Math.max(8000f, totalEhp);
             bastion.effectiveHpRatio = (combatModCount > 0)
                     ? (combatModHullSum / combatModCount)
@@ -4072,14 +5017,13 @@ public class BattlefieldFirepowerEvaluator {
             bastion.isUnableDivision = false;
             bastion.retreatingFraction = 0f;
 
-            PointFirepowerEval eval = evaluatePoint(engine, group.side, stLoc,
-                    Math.max(250f, CombatPhysicsProfile.resolvePhysicalHullRadius(st)));
+            float bastionShieldArc = computeDivisionAvgShieldArc(bastion);
+            PointFirepowerEval eval = evaluatePoint(engine, group.side, stLoc, bastionShieldArc);
             bastion.incomingShortDotThreat = eval.incomingShortDot;
             bastion.crossfireCordonIndex = eval.cordonIndex;
 
-            if (bastion.freeTimeRadius <= 1f || !bastion.tsfcKeyframesInitialized) {
-                updateDivisionBaseTimeSpace(bastion);
-            }
+            updateDivisionFirepowerTelemetry(engine, bastion);
+            updateDivisionBaseTimeSpace(bastion);
             bastions.add(bastion);
         }
         cachedStationBastionsByGroup.put(group, bastions);
@@ -4175,6 +5119,7 @@ public class BattlefieldFirepowerEvaluator {
                 unit.activeFormation = PermanentDivisionManager.DivisionFormation.LINE_ABREAST;
                 independentShipUnitsByShipId.put(shipId, unit);
             }
+            unit.isAlliedDivision = group.isAlliedAi || s.isAlly();
             unit.useConvergence = group.useConvergence || DivisionOtcCommandManager.isAlphaCoreControlledShip(s);
             unit.flagship = s;
             unit.members.clear();
@@ -4196,7 +5141,7 @@ public class BattlefieldFirepowerEvaluator {
             float physColRad = CombatPhysicsProfile.resolvePhysicalHullRadius(s);
             float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
             unit.spreadRadius = Math.max(35f, physColRad * 0.45f);
-            unit.totalFpStrength = Math.max(4f, ShipCapabilityProfile.resolveShipFpStrength(s));
+            unit.tsfCombatPower = Math.max(4f, computeEffectiveShipCombatPower(s));
             unit.totalEffectiveHp = Math.max(200f, computeShipEffectiveHp(s));
             unit.maxEffectiveHp = Math.max(unit.totalEffectiveHp, computeShipMaxEffectiveHp(s));
             unit.effectiveHpRatio = clampVal(unit.totalEffectiveHp / Math.max(1f, unit.maxEffectiveHp), 0.18f, 1.0f);
@@ -4370,7 +5315,7 @@ public class BattlefieldFirepowerEvaluator {
                 if (d.id == null || (!d.id.startsWith("unassigned_") && !d.id.startsWith("indep_ship_"))) {
                     activeDivsTotal++;
                 }
-                if (d.freeTimeRadius <= 1f) {
+                if ((!isStationBastionDivision(d) && d.freeTimeRadius <= 1f) || d.spaceDominatedRadius <= 1f) {
                     updateDivisionBaseTimeSpace(d);
                 }
             }
@@ -4381,7 +5326,7 @@ public class BattlefieldFirepowerEvaluator {
                 if (e.id == null || (!e.id.startsWith("unassigned_") && !e.id.startsWith("indep_ship_"))) {
                     activeDivsTotal++;
                 }
-                if (e.freeTimeRadius <= 1f) {
+                if ((!isStationBastionDivision(e) && e.freeTimeRadius <= 1f) || e.spaceDominatedRadius <= 1f) {
                     updateDivisionBaseTimeSpace(e);
                 }
             }
@@ -4447,10 +5392,12 @@ public class BattlefieldFirepowerEvaluator {
             div.edgeProximityPinch = computeEdgeProximityPinch(engine, div.centroid, div.freeTimeRadius);
 
             // 3. Engagement Level = function of Enemy Space overlap + Enemy Firepower overlap + close flux load + map-edge pinch
-            float refStrength = Math.max(16f, div.totalFpStrength * 1.25f);
+            float divLiveTsf = Math.max(2f, div.getLiveTsfPower());
+            float refStrength = Math.max(16f, divLiveTsf * 1.25f);
             float spaceEngagement = clampVal(enemySpaceOverlap / refStrength, 0f, 0.62f);
+            float ehpDrainDenom = Math.max(160f, Math.max(divLiveTsf * 15f, div.totalEffectiveHp * 0.0085f));
             float firepowerEngagement = clampVal(
-                    (div.incomingShortDotThreat / Math.max(160f, div.totalFpStrength * 15f)) * 0.45f
+                    (div.incomingShortDotThreat / ehpDrainDenom) * 0.45f
                             + div.crossfireCordonIndex * 0.36f,
                     0f,
                     0.62f);
@@ -4472,22 +5419,30 @@ public class BattlefieldFirepowerEvaluator {
             } else {
                 div.engagementLevel = div.engagementLevel * 0.60f + rawEngagement * 0.40f;
             }
-            div.timeFreedomFactor = 1.0f - clampVal(div.engagementLevel, 0f, 0.85f);
-            div.effectiveTimeRadius = div.freeTimeRadius * div.timeFreedomFactor;
+            boolean isStationBastion = isStationBastionDivision(div);
+            if (isStationBastion) {
+                div.timeFreedomFactor = 0f;
+                div.effectiveTimeRadius = 0f;
+                // Keep any strike-craft sortie extension computed in updateDivisionBaseTimeSpace; 0 maneuver halo if wingless
+                div.spacePotentialRadius = Math.max(div.spaceDominatedRadius, div.spacePotentialRadius);
+            } else {
+                div.timeFreedomFactor = 1.0f - clampVal(div.engagementLevel, 0f, 0.85f);
+                div.effectiveTimeRadius = div.freeTimeRadius * div.timeFreedomFactor;
 
-            // 4. Space Potential Radius is a function of effective Time and Firepower
-            float unableDiscount = div.isUnableDivision
-                    ? 0.22f
-                    : Math.max(0.25f, 1.0f - 0.72f * div.retreatingFraction);
-            float fpScale = clampVal((float) Math.sqrt(div.totalFpStrength / 38f), 0.55f, 1.35f) * unableDiscount;
-            float wScalePot = CombatPhysicsProfile.getWeaponRangeScale(engine);
-            float mScalePot = CombatPhysicsProfile.getMapScale(engine);
-            float fScalePot = CombatPhysicsProfile.getFighterRangeScale(engine);
-            float potScale = Math.max(1.0f, Math.max(wScalePot, Math.max(mScalePot, fScalePot * 0.70f)));
-            div.spacePotentialRadius = clampVal(
-                    div.spaceDominatedRadius + div.effectiveTimeRadius * 0.42f * fpScale,
-                    div.spaceDominatedRadius + 180f * Math.max(1.0f, wScalePot * 0.65f),
-                    Math.max(div.spaceDominatedRadius + 320f, 4100f * potScale));
+                // 4. Space Potential Radius is a function of effective Time and Firepower
+                float unableDiscount = div.isUnableDivision
+                        ? 0.22f
+                        : Math.max(0.25f, 1.0f - 0.72f * div.retreatingFraction);
+                float fpScale = clampVal((float) Math.sqrt(divLiveTsf / 38f), 0.55f, 1.35f) * unableDiscount;
+                float wScalePot = CombatPhysicsProfile.getWeaponRangeScale(engine);
+                float mScalePot = CombatPhysicsProfile.getMapScale(engine);
+                float fScalePot = CombatPhysicsProfile.getFighterRangeScale(engine);
+                float potScale = Math.max(1.0f, Math.max(wScalePot, Math.max(mScalePot, fScalePot * 0.70f)));
+                div.spacePotentialRadius = clampVal(
+                        div.spaceDominatedRadius + div.effectiveTimeRadius * 0.42f * fpScale,
+                        div.spaceDominatedRadius + 180f * Math.max(1.0f, wScalePot * 0.65f),
+                        Math.max(div.spaceDominatedRadius + 320f, 4100f * potScale));
+            }
 
             // 4b. Directional Engagement Pinch across 24 polar sectors (15 deg each):
             //     A division engaged on a given bearing is strongly pinched in the direction of enemy contact,
@@ -4501,15 +5456,15 @@ public class BattlefieldFirepowerEvaluator {
 
             // 5. Strongpoint vs Weak Point classification (S1):
             //    Orbital stations are anchored fortress strongpoints.
-            //    A healthy, unengaged fast flanker detachment (totalFpStrength <= 32f) screening an open flank is NOT
+            //    A healthy, unengaged fast flanker detachment (live TSF <= 32f) screening an open flank is NOT
             //    a Weak Point unless enemies are actually pressing its Space/Firepower envelope, pinching it against
             //    a map edge, or fast enough within Time reach to run it down!
-            boolean isStationBastion = (div.flagship != null && div.flagship.isStation());
+            // isStationBastion already resolved above
             div.isStrongpoint = isStationBastion
                     ? (div.avgFluxLevel < 0.78f)
-                    : ((friendlySupport >= Math.max(24f, div.totalFpStrength * 0.58f)) && div.avgFluxLevel < 0.62f);
+                    : ((friendlySupport >= Math.max(24f, divLiveTsf * 0.58f)) && div.avgFluxLevel < 0.62f);
             boolean catchableOrPressuredLightDetachment = false;
-            if (div.totalFpStrength <= 32f) {
+            if (divLiveTsf <= 32f) {
                 if (enemySpaceOverlap > 4.5f
                         || div.incomingShortDotThreat > 45f
                         || div.edgeProximityPinch >= 0.35f) {
@@ -4523,7 +5478,7 @@ public class BattlefieldFirepowerEvaluator {
                         float d = distance(div.centroid, ePos);
                         if (d <= Math.max(1850f, eDiv.freeTimeRadius * 1.15f)
                                 && eDiv.weightedTimeSpeed >= div.weightedTimeSpeed * 0.88f
-                                && eDiv.totalFpStrength >= div.totalFpStrength * 0.90f) {
+                                && eDiv.getLiveTsfPower() >= divLiveTsf * 0.90f) {
                             catchableOrPressuredLightDetachment = true;
                             break;
                         }
@@ -4571,7 +5526,7 @@ public class BattlefieldFirepowerEvaluator {
                     float dx = cand.centroid.x - div.centroid.x;
                     float dy = cand.centroid.y - div.centroid.y;
                     float dist = (float) Math.hypot(dx, dy);
-                    float score = Math.max(4f, cand.totalFpStrength) / Math.max(400f, dist);
+                    float score = Math.max(4f, cand.getLiveTsfPower()) / Math.max(400f, dist);
                     if (directTarget != null && cand.members.contains(directTarget)) {
                         score *= 3.0f;
                     }
@@ -4772,7 +5727,8 @@ public class BattlefieldFirepowerEvaluator {
             BattleGroupState enemyGroup) {
         return ((playerGroup != null ? playerGroup.divisions.size() : 0) << 16)
                 ^ ((alliedAiGroup != null ? alliedAiGroup.divisions.size() : 0) << 8)
-                ^ (enemyGroup != null ? enemyGroup.divisions.size() : 0);
+                ^ (enemyGroup != null ? enemyGroup.divisions.size() : 0)
+                ^ (stationBastionsByShipId.size() << 24);
     }
 
     /**
@@ -4974,6 +5930,7 @@ public class BattlefieldFirepowerEvaluator {
     }
 
     private static void refreshDivisionLiveKinematicsForTsfcTick(DivisionState div) {
+        if (isStationBastionDivision(div)) return;
         List<ShipAPI> alive = div.getAliveMembers();
         if (alive.isEmpty()) return;
         float cx = 0f;
@@ -4988,7 +5945,7 @@ public class BattlefieldFirepowerEvaluator {
             ShipAPI s = alive.get(i);
             if (s == null || s.getLocation() == null) continue;
             if (div.detachedStragglerIds.contains(s.getId()) && div.coreMemberCount >= 1) continue;
-            float baseW = Math.max(1f, ShipCapabilityProfile.resolveShipFpStrength(s));
+            float baseW = Math.max(1f, computeIntrinsicShipTsfMass(s));
             float w = (DivisionState.isShipUnable(s) && div.ableMemberCount > 0) ? (baseW * 0.12f) : baseW;
             cx += s.getLocation().x * w;
             cy += s.getLocation().y * w;
@@ -5043,6 +6000,12 @@ public class BattlefieldFirepowerEvaluator {
             float fluxEngagement) {
         if (div == null) return;
         int nDirs = DivisionState.TIME_DIRECTIONS;
+        if (isStationBastionDivision(div) || div.freeTimeRadius <= 1f) {
+            java.util.Arrays.fill(div.directionalTimeRadii, 0f);
+            java.util.Arrays.fill(div.directionalEngagement, div.engagementLevel);
+            div.directionalTimeInitialized = true;
+            return;
+        }
         float freeR = Math.max(200f, div.freeTimeRadius);
         float[] rawDirEng = new float[nDirs];
 
@@ -5364,6 +6327,8 @@ public class BattlefieldFirepowerEvaluator {
         ShipFirepowerRose[] mRoses = new ShipFirepowerRose[aliveCap];
         float[] mFpWeights = new float[aliveCap];
         // Directional shield defense arrays (S2): 0 = mock/neutral, 1 = FRONT shield, 2 = OMNI/PHASE, 3 = unshielded armor
+        boolean isStationBastion = isStationBastionDivision(div);
+        float[] mColRad = new float[aliveCap];
         int[] mDefMode = new int[aliveCap];
         float[] mShieldFacingDeg = new float[aliveCap];
         float[] mShieldHalfArc = new float[aliveCap];
@@ -5376,8 +6341,14 @@ public class BattlefieldFirepowerEvaluator {
                 mRelX[mCount] = m.getLocation().x - div.centroid.x;
                 mRelY[mCount] = m.getLocation().y - div.centroid.y;
             }
-            float mW = ShipCapabilityProfile.resolveShipFpStrength(m);
-            mDefWeight[mCount] = mW;
+            mColRad[mCount] = isStationBastion ? Math.max(0f, m.getCollisionRadius() * 0.75f) : 0f;
+            float mW = Math.max(1f, computeEffectiveShipCombatPower(m));
+            if (isStationBastion) {
+                float ehpW = Math.max(1f, computeShipEffectiveHp(m) / 1550f);
+                mDefWeight[mCount] = (m == div.flagship && aliveCap > 1) ? (ehpW * 0.25f) : ehpW;
+            } else {
+                mDefWeight[mCount] = mW;
+            }
             ShieldAPI sh = m.getShield();
             boolean ovl = m.getFluxTracker() != null && m.getFluxTracker().isOverloadedOrVenting();
             if (sh != null && sh.getType() == ShieldAPI.ShieldType.FRONT && sh.getArc() > 0f && !ovl) {
@@ -5523,7 +6494,7 @@ public class BattlefieldFirepowerEvaluator {
                     break;
                 }
                 default:
-                    formShape = 0.95f + 0.09f * cosFwd;
+                    formShape = isStationBastion ? 1.0f : (0.95f + 0.09f * cosFwd);
                     break;
             }
 
@@ -5535,7 +6506,7 @@ public class BattlefieldFirepowerEvaluator {
             float defFactorSum = 0f;
             float defWeightSum = 0f;
             for (int mIdx = 0; mIdx < mCount; mIdx++) {
-                float proj = mRelX[mIdx] * ux + mRelY[mIdx] * uy;
+                float proj = mRelX[mIdx] * ux + mRelY[mIdx] * uy + mColRad[mIdx];
                 if (proj > maxMemberProj) {
                     maxMemberProj = proj;
                 }
@@ -5574,8 +6545,9 @@ public class BattlefieldFirepowerEvaluator {
             }
             float sectorDefenseFactor = (defWeightSum > 0f) ? (defFactorSum / defWeightSum) : 1.0f;
             float memberReachBoost = clampVal(maxMemberProj / Math.max(350f, baseInner), 0f, 0.22f);
-            float memberSpanOffset = (aliveCap > 1 && div.spreadRadius > 1f)
-                    ? clampVal(Math.min(maxMemberProj * 0.55f, div.spreadRadius * 0.85f), 0f, 480f)
+            float spanCap = isStationBastion ? 850f : 480f;
+            float memberSpanOffset = ((aliveCap > 1 || isStationBastion) && div.spreadRadius > 1f)
+                    ? clampVal(Math.min(maxMemberProj * (isStationBastion ? 0.78f : 0.55f), div.spreadRadius * 0.92f), 0f, spanCap)
                     : 0f;
             float weaponArcFactor = (roseWeightSum > 0f) ? (roseReachSum / roseWeightSum) : 1.0f;
             float sectorFirepowerRange = (roseWeightSum > 0f)
@@ -5632,11 +6604,13 @@ public class BattlefieldFirepowerEvaluator {
 
             // Couple Potential Space to directional Time freedom in this sector so pinned sectors cannot project Potential Space
             float dirTimeR = div.directionalTimeInitialized ? div.directionalTimeRadii[s] : div.effectiveTimeRadius;
-            float timeRatio = clampVal(dirTimeR / Math.max(250f, div.freeTimeRadius), 0.20f, 1.05f);
+            float timeRatio = isStationBastion ? 1.0f : clampVal(dirTimeR / Math.max(250f, div.freeTimeRadius), 0.20f, 1.05f);
 
             float secIn = (baseInner * sectorAnisotropy + memberSpanOffset * 0.72f) * innerPinchMult;
             float secDom = Math.max(secIn + 110f, (baseDom * sectorAnisotropy + memberSpanOffset) * netPinchMult);
-            float secPot = Math.max(secDom + 110f, secDom + (basePot - baseDom) * sectorAnisotropy * netPinchMult * (0.45f + 0.55f * timeRatio));
+            float secPot = (isStationBastion && basePot <= baseDom + 15f)
+                    ? secDom
+                    : Math.max(secDom + 110f, secDom + (basePot - baseDom) * sectorAnisotropy * netPinchMult * (0.45f + 0.55f * timeRatio));
 
             rawIn[s] = secIn;
             rawDom[s] = secDom;
@@ -5879,7 +6853,7 @@ public class BattlefieldFirepowerEvaluator {
      * (0 = East/+X, 90 = North/+Y, 180 = West/-X, 270 = South/-Y).
      */
     public static float getDirectionalTimeRadius(DivisionState div, float worldAngleDeg) {
-        if (div == null) return 0f;
+        if (div == null || isStationBastionDivision(div)) return 0f;
         if (!div.directionalTimeInitialized) {
             return Math.max(100f, div.effectiveTimeRadius > 1f ? div.effectiveTimeRadius : div.freeTimeRadius);
         }
@@ -6226,7 +7200,7 @@ public class BattlefieldFirepowerEvaluator {
                     } else {
                         angleBonus = 0.08f; // Narrow lane-stacked bearing
                     }
-                    float peerMassScale = Math.min(1.15f, Math.max(0.35f, peer.totalFpStrength / 26f));
+                    float peerMassScale = Math.min(1.15f, Math.max(0.35f, peer.getLiveTsfPower() / 26f));
                     pincerSynergy += angleBonus * arrivalSync * peerMassScale;
                 }
             }
@@ -6236,7 +7210,7 @@ public class BattlefieldFirepowerEvaluator {
         // Monotonic Reachability Gate: targets inside our directional Time + weapon/sortie horizon score up to 2.7x higher
         // than unreachable rearward divisions 3,200u away!
         float reachabilityGate = 0.38f + timeCoincidence * 0.68f;
-        float visFp = OtcAI.getVisibleFpForSide(engine, myDiv.side, enemyDiv);
+        float visFp = OtcAI.getVisibleTsfPowerForSide(engine, myDiv.side, enemyDiv);
         DivisionArchetype myArch = myDiv.archetype;
         DivisionArchetype enemyArch = enemyDiv.archetype;
         boolean enemyIsLightScreen = visFp < 22f
@@ -6292,6 +7266,41 @@ public class BattlefieldFirepowerEvaluator {
     }
 
     /**
+     * Spec 01 C2-INV-15 & Spec 02 SC-INV-10: Evaluates directional + umbrella PD & Hybrid anti-air/anti-missile
+     * saturation around {@code targetEnemyDiv} as seen from {@code attackerRefPos}.
+     * Combines visible member {@link ShipFirepowerRose} directional PD/Hybrid power along the approach bearing
+     * with reach bonuses, discounted when hulls are overloaded/venting or high-flux.
+     */
+    public static float evaluateEnemyDivisionAntiAirSaturation(
+            CombatEngineAPI engine,
+            int observerSide,
+            DivisionState targetEnemyDiv,
+            Vector2f attackerRefPos) {
+        if (targetEnemyDiv == null) return 0f;
+        float aaScore = 0f;
+        List<ShipAPI> visMembers = targetEnemyDiv.getAliveMembers();
+        for (int i = 0; i < visMembers.size(); i++) {
+            ShipAPI s = visMembers.get(i);
+            if (s == null || s.getLocation() == null || !OtcAI.isShipVisibleToSide(engine, observerSide, s)) continue;
+            ShipFirepowerRose rose = getShipRose(s);
+            if (rose == null || !rose.initialized) continue;
+            if (s.getFluxTracker() != null && s.getFluxTracker().isOverloadedOrVenting()) continue;
+            float bearFromEnemy = (attackerRefPos != null)
+                    ? normalizeAngle360((float) Math.toDegrees(
+                            Math.atan2(attackerRefPos.y - s.getLocation().y, attackerRefPos.x - s.getLocation().x)))
+                    : rose.smoothedFacingDeg;
+            float dirPd = rose.samplePdAtWorldAngle(bearFromEnemy);
+            float dirHyb = rose.sampleHybridAtWorldAngle(bearFromEnemy);
+            float reachBonus = Math.max(0f, Math.max(rose.maxPdRange, rose.maxHybridRange) - 550f) * 0.08f;
+            float fluxDisc = (s.getFluxTracker() != null)
+                    ? clampVal(1.05f - 0.55f * s.getFluxTracker().getFluxLevel(), 0.45f, 1.0f)
+                    : 1.0f;
+            aaScore += (dirPd * 0.90f + dirHyb * 1.15f + reachBonus) * fluxDisc;
+        }
+        return aaScore;
+    }
+
+    /**
      * Phase-locked station optimizer used when Convergence decision-making is active (non-human fleets or
      * Alpha Core-commanded flagships):
      *  - Evaluates candidate points against predicted target position at arrival time (t + tau),
@@ -6323,11 +7332,36 @@ public class BattlefieldFirepowerEvaluator {
                     ? (activeEnemyGroupRef != null ? activeEnemyGroupRef : activeSide1OpposingViewRef)
                     : (activePlayerGroupRef != null ? activePlayerGroupRef : activeAlliedGroupRef);
         }
-        float dx = preferredPos.x - arcCenter.x;
-        float dy = preferredPos.y - arcCenter.y;
+        // Spec 01 C2-INV-15: Anchor Convergence station optimization on bounded velocity-extrapolated
+        // convergenceFocalPoint when targetEnemyDiv is actively translating (>= 28 su/s).
+        Vector2f effArcCenter = arcCenter;
+        Vector2f effPreferredPos = preferredPos;
+        if (targetEnemyDiv != null && targetEnemyDiv.velocity != null) {
+            float tgtSpeed = (float) Math.hypot(targetEnemyDiv.velocity.x, targetEnemyDiv.velocity.y);
+            if (tgtSpeed >= 28f
+                    && (Math.abs(myDiv.convergenceFocalPoint.x) > 1f || Math.abs(myDiv.convergenceFocalPoint.y) > 1f)
+                    && (targetEnemyDiv == myDiv.targetEnemyDivision
+                    || (myGroup != null && targetEnemyDiv == myGroup.primaryThreatEnemyDivision))) {
+                float rScaleLead = CombatPhysicsProfile.getWeaponRangeScale(engine);
+                float fdx = myDiv.convergenceFocalPoint.x - arcCenter.x;
+                float fdy = myDiv.convergenceFocalPoint.y - arcCenter.y;
+                float fLen = (float) Math.hypot(fdx, fdy);
+                if (fLen > 12f && fLen <= 980f * rScaleLead) {
+                    float maxLead = 320f * rScaleLead;
+                    float blendLen = Math.min(maxLead, fLen * 0.38f);
+                    float lx = (fdx / fLen) * blendLen;
+                    float ly = (fdy / fLen) * blendLen;
+                    effArcCenter = new Vector2f(arcCenter.x + lx, arcCenter.y + ly);
+                    effPreferredPos = new Vector2f(preferredPos.x + lx, preferredPos.y + ly);
+                }
+            }
+        }
+
+        float dx = effPreferredPos.x - effArcCenter.x;
+        float dy = effPreferredPos.y - effArcCenter.y;
         float radius = (float) Math.sqrt(dx * dx + dy * dy);
         if (radius < 150f) {
-            outStation.set(preferredPos);
+            outStation.set(effPreferredPos);
             return;
         }
 
@@ -6340,6 +7374,11 @@ public class BattlefieldFirepowerEvaluator {
             }
         }
         boolean multiWingCordon = activePeerCount >= 2;
+        boolean missileStandoffDiv = myDiv.hasMissileStrikeCapability
+                && ((myDiv.archetype != null && myDiv.archetype.isMissileArchetype())
+                || myDiv.primaryMissileLoadoutRatio >= 0.45f
+                || myDiv.currentIntent == DivisionModel.DivisionIntentType.TOT_MISSILE_STRIKE
+                || myDiv.currentIntent == DivisionModel.DivisionIntentType.HARASSING_MISSILE_ATTACK);
 
         float baseAngleDeg = (float) Math.toDegrees(Math.atan2(dy, dx));
         float shieldArc = computeDivisionAvgShieldArc(myDiv);
@@ -6347,22 +7386,24 @@ public class BattlefieldFirepowerEvaluator {
         float halfSamples = (numSamples - 1) * 0.5f;
         boolean hasPrevStation = (myDiv.stationPoint.x != 0f || myDiv.stationPoint.y != 0f);
 
-        PointFirepowerEval prefEval = evaluatePoint(engine, myDiv.side, preferredPos, shieldArc);
-        if (prefEval.cordonIndex < 0.18f && prefEval.effectiveDanger < 120f) {
-            outStation.set(preferredPos);
+        PointFirepowerEval prefEval = evaluatePoint(engine, myDiv.side, effPreferredPos, shieldArc);
+        if (prefEval.cordonIndex < 0.18f
+                && prefEval.effectiveDanger < 120f
+                && (!missileStandoffDiv || (prefEval.incomingPd + prefEval.incomingHybrid) < 75f)) {
+            outStation.set(effPreferredPos);
             return;
         }
 
         float bestScore = -Float.MAX_VALUE;
-        float bestX = preferredPos.x;
-        float bestY = preferredPos.y;
+        float bestX = effPreferredPos.x;
+        float bestY = effPreferredPos.y;
 
         for (int i = 0; i < numSamples; i++) {
             float offsetFraction = (halfSamples > 0f) ? ((i - halfSamples) / halfSamples) : 0f;
             float angleDeg = baseAngleDeg + offsetFraction * maxArcSweepDeg;
             float rad = (float) Math.toRadians(angleDeg);
-            float candX = arcCenter.x + (float) Math.cos(rad) * radius;
-            float candY = arcCenter.y + (float) Math.sin(rad) * radius;
+            float candX = effArcCenter.x + (float) Math.cos(rad) * radius;
+            float candY = effArcCenter.y + (float) Math.sin(rad) * radius;
             Vector2f cand = new Vector2f(candX, candY);
 
             PointFirepowerEval fpEval = evaluatePoint(engine, myDiv.side, cand, shieldArc);
@@ -6381,7 +7422,7 @@ public class BattlefieldFirepowerEvaluator {
                     if (peer == null || peer == myDiv || !peer.isCombatEffective()) continue;
                     if (peer.targetEnemyDivision == targetEnemyDiv || peer == myGroup.mainEffortDivision) {
                         float peerAng = (float) Math.toDegrees(
-                                Math.atan2(peer.centroid.y - arcCenter.y, peer.centroid.x - arcCenter.x));
+                                Math.atan2(peer.centroid.y - effArcCenter.y, peer.centroid.x - effArcCenter.x));
                         float sep = Math.abs(shortestAngleDiffDeg(angleDeg, peerAng));
                         crossfireSynergy += scorePeerCrossfireSeparation(sep, myDiv.localForceRatio, multiWingCordon);
                     }
@@ -6397,7 +7438,7 @@ public class BattlefieldFirepowerEvaluator {
                     : (dirTimeR * 0.05f + (distFromDiv - dirTimeR) * 0.22f);
 
             boolean defensivePosture = (myGroup != null && myGroup.forceRatio < 0.85f) || myDiv.localForceRatio < 0.82f;
-            float edgeTacticalScore = evaluateMapEdgeStationScore(engine, myDiv, arcCenter, cand, defensivePosture);
+            float edgeTacticalScore = evaluateMapEdgeStationScore(engine, myDiv, effArcCenter, cand, defensivePosture);
 
             float score = blindSpot * 1.45f
                     + crossfireSynergy
@@ -6408,6 +7449,9 @@ public class BattlefieldFirepowerEvaluator {
                     - fpEval.cordonIndex * 640f
                     - timePenalty * 0.65f
                     - Math.abs(offsetFraction) * 160f;
+            if (missileStandoffDiv) {
+                score -= fpEval.incomingPd * 0.28f + fpEval.incomingHybrid * 0.24f;
+            }
             if (myDiv.avgFluxLevel >= 0.40f || myDiv.maxMemberFluxLevel >= 0.60f) {
                 score -= fpEval.incomingAlpha * 0.45f;
             }

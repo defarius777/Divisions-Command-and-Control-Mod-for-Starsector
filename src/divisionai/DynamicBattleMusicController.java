@@ -36,7 +36,7 @@ import java.util.Set;
  * <p>1. <b>Mass-Weighted Fleet Engagement Telemetry</b>:
  * Measures each division's active violent contact ({@code violentContactIntensity} in {@code [0.0, 1.0]})
  * from weapon discharge, incoming short-DoT/alpha fire, flux/hull pressure, and close combat proximity,
- * and weights it by the division's combat mass relative to the entire fleet ({@code engagedFpMass / totalFriendlyStrength}).
+ * and weights it by the division's TSFC combat power relative to the entire fleet ({@code engagedTsfMass / totalFriendlyStrength}).
  * Two frigate divisions skirmishing while a 4-ship battleship division remains uncommitted stays below the
  * activation threshold ({@code ~0.16-0.21 < 0.26}), whereas 4 frigate divisions engaging or the main battleship
  * division engaging crosses the threshold ({@code >= 0.26}) and scales volume with engagement intensity.
@@ -615,7 +615,7 @@ public class DynamicBattleMusicController {
         float totalWeight = 0f;
         for (ShipAPI s : alive) {
             if (DivisionState.isShipUnable(s)) continue;
-            float w = ShipCapabilityProfile.resolveShipFpStrength(s);
+            float w = Math.max(1f, BattlefieldFirepowerEvaluator.computeShipLiveFirepowerScore(s, false));
             totalWeight += w;
             boolean firing = false;
             List<WeaponAPI> weapons = s.getAllWeapons();
@@ -709,8 +709,9 @@ public class DynamicBattleMusicController {
             return 0f;
         }
 
-        // 1. Local enemy presence relative to division strength
-        float enemyPresence = clamp01(div.localEnemyStrength / Math.max(10f, div.totalFpStrength * 0.60f));
+        // 1. Local enemy presence relative to live division TSFC combat power
+        float divLiveTsf = Math.max(2f, div.getLiveTsfPower());
+        float enemyPresence = clamp01(div.localEnemyStrength / Math.max(10f, divLiveTsf * 0.60f));
         if (div.incomingShortDotThreat > 35f || activeFiringRatio > 0.25f) {
             enemyPresence = Math.max(enemyPresence, 0.72f);
         }
@@ -721,9 +722,9 @@ public class DynamicBattleMusicController {
         }
 
         // 2. Incoming weapon fire threat (Short-DoT & Alpha) relative to division mass
+        float threatDenom = Math.max(85f, Math.max(divLiveTsf * 10.5f, div.totalEffectiveHp * 0.0065f));
         float incomingThreatFactor = clamp01(
-                (div.incomingShortDotThreat * 1.15f + div.incomingAlphaThreat * 0.45f)
-                        / Math.max(85f, div.totalFpStrength * 10.5f));
+                (div.incomingShortDotThreat * 1.15f + div.incomingAlphaThreat * 0.45f) / threatDenom);
 
         // 3. Flux build-up and hull damage strain
         float fluxAndDamageStrain = clamp01(
@@ -762,23 +763,24 @@ public class DynamicBattleMusicController {
             if (div == null || !div.isAbleCombatEffective()) {
                 if (div != null) {
                     div.violentContactIntensity = 0f;
-                    div.engagedFpMass = 0f;
+                    div.engagedTsfMass = 0f;
                 }
                 continue;
             }
             // Service / non-combatant groups do not inflate the combat mass denominator when unengaged
             boolean isNonCombatant = div.archetype == DivisionModel.DivisionArchetype.SERVICE_GROUP;
-            float divMass = isNonCombatant ? (div.totalFpStrength * 0.25f) : div.totalFpStrength;
+            float liveTsf = div.getLiveTsfPower();
+            float divMass = isNonCombatant ? (liveTsf * 0.25f) : liveTsf;
             totalFleetFp += divMass;
 
-            div.engagedFpMass = divMass * clamp01(div.violentContactIntensity);
-            engagedFp += div.engagedFpMass;
+            div.engagedTsfMass = divMass * clamp01(div.violentContactIntensity);
+            engagedFp += div.engagedTsfMass;
             if (div.violentContactIntensity >= 0.30f) {
                 engagedDivs++;
             }
         }
 
-        battleGroup.engagedFpMass = engagedFp;
+        battleGroup.engagedTsfMass = engagedFp;
         battleGroup.engagedDivisionCount = engagedDivs;
         battleGroup.engagedMassFraction = (totalFleetFp > 0f) ? clamp01(engagedFp / totalFleetFp) : 0f;
 

@@ -770,8 +770,10 @@ public final class ShipSystemCoordinator {
             return;
         }
 
+        boolean fireDistOnlyOtc = myGroup != null && myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY;
         boolean positiveControlOtc = myGroup != null && myGroup.authority == OtcAuthority.POSITIVE_CONTROL;
-        boolean otcStrikeOrder = div.otcOrder != null && div.otcOrder.isActive(now)
+        boolean otcStrikeOrder = !fireDistOnlyOtc
+                && div.otcOrder != null && div.otcOrder.isActive(now)
                 && (div.otcOrder.type == OtcOrderType.EXECUTE_STRIKE
                 || div.otcOrder.type == OtcOrderType.GENERAL_CHASE
                 || (positiveControlOtc && div.otcOrder.type == OtcOrderType.ENGAGE_ASSIGNED));
@@ -811,7 +813,7 @@ public final class ShipSystemCoordinator {
         boolean explicitLanceRamOrder = div.rammingMode == DivisionRammingMode.SYNCHRONIZED_LANCE
                 || div.activeSetpieceAttack == DivisionSetpieceAttack.LANCE_CHARGE
                 || div.doctrinalSetpieceAttack == DivisionSetpieceAttack.LANCE_CHARGE
-                || (div.otcOrder != null && div.otcOrder.isActive(now)
+                || (!fireDistOnlyOtc && div.otcOrder != null && div.otcOrder.isActive(now)
                 && div.otcOrder.orderedSetpieceAttack == DivisionSetpieceAttack.LANCE_CHARGE);
         DivisionMissionType activeMission = DivisionCommanderAI.resolveActiveMission(div, now);
         boolean activelyAttackingIntent = div.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE
@@ -820,13 +822,14 @@ public final class ShipSystemCoordinator {
                 || div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
                 || div.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE
                 || div.currentIntent == DivisionIntentType.REINFORCE_DIVISION;
+        boolean divLeaderEngagedWithAmpOrGuns = hasOffensiveAmpPack && div.inRangeFirepowerScore > 0f;
         boolean withdrawalOrCorridorHazard = div.currentIntent.isWithdrawalOrBreakout()
                 || div.inEnemyReinforcementHazard
                 || div.localForceRatio < 0.45f;
         boolean postureForbidsOffensiveCharge = withdrawalOrCorridorHazard
-                || (!otcStrikeOrder && !explicitLanceRamOrder
-                && (activeMission == DivisionMissionType.SCOUTING
-                || activeMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                || (!otcStrikeOrder && !explicitLanceRamOrder && !divLeaderEngagedWithAmpOrGuns
+                && ((activeMission == DivisionMissionType.SCOUTING && !activelyAttackingIntent)
+                || (activeMission == DivisionMissionType.STANDOFF_ENGAGEMENT && !activelyAttackingIntent)
                 || (activeMission == DivisionMissionType.SCREEN && !activelyAttackingIntent)
                 || activeMission == DivisionMissionType.RESERVE
                 || div.currentIntent == DivisionIntentType.HOLD_IN_RESERVE
@@ -951,7 +954,7 @@ public final class ShipSystemCoordinator {
                 div.synchronizedSkillStageStartTime = now;
                 div.activeSkillManeuverLabel = wantRamCharge ? "Sync Ram Charge" : "Sync Burn Approach";
                 // If another friendly ramming division is marshaling nearby on the same target, synchronize its Stage 2 ignition!
-                if (wantRamCharge && myGroup != null) {
+                if (wantRamCharge && myGroup != null && !fireDistOnlyOtc) {
                     for (int i = 0; i < myGroup.divisions.size(); i++) {
                         DivisionState peer = myGroup.divisions.get(i);
                         if (peer == null || peer == div || !peer.isCombatEffective()) continue;
@@ -990,10 +993,10 @@ public final class ShipSystemCoordinator {
             BattleGroupState enemyGroup,
             float now) {
         if (engine == null || engine.isPaused()) return;
-        if (playerGroup != null && !playerGroup.divisions.isEmpty()) {
+        if (playerGroup != null && !playerGroup.isPassiveOpposingView && !playerGroup.divisions.isEmpty()) {
             advanceGroupEveryFrame(engine, playerGroup, enemyGroup, now);
         }
-        if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
+        if (alliedAiGroup != null && !alliedAiGroup.isPassiveOpposingView && !alliedAiGroup.divisions.isEmpty()) {
             advanceGroupEveryFrame(engine, alliedAiGroup, enemyGroup, now);
         }
         if (enemyGroup != null && !enemyGroup.isPassiveOpposingView && !enemyGroup.divisions.isEmpty()) {
@@ -1021,7 +1024,8 @@ public final class ShipSystemCoordinator {
                     div.targetEnemyDivision,
                     div.centroid,
                     div.useConvergence || myGroup.useConvergence);
-            if (myGroup.strikePlan != null && myGroup.strikePlan.committed
+            if (myGroup.authority != OtcAuthority.FIRE_DISTRIBUTION_ONLY
+                    && myGroup.strikePlan != null && myGroup.strikePlan.committed
                     && myGroup.strikePlan.focusShip != null
                     && myGroup.strikePlan.focusShip.isAlive()
                     && !myGroup.strikePlan.focusShip.isHulk()
@@ -1173,6 +1177,22 @@ public final class ShipSystemCoordinator {
                             engine, div, ship, alive, myGroup, enemyGroup, prof, flags, campLoc, movDest, effTarget);
                     if (escOutcome > 0) {
                         if (escOutcome == 2) anyActiveLinear = true;
+                        continue;
+                    }
+                }
+
+                if (prof.category == ShipSkillCategory.LINEAR_THRUST_DRIVE
+                        && !stage2SyncCharge
+                        && !isShipExtracting
+                        && alive.size() >= 3
+                        && ship.isCapital()
+                        && div.centroid != null
+                        && div.localForceRatio < 1.25f) {
+                    float alongLead = (ship.getLocation().x - div.centroid.x) * div.formationHeadingX
+                            + (ship.getLocation().y - div.centroid.y) * div.formationHeadingY;
+                    if (alongLead > 110f
+                            && (effTarget == null || DivisionCommanderAI.distance(ship.getLocation(), effTarget.getLocation()) <= 2400f)) {
+                        ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
                         continue;
                     }
                 }

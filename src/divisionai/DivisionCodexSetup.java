@@ -465,23 +465,29 @@ public final class DivisionCodexSetup {
 
     private static DivisionManualEntry buildOtcEntry(String icon) {
         List<SectionBlock> secs = new ArrayList<>();
-        secs.add(new SectionBlock("Command Style (How Tight Is the Leash?)")
-                .p("Your %s sets how much freedom Division Leaders have versus following central fleet orders:",
-                        "Command Style")
-                .b("%s - Tight central control. The OTC assigns targets, stations, and formations directly to every division.",
+        secs.add(new SectionBlock("Command Style (Four Distinct C2 Spatial Primitives)")
+                .p("Your %s changes the actual tactical geometry your OTC uses in battle (visible on the Warroom %s overlay):",
+                        "Command Style", "C2")
+                .b("%s - Dressed Echelons. Tight lateral/depth dressing, Fleet Guide pacing, and coordinated wing wheels.",
                         "Positive Control")
-                .b("%s - Balanced default. The OTC directs the Main Effort and key plays while Division Leaders adapt locally.",
+                .b("%s - Operational Battle Zones. The OTC assigns clash, port/starboard flank, and sanctuary sectors while Division Leaders maneuver locally.",
                         "Command by Direction")
-                .b("%s - Mission command. Divisions execute their own standing missions unless the OTC steps in to prevent a crisis.",
+                .b("%s - Veto Envelopes. Zero formation leash in contact; divisions hunt freely until the OTC vetoes crossfire pockets, exposed carrier screens, or deep isolation.",
                         "Command by Negation")
-                .b("%s - Hands-off maneuver. Divisions fight independently while the OTC only coordinates target distribution.",
+                .b("%s - Fire-Control Sectors. Zero maneuver leashes or vetoes; the OTC acts purely as a Fire-Control Director assigning targets, overkill caps, and +-18 deg clear firing arcs.",
                         "Fire Distribution Only"));
 
-        secs.add(new SectionBlock("Conduct of Battle & Pre-Battle Overrides")
-                .p("In %s (or on the pre-battle Deployment Screen via %s), choose an operational template - %s, %s, or %s - to set how your battle line anchors, captures objectives, and commits reserves.",
-                        "Fleet Doctrine", "Conduct of Battle", "Linear Warfare", "Light & Strike Warfare", "Carrier-Centric Ops")
-                .p("Changes made on the Deployment Screen apply to %s without overwriting your saved campaign doctrine.",
-                        "that battle only"));
+        secs.add(new SectionBlock("Conduct of Battle & Operational Coupling")
+                .p("In %s (or on the Deployment Screen via %s), your Conduct of Battle combines with Command Style into distinct fleet geometries:",
+                        "Fleet Doctrine", "Conduct of Battle")
+                .b("%s - Weights heavy strike wings to crush an enemy %s while a refused flank division delays at standoff.",
+                        "Linear Warfare", "open flank")
+                .b("%s - Splits mobile divisions into 2-3 %s that trade Lure (kiting) and Strike (crossfire flank) roles.",
+                        "Light & Strike Warfare", "Convergent Wolfpack Cells")
+                .b("%s - Makes the Carrier Group the Fleet Guide on a safe lee orbit while surface warships form a 110-deg %s.",
+                        "Carrier-Centric Ops", "Breakwater Screen")
+                .p("Changes made in combat via %s apply to %s without overwriting your saved campaign doctrine.",
+                        "Conduct of Battle", "that battle only"));
 
         secs.add(new SectionBlock("Command Ship Loss & Succession")
                 .p("Designate your OTC on the %s screen. Failing to deploy your designated OTC ship incurs %s and %s. If the OTC flagship is destroyed in combat, fleet-wide C2 is disrupted for %s before command passes to the next senior Division Leader.",
@@ -597,6 +603,7 @@ public final class DivisionCodexSetup {
     }
 
     private static DivisionManualEntry buildWarroomEntry(String icon) {
+        String c2Icon = safeSprite("division_ai", "icon_overlay_c2", "graphics/icons/warroom/icon_overlay_c2.png");
         String timeIcon = safeSprite("division_ai", "icon_overlay_time", "graphics/icons/warroom/icon_overlay_time.png");
         String spaceIcon = safeSprite("division_ai", "icon_overlay_space", "graphics/icons/warroom/icon_overlay_space.png");
         String fpIcon = safeSprite("division_ai", "icon_overlay_firepower", "graphics/icons/warroom/icon_overlay_firepower.png");
@@ -610,9 +617,12 @@ public final class DivisionCodexSetup {
                 .b("Use the top-left Warroom controls to adjust %s or trigger fleet-wide orders on the fly.",
                         "Command Style"));
 
-        secs.add(new SectionBlock("Time, Space & Firepower Overlays")
-                .p("Three square icon buttons on the right side of the Tactical Map toggle live tactical overlays. %s",
-                        "You may use these as a source of information, but they are chaotic to the human eye and are mainly for the benefit of your C2 chain.")
+        secs.add(new SectionBlock("C2 & T-S-F-C Overlays")
+                .p("Square icon buttons on the right side of the Tactical Map toggle live C2 and tactical overlays. %s",
+                        "You may use these as a source of information, though T-S-F-C fields are mainly for the benefit of your C2 chain.")
+                .icon(c2Icon,
+                        "%s - Visualizes fleet command structure, OTC tasking, formation geometry, and division intent.",
+                        "C2")
                 .icon(timeIcon,
                         "%s - Visualizes division mobility reach and how quickly each formation can close, flank, or disengage before opposing forces can react.",
                         "Time")

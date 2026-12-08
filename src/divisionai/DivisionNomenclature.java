@@ -25,10 +25,10 @@ import java.util.Map;
  *  - HUMAN_NAVAL:
  *      Standard Naval divisions (Battle Division, Carrier Division, Cruiser Division,
  *      Destroyer Division, Frigate Division, Phase Division, Service Group).
- *  - POST_AI_WAR (remnant, derelict):
+ *  - POST_AI_WAR (remnant):
  *      OTC Commander is "ORDO COGITATOR/MASTER".
- *      Because vanilla lore has no tactical unit echelons below campaign-level Ordo/Sub-Ordo/Fragment,
- *      all divisions display "UNKNOWN".
+ *      Because autonomous Remnant tactical systems broadcast no human unit echelon IFF, C2 assigns
+ *      numbered OpFor hull-class designations ("OpFor BB Div 1", "OpFor CA Div 1", "OpFor DD Div 1", etc.).
  *  - THREAT_SWARM (threat):
  *      OTC Commander is "INTERDICTORATE PROACT: UNFABRICATE" (per rules.csv Threat comm-link).
  *      Per descriptions.csv ("no fixed designation, no identity... defined by function alone"),
@@ -47,7 +47,8 @@ public final class DivisionNomenclature {
     private static PlayerNamingConfig inMemoryAppliedPlayerFactionNaming = null;
 
     public static final String POST_AI_WAR_OTC_TITLE = "ORDO COGITATOR/MASTER";
-    public static final String POST_AI_WAR_DIVISION_NAME = "Undesignated Division";
+    public static final String POST_AI_WAR_LEGACY_DIVISION_NAME = "Undesignated Division";
+    public static final String POST_AI_WAR_DIVISION_PREFIX = "OpFor";
     public static final String THREAT_OTC_TITLE = "INTERDICTORATE PROACT: UNFABRICATE";
     public static final String MESS_OTC_TITLE = "Mess Swarm";
     public static final String ABYSSAL_ERROR_TEXT = "ERROR";
@@ -269,7 +270,7 @@ public final class DivisionNomenclature {
 
     public enum NomenclatureCategory {
         HUMAN_NAVAL("Human Naval Standard"),
-        POST_AI_WAR("Post-AI War AI (ORDO COGITATOR/MASTER / Undesignated Division)"),
+        POST_AI_WAR("Post-AI War AI (ORDO COGITATOR/MASTER / OpFor [type] Div [number])"),
         DERELICT_EXPLORARIUM("Derelict Explorarium (Domain Legacy IFF / Drone Divisions)"),
         THREAT_SWARM("The Threat (INTERDICTORATE PROACT: UNFABRICATE / Functional Units)"),
         ABYSSAL_ERROR("Abyssal / Otherworldly (ERROR)");
@@ -372,10 +373,10 @@ public final class DivisionNomenclature {
                 POST_AI_WAR_OTC_TITLE,
                 false),
         POST_AI_WAR_UNKNOWN(
-                "Post-AI War ('Undesignated Division')",
-                "OTC is 'ORDO COGITATOR/MASTER'; divisions display 'Undesignated Division'.",
+                "Post-AI War ('OpFor [type] Div [number]')",
+                "OTC is 'ORDO COGITATOR/MASTER'; divisions display 'OpFor BB Div 1', 'OpFor CA Div 1', etc.",
                 NomenclatureCategory.POST_AI_WAR,
-                NumberingStyle.NONE,
+                NumberingStyle.ARABIC,
                 POST_AI_WAR_OTC_TITLE,
                 false),
         THREAT_CORRUPTED(
@@ -1072,7 +1073,7 @@ public final class DivisionNomenclature {
             return ABYSSAL_ERROR_TEXT;
         }
         if (preset.category == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_DIVISION_NAME;
+            return formatPostAiWarOpForDivisionName(archetype, sequenceNumber);
         }
         if (preset.category == NomenclatureCategory.THREAT_SWARM) {
             return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
@@ -1175,7 +1176,10 @@ public final class DivisionNomenclature {
             return ABYSSAL_ERROR_TEXT.equals(currentName);
         }
         if (cat == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_DIVISION_NAME.equals(currentName) || "UNKNOWN".equals(currentName);
+            if (POST_AI_WAR_LEGACY_DIVISION_NAME.equals(currentName) || "UNKNOWN".equals(currentName)) {
+                return true;
+            }
+            return currentName.startsWith("OpFor ") && currentName.contains(" Div ");
         }
         if (cat == NomenclatureCategory.THREAT_SWARM) {
             return currentName.contains("UNIT") || currentName.contains("SWARM")
@@ -1405,7 +1409,7 @@ public final class DivisionNomenclature {
             return ABYSSAL_ERROR_TEXT;
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_DIVISION_NAME;
+            return formatPostAiWarOpForDivisionName(archetype, sequenceNumber);
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
             return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
@@ -1439,7 +1443,7 @@ public final class DivisionNomenclature {
         FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(fId);
         if (attrs != null) {
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.POST_AI_WAR_UNKNOWN) {
-                return POST_AI_WAR_DIVISION_NAME;
+                return formatPostAiWarOpForDivisionName(archetype, num);
             }
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.THREAT_CORRUPTED) {
                 return formatThreatFrameText(archetype, num, computeInitialThreatFrame(archetype, num));
@@ -1766,6 +1770,75 @@ public final class DivisionNomenclature {
      * applying shifting corrupted text for The Threat fleets, "UNKNOWN" for Post-AI War AI fleets,
      * and "ERROR" for Abyssal/Otherworldly fleets.
      */
+    public static String getPostAiWarOpForTypeCode(DivisionArchetype archetype) {
+        if (archetype == null) return "TF";
+        switch (archetype) {
+            case BATTLESHIP_DIVISION:
+                return "BB";
+            case BATTLECRUISER_DIVISION:
+                return "BC";
+            case MISSILE_BATTLESHIP_DIVISION:
+                return "BBG";
+            case BATTLECARRIER_DIVISION:
+                return "BCV";
+            case MEDIUM_BATTLECARRIER_DIVISION:
+                return "CAV";
+            case LIGHT_BATTLECARRIER_DIVISION:
+                return "DDV";
+            case FLEET_CARRIER_DIVISION:
+                return "CV";
+            case LIGHT_CARRIER_DIVISION:
+                return "CVL";
+            case ESCORT_CARRIER_DIVISION:
+                return "CVE";
+            case CARRIER_GROUP:
+                return "CVG";
+            case CRUISER_DIVISION:
+                return "CA";
+            case MISSILE_CRUISER_DIVISION:
+                return "CG";
+            case STRIKE_CRUISER_DIVISION:
+                return "CS";
+            case PHASE_CRUISER_DIVISION:
+                return "CP";
+            case DESTROYER_DIVISION:
+                return "DD";
+            case STRIKE_DESTROYER_DIVISION:
+                return "DDS";
+            case MISSILE_DESTROYER_DIVISION:
+                return "DDG";
+            case FRIGATE_DIVISION:
+                return "FF";
+            case STRIKE_FRIGATE_DIVISION:
+                return "FFS";
+            case MISSILE_FRIGATE_DIVISION:
+                return "FFG";
+            case PHASE_DIVISION:
+                return "PH";
+            case MISSILE_PHASE_DIVISION:
+                return "PHG";
+            case SERVICE_GROUP:
+                return "AUX";
+            case FORCE_DIVISION:
+            default:
+                return "TF";
+        }
+    }
+
+    public static String getPostAiWarOpForPrefix(DivisionArchetype archetype) {
+        return POST_AI_WAR_DIVISION_PREFIX + " " + getPostAiWarOpForTypeCode(archetype) + " Div";
+    }
+
+    public static String formatPostAiWarOpForDivisionName(DivisionArchetype archetype, int sequenceNumber) {
+        return getPostAiWarOpForPrefix(archetype) + " " + Math.max(1, sequenceNumber);
+    }
+
+    public static boolean isLegacyPostAiWarUndesignatedName(String name) {
+        if (name == null) return true;
+        String t = name.trim();
+        return t.isEmpty() || POST_AI_WAR_LEGACY_DIVISION_NAME.equalsIgnoreCase(t) || "UNKNOWN".equalsIgnoreCase(t);
+    }
+
     public static String resolveDynamicDivisionDisplayName(
             NomenclatureCategory category,
             DivisionArchetype archetype,
@@ -1775,7 +1848,10 @@ public final class DivisionNomenclature {
             return ABYSSAL_ERROR_TEXT;
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_DIVISION_NAME;
+            if (!isLegacyPostAiWarUndesignatedName(baseDisplayName)) {
+                return baseDisplayName;
+            }
+            return formatPostAiWarOpForDivisionName(archetype, divisionNumber);
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
             if (baseDisplayName != null && !baseDisplayName.trim().isEmpty()) {
@@ -2551,7 +2627,7 @@ public final class DivisionNomenclature {
                 }
 
             case POST_AI_WAR_UNKNOWN:
-                return POST_AI_WAR_DIVISION_NAME;
+                return getPostAiWarOpForPrefix(archetype);
 
             case THREAT_CORRUPTED:
                 return formatCorruptedThreatText(archetype, 1, 0L);
@@ -2569,7 +2645,7 @@ public final class DivisionNomenclature {
             basePrefix = "Division";
         }
         String trimmed = basePrefix.trim();
-        if (POST_AI_WAR_DIVISION_NAME.equals(trimmed) || ABYSSAL_ERROR_TEXT.equals(trimmed)) {
+        if (POST_AI_WAR_LEGACY_DIVISION_NAME.equals(trimmed) || ABYSSAL_ERROR_TEXT.equals(trimmed)) {
             return trimmed;
         }
         if (style == null) style = NumberingStyle.ARABIC;

@@ -204,6 +204,9 @@ public class SimArena {
         public float peakTimeRemaining = 180f;
         public boolean engineFlamedOut = false;
         public boolean isPhaseShip = false;
+        public boolean isCivilianHint = false;
+        public float effectiveArmorMult = 1.0f;
+        public float minArmorFractionOverride = -1f;
         public boolean phased = false;
         public boolean isStation = false;
         public boolean isStationModule = false;
@@ -259,6 +262,7 @@ public class SimArena {
         public final java.util.Set<String> tags = new java.util.LinkedHashSet<>();
         public final java.util.Map<String, Object> customData = new java.util.HashMap<>();
         public com.fs.starfarer.api.combat.ShipAIPlugin shipAI = DEFAULT_SIM_SHIP_AI;
+        public com.fs.starfarer.api.characters.PersonAPI captain = null;
         public boolean isAlly = false;
         public com.fs.starfarer.api.fleet.FleetMemberAPI fleetMemberOverride = null;
         public float collisionRadius = 0f;
@@ -492,6 +496,7 @@ public class SimArena {
                     hybridFlak));
         }
 
+        public boolean simulateEngineBoostActive = false;
         public final java.util.Map<String, Float> maxSpeedMultMods = new java.util.HashMap<>();
         public final java.util.Map<String, Float> zfsbMultMods = new java.util.HashMap<>();
         private com.fs.starfarer.api.combat.MutableShipStatsAPI mutableStatsProxy = null;
@@ -556,6 +561,12 @@ public class SimArena {
                     return 50f * getEffectiveZfsbMult();
                 }
             };
+            final com.fs.starfarer.api.combat.StatBonus effArmorBonus = new com.fs.starfarer.api.combat.StatBonus() {
+                @Override
+                public float computeEffective(float baseValue) {
+                    return baseValue * effectiveArmorMult;
+                }
+            };
             mutableStatsProxy = (com.fs.starfarer.api.combat.MutableShipStatsAPI) Proxy.newProxyInstance(
                     com.fs.starfarer.api.combat.MutableShipStatsAPI.class.getClassLoader(),
                     new Class<?>[]{com.fs.starfarer.api.combat.MutableShipStatsAPI.class},
@@ -563,6 +574,12 @@ public class SimArena {
                         String mn = mm.getName();
                         if ("getMaxSpeed".equals(mn)) return maxSpdStat;
                         if ("getZeroFluxSpeedBoost".equals(mn)) return zfsbStat;
+                        if ("getEffectiveArmorBonus".equals(mn) && Math.abs(effectiveArmorMult - 1.0f) > 1e-4f) {
+                            return effArmorBonus;
+                        }
+                        if ("getMinArmorFraction".equals(mn) && minArmorFractionOverride >= 0f) {
+                            return new com.fs.starfarer.api.combat.MutableStat(minArmorFractionOverride);
+                        }
                         Class<?> mrt = mm.getReturnType();
                         if (mrt == boolean.class) return false;
                         if (mrt == int.class) return 0;
@@ -620,6 +637,9 @@ public class SimArena {
                         if (detailedCombatModel && "getHitpoints".equals(m.getName())) return maxHullHp;
                         if ("getTags".equals(m.getName())) return Collections.emptyList();
                         if ("getHints".equals(m.getName())) {
+                            if (isCivilianHint) {
+                                return EnumSet.of(ShipHullSpecAPI.ShipTypeHints.CIVILIAN, ShipHullSpecAPI.ShipTypeHints.FREIGHTER);
+                            }
                             return isPhaseShip
                                     ? EnumSet.of(ShipHullSpecAPI.ShipTypeHints.PHASE)
                                     : EnumSet.noneOf(ShipHullSpecAPI.ShipTypeHints.class);
@@ -823,6 +843,7 @@ public class SimArena {
                             return accel > 0f ? accel : (hullSize == HullSize.FIGHTER ? 360f : 90f);
                         }
                         if (detailedCombatModel && "getCollisionRadius".equals(n)) {
+                            if (collisionRadius > 0f) return collisionRadius;
                             if (hullSize == HullSize.CAPITAL_SHIP) return 165f;
                             if (hullSize == HullSize.CRUISER) return 110f;
                             if (hullSize == HullSize.DESTROYER) return 75f;
@@ -832,6 +853,13 @@ public class SimArena {
                         if ("getAllWings".equals(n)) return wings;
                         if ("getWing".equals(n)) return wing;
                         if ("getShipAI".equals(n)) return shipAI;
+                        if ("getCaptain".equals(n)) return captain;
+                        if ("setCaptain".equals(n)) {
+                            captain = (a != null && a.length > 0 && a[0] instanceof com.fs.starfarer.api.characters.PersonAPI)
+                                    ? (com.fs.starfarer.api.characters.PersonAPI) a[0]
+                                    : null;
+                            return null;
+                        }
                         if ("setShipAI".equals(n)) {
                             shipAI = (a != null && a.length > 0 && a[0] instanceof com.fs.starfarer.api.combat.ShipAIPlugin)
                                     ? (com.fs.starfarer.api.combat.ShipAIPlugin) a[0]
@@ -907,6 +935,7 @@ public class SimArena {
                                     (fp, fm, fa) -> {
                                         String fn = fm.getName();
                                         if ("isOverloadedOrVenting".equals(fn) || "isOverloaded".equals(fn)) return overloadTimer > 0f;
+                                        if ("isEngineBoostActive".equals(fn)) return simulateEngineBoostActive && fluxLevel <= 0.01f && overloadTimer <= 0f;
                                         if ("getOverloadTimeRemaining".equals(fn)) return overloadTimer;
                                         if ("getFluxLevel".equals(fn)) return fluxLevel;
                                         if ("getMaxFlux".equals(fn)) return maxFluxCap;

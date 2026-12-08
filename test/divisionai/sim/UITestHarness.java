@@ -114,46 +114,68 @@ public class UITestHarness {
         auditScrolledPennantViewportClipping(res);
         StarsectorUISimulator.runOneToOneStarsectorUISimulation(res);
 
-        // Audit Battle Screen right-side Time, Space, and Firepower square-bordered icon buttons
-        // (all 3 active, OFF by default, textless "Full Assault"/"Full Retreat" square-bordered style, Command View gated)
+        // Audit Battle Screen right-side C2, Time, Space, and Firepower square-bordered icon buttons
+        // (all 4 active, OFF by default, C2 atop Time, textless square-bordered style, Command View gated)
         BattlefieldFirepowerEvaluator.resetForNewBattle();
-        boolean allThreeDefaultOff = !TsfcWarroomRenderer.isOverlayVisible()
+        boolean allDefaultOff = !TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isTimeOverlayVisible();
 
+        TsfcWarroomRenderer.toggleC2OverlayVisible();
+        boolean c2ToggledIndependently = TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isTimeOverlayVisible()
+                && !TsfcWarroomRenderer.isSpaceOverlayVisible()
+                && !TsfcWarroomRenderer.isOverlayVisible()
+                && !TsfcWarroomRenderer.isAnyTsfcOverlayVisible();
+
         TsfcWarroomRenderer.toggleTimeOverlayVisible();
-        boolean timeToggledIndependently = TsfcWarroomRenderer.isTimeOverlayVisible()
+        boolean timeToggledIndependently = TsfcWarroomRenderer.isC2OverlayVisible()
+                && TsfcWarroomRenderer.isTimeOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible();
 
         TsfcWarroomRenderer.toggleSpaceOverlayVisible();
-        boolean spaceToggledIndependently = TsfcWarroomRenderer.isTimeOverlayVisible()
+        boolean spaceToggledIndependently = TsfcWarroomRenderer.isC2OverlayVisible()
+                && TsfcWarroomRenderer.isTimeOverlayVisible()
                 && TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible();
 
         TsfcWarroomRenderer.toggleOverlayVisible();
-        boolean allThreeActive = TsfcWarroomRenderer.isTimeOverlayVisible()
+        boolean allFourActive = TsfcWarroomRenderer.isC2OverlayVisible()
+                && TsfcWarroomRenderer.isTimeOverlayVisible()
                 && TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && TsfcWarroomRenderer.isOverlayVisible();
         BattlefieldFirepowerEvaluator.resetForNewBattle();
 
-        float yTime = TsfcWarroomRenderer.getOverlayButtonY(1080f, 0);
-        float ySpace = TsfcWarroomRenderer.getOverlayButtonY(1080f, 1);
-        float yFirepower = TsfcWarroomRenderer.getOverlayButtonY(1080f, 2);
+        float yC2 = TsfcWarroomRenderer.getOverlayButtonY(1080f, 0);
+        float yTime = TsfcWarroomRenderer.getOverlayButtonY(1080f, 1);
+        float ySpace = TsfcWarroomRenderer.getOverlayButtonY(1080f, 2);
+        float yFirepower = TsfcWarroomRenderer.getOverlayButtonY(1080f, 3);
         boolean squareGeometryOk = TsfcWarroomRenderer.BTN_SQUARE_W == 36f
                 && TsfcWarroomRenderer.BTN_SQUARE_H == 34f
                 && TsfcWarroomRenderer.BTN_WIDTH == 46f
                 && TsfcWarroomRenderer.BTN_RIGHT_MARGIN == 20f
+                && (yC2 - yTime) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
                 && (yTime - ySpace) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
                 && (ySpace - yFirepower) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f;
+
+        File c2SvgFile = new File("mod/graphics/icons/warroom/icon_overlay_c2.svg");
+        File c2Png64 = new File("mod/graphics/icons/warroom/icon_overlay_c2.png");
+        File c2Png32 = new File("mod/graphics/icons/warroom/icon_overlay_c2_32.png");
+        String settingsJsonTop = new String(Files.readAllBytes(new File("mod/data/config/settings.json").toPath()), StandardCharsets.UTF_8);
+        boolean c2IconAssetsOk = c2SvgFile.exists() && c2Png64.exists() && c2Png32.exists()
+                && settingsJsonTop.contains("\"icon_overlay_c2\"");
 
         String fpJava = (new String(Files.readAllBytes(new File("src/divisionai/BattlefieldFirepowerEvaluator.java").toPath()), StandardCharsets.UTF_8) + new String(Files.readAllBytes(new File("src/divisionai/TsfcWarroomRenderer.java").toPath()), StandardCharsets.UTF_8));
         boolean textlessSquareButtons = fpJava.contains("renderSingleWarroomSquareIconButton")
                 && !fpJava.contains("\"FIREPOWER: ON\"")
                 && !fpJava.contains("\"FIREPOWER: OFF\"")
+                && fpJava.contains("C2_ICON_PATH")
                 && fpJava.contains("TIME_ICON_PATH")
                 && fpJava.contains("SPACE_ICON_PATH")
-                && fpJava.contains("FIREPOWER_ICON_PATH");
+                && fpJava.contains("FIREPOWER_ICON_PATH")
+                && c2IconAssetsOk;
 
         boolean[] cmdOpenRef = new boolean[]{false};
         CombatUIAPI mockCmdUi = (CombatUIAPI) Proxy.newProxyInstance(
@@ -191,17 +213,17 @@ public class UITestHarness {
         boolean shownWhenCmdViewOpen = BattlefieldFirepowerEvaluator.isCommandViewWindowActive(mockFpEngine);
 
         res.record(
-                allThreeDefaultOff && timeToggledIndependently && spaceToggledIndependently
-                        && allThreeActive && squareGeometryOk && textlessSquareButtons
+                allDefaultOff && c2ToggledIndependently && timeToggledIndependently && spaceToggledIndependently
+                        && allFourActive && squareGeometryOk && textlessSquareButtons
                         && hiddenWhenCmdViewClosed && shownWhenCmdViewOpen,
-                "Command View 3 active textless square-bordered Warroom icon buttons (Time, Space, Firepower)",
+                "Command View 4 active textless square-bordered Warroom icon buttons (C2 atop Time, Space, Firepower)",
                 String.format(
                         Locale.ROOT,
-                        "all3Active=%b, textlessSquare=%b, box=%.0fx%.0fpx (outer %.0fpx, rightMargin=%.0fpx), y=[%.0f, %.0f, %.0f], cmdViewGated=%b",
-                        allThreeActive, textlessSquareButtons,
+                        "all4Active=%b, textlessSquare=%b, box=%.0fx%.0fpx (outer %.0fpx, rightMargin=%.0fpx), y=[%.0f, %.0f, %.0f, %.0f], cmdViewGated=%b",
+                        allFourActive, textlessSquareButtons,
                         TsfcWarroomRenderer.BTN_SQUARE_W, TsfcWarroomRenderer.BTN_SQUARE_H,
                         TsfcWarroomRenderer.BTN_WIDTH, TsfcWarroomRenderer.BTN_RIGHT_MARGIN,
-                        yTime, ySpace, yFirepower, hiddenWhenCmdViewClosed && shownWhenCmdViewOpen));
+                        yC2, yTime, ySpace, yFirepower, hiddenWhenCmdViewClosed && shownWhenCmdViewOpen));
 
         auditAnimatedWarroomTsfcIconsAndHoverTooltips(res);
         auditEnumSuccinctnessAndClarity(res);
@@ -279,13 +301,15 @@ public class UITestHarness {
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
                         btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 2) + 16f, screenW, screenH, false) == 2
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
-                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, false) == -1
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, false) == 3
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
-                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, true) == 3;
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 4) + 16f, screenW, screenH, false) == -1
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 4) + 16f, screenW, screenH, true) == 4;
 
         boolean tooltipsValidAndAsciiOk = (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(-1) == null)
-                && (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(4) == null);
-        for (int idx = 0; idx < 4; idx++) {
+                && (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(5) == null);
+        for (int idx = 0; idx < 5; idx++) {
             String[] lines = TsfcWarroomRenderer.getWarroomOverlayTooltipLines(idx);
             if (lines == null || lines.length != 3) {
                 tooltipsValidAndAsciiOk = false;
@@ -2098,7 +2122,7 @@ public class UITestHarness {
         convoyDiv.members.add(dramShip);
         convoyDiv.flagship = dramShip;
         convoyDiv.centroid.set(0f, 1200f);
-        convoyDiv.totalFpStrength = 3f;
+        convoyDiv.tsfCombatPower = 3f;
         convoyDiv.ableMemberCount = 1;
         convoyDiv.coreMemberCount = 1;
         rearguardEnemy.divisions.add(convoyDiv);
@@ -3238,14 +3262,62 @@ public class UITestHarness {
                 && !DivisionAISettings.isVerboseAiDebugLoggingEnabled()
                 && DivisionAISettings.getChatterVerbosity() == DivisionAISettings.ChatterVerbosity.MINIMAL;
 
+        // Verify Multi-Fleet / Wave-Reinforcement Enemy OTC: Gamma Core Picket (isFlagship=true) + Alpha Core Ordo (isFlagship=false)
+        final com.fs.starfarer.api.characters.PersonAPI gammaPerson =
+                createMockPersonForOtcTest("Gamma Core", true, "gamma_core", false, 4);
+        final com.fs.starfarer.api.fleet.FleetMemberAPI baronMember =
+                createMockMemberForOtcTest("baron_m", "TTDS Baron", gammaPerson, ShipAPI.HullSize.FRIGATE, 4f, true);
+        final com.fs.starfarer.api.fleet.FleetMemberAPI bigBreakMember =
+                createMockMemberForOtcTest("big_break_m", "TTDS Big Break", alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, 60f, false);
+        final boolean[] baronAlive = new boolean[]{true};
+        final boolean[] bigBreakAlive = new boolean[]{true};
+        final ShipAPI baronShip = createMockShipForOtcTest("baron_s", "TTDS Baron", 1, baronMember, gammaPerson, ShipAPI.HullSize.FRIGATE, baronAlive);
+        final ShipAPI bigBreakShip = createMockShipForOtcTest("big_break_s", "TTDS Big Break", 1, bigBreakMember, alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, bigBreakAlive);
+
+        // Case 1: Both merged onto field at t=0 -> Alpha Core Radiant must override 4 DP Gamma Lumen picket isFlagship()
+        liveShips.clear();
+        liveShips.add(baronShip);
+        liveShips.add(bigBreakShip);
+        BattleGroupState remMerged = new BattleGroupState(1, new CommanderProfile(gammaPerson, "Gamma Core"));
+        remMerged.factionId = "remnant";
+        divisionai.DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, remMerged);
+        boolean mergedAlphaOverridesGammaFlagship = (remMerged.activeFleetFlagship == bigBreakShip)
+                && remMerged.useConvergence
+                && remMerged.otc != null
+                && remMerged.otc.person == alphaPerson1;
+
+        // Case 2: Staggered wave — only Gamma Lumen at t=0, then Alpha Radiant spawns, then Gamma Lumen dies -> 0s blackout
+        liveShips.clear();
+        liveShips.add(baronShip);
+        BattleGroupState remWave = new BattleGroupState(1, new CommanderProfile(gammaPerson, "Gamma Core"));
+        remWave.factionId = "remnant";
+        divisionai.DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, remWave);
+        boolean wave1GammaInitial = (remWave.activeFleetFlagship == baronShip) && !remWave.useConvergence;
+        liveShips.add(bigBreakShip);
+        divisionai.DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, remWave);
+        boolean wave2AlphaPromoted = (remWave.activeFleetFlagship == bigBreakShip)
+                && remWave.useConvergence
+                && remWave.otc != null
+                && remWave.otc.person == alphaPerson1;
+        baronAlive[0] = false;
+        divisionai.DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, remWave, 371.5f, true);
+        boolean baronDeathNoBlackout = (remWave.activeFleetFlagship == bigBreakShip)
+                && remWave.useConvergence
+                && !divisionai.DivisionOtcCommandManager.isOtcDisabled(remWave, 371.5f);
+        boolean enemyMultiFleetGammaToAlphaOk = mergedAlphaOverridesGammaFlagship
+                && wave1GammaInitial
+                && wave2AlphaPromoted
+                && baronDeathNoBlackout;
+
         res.record(
                 featureAOk && featureBOk && featureCOk && featureDOk && featureEOk && debugLoggingToggleOk
-                        && autoOtcStickyAndInheritedOk && changeGDivisionLeaderOk && changeHNomenclatureOk && changeIDefaultSettingsOk,
+                        && autoOtcStickyAndInheritedOk && changeGDivisionLeaderOk && changeHNomenclatureOk
+                        && changeIDefaultSettingsOk && enemyMultiFleetGammaToAlphaOk,
                 "Features A-E, Serious Bug A (Auto OTC Stickiness & Battle Inheritance), Division Leader Terminology, Nomenclature & User Defaults",
                 String.format(Locale.ROOT,
-                        "featA_alphaPreFreeInBattleLock=%b, featB_alphaAutoSucc=%b, featC_pauseAndModal=%b, featD_hierarchy4Tiers=%b, featE_undeployedCpPenalty=%b (8.0->%.1f->%.1f), debugLogToggle=%b, autoOtcStickyAndInherited=%b, divLeader=%b, nomenclature=%b, userDefaults=%b",
+                        "featA_alphaPreFreeInBattleLock=%b, featB_alphaAutoSucc=%b, featC_pauseAndModal=%b, featD_hierarchy4Tiers=%b, featE_undeployedCpPenalty=%b (8.0->%.1f->%.1f), debugLogToggle=%b, autoOtcStickyAndInherited=%b, divLeader=%b, nomenclature=%b, userDefaults=%b, multiFleetGammaAlpha=%b",
                         featureAOk, featureBOk, featureCOk, featureDOk, featureEOk, penalizedMaxCp, restoredMaxCp, debugLoggingToggleOk,
-                        autoOtcStickyAndInheritedOk, changeGDivisionLeaderOk, changeHNomenclatureOk, changeIDefaultSettingsOk));
+                        autoOtcStickyAndInheritedOk, changeGDivisionLeaderOk, changeHNomenclatureOk, changeIDefaultSettingsOk, enemyMultiFleetGammaToAlphaOk));
     }
 
     private static void auditEnumSuccinctnessAndClarity(UIAuditResult res) {
@@ -3828,7 +3900,7 @@ public class UITestHarness {
         playerDiv1.members.add(betaShip);
         playerDiv1.centroid.set(0f, -1200f);
         playerDiv1.spreadRadius = 400f;
-        playerDiv1.totalFpStrength = 44f;
+        playerDiv1.tsfCombatPower = 44f;
         playerDiv1.avgEngageRange = 1250f;
         playerGroup.divisions.add(playerDiv1);
 
@@ -3838,7 +3910,7 @@ public class UITestHarness {
         playerDiv2.members.add(alphaShip2);
         playerDiv2.centroid.set(700f, -1200f);
         playerDiv2.spreadRadius = 350f;
-        playerDiv2.totalFpStrength = 48f;
+        playerDiv2.tsfCombatPower = 48f;
         playerDiv2.avgEngageRange = 1150f;
         playerGroup.divisions.add(playerDiv2);
 
@@ -3847,7 +3919,7 @@ public class UITestHarness {
         enemyDiv.members.add(enemyShip);
         enemyDiv.centroid.set(0f, -200f); // Overlapping playerDiv1's Time circle
         enemyDiv.spreadRadius = 380f;
-        enemyDiv.totalFpStrength = 42f;
+        enemyDiv.tsfCombatPower = 42f;
         enemyDiv.avgEngageRange = 1200f;
         enemyGroup.divisions.add(enemyDiv);
 
@@ -4161,7 +4233,7 @@ public class UITestHarness {
         DivisionState enemyWarband1 = new DivisionState("wb_1", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Warband 1", cmdr);
         enemyWarband1.flagship = enemyTarget;
         enemyWarband1.members.add(enemyTarget);
-        enemyWarband1.totalFpStrength = 20f;
+        enemyWarband1.tsfCombatPower = 20f;
         DivisionModel.BattleGroupState eGroup = new DivisionModel.BattleGroupState(1, cmdr);
         eGroup.divisions.add(enemyWarband1);
         eGroup.shipIdToDivision.put(enemyTarget.getId(), enemyWarband1);
@@ -4399,7 +4471,8 @@ public class UITestHarness {
         boolean vsDoctrinePropagatedOk = cDiv1.voidstrikeObservance == PermanentDivisionManager.VoidstrikeTargetObservance.HIGH
                 && cDiv1.voidstrikeCoordination == PermanentDivisionManager.VoidstrikeCoordinationMode.COORDINATED
                 && cDiv1.voidstrikeAttackGeometry == PermanentDivisionManager.VoidstrikeAttackGeometry.ANVIL_CROSSFIRE
-                && cDiv1.voidstrikeSplitMode == PermanentDivisionManager.VoidstrikeSplitMode.UNIFIED
+                && cDiv1.voidstrikeSplitMode == PermanentDivisionManager.VoidstrikeSplitMode.SPLIT_TARGETS
+                && cDiv1.strikeCraftCapReserve == PermanentDivisionManager.StrikeCraftCapReserve.LIGHT_25
                 && cDiv1.voidstrikeGunneryMode == PermanentDivisionManager.VoidstrikeGunneryMode.AREA_SATURATION
                 && cDiv1.voidstrikeAoaCorrection == PermanentDivisionManager.VoidstrikeAoaCorrection.STRONG
                 && cDiv1.fighterFormation == PermanentDivisionManager.SquadronFormation.WEDGE
@@ -4472,7 +4545,7 @@ public class UITestHarness {
         DivisionState hhDiv = new DivisionState("hh_div", 0, 1, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", cmdr);
         hhDiv.flagship = mockHammerhead;
         hhDiv.members.add(mockHammerhead);
-        hhDiv.totalFpStrength = 10f;
+        hhDiv.tsfCombatPower = 10f;
         hhDiv.avgHullLevel = 1.0f;
         hhDiv.avgFluxLevel = 0.0f;
         hhDiv.avgEngageRange = 750f;
@@ -4647,21 +4720,21 @@ public class UITestHarness {
         bbUncommitted.members.add(damagedHammerhead);
         bbUncommitted.ableMemberCount = 4;
         bbUncommitted.isUnableDivision = false;
-        bbUncommitted.totalFpStrength = 112f;
+        bbUncommitted.tsfCombatPower = 112f;
         bbUncommitted.violentContactIntensity = 0.0f;
 
         DivisionState ffEng1 = new DivisionState("ff_1", 0, 2, DivisionArchetype.FRIGATE_DIVISION, "FF Div 1", cmdr);
         ffEng1.members.add(damagedHammerhead);
         ffEng1.ableMemberCount = 3;
         ffEng1.isUnableDivision = false;
-        ffEng1.totalFpStrength = 15f;
+        ffEng1.tsfCombatPower = 15f;
         ffEng1.violentContactIntensity = 0.85f;
 
         DivisionState ffEng2 = new DivisionState("ff_2", 0, 3, DivisionArchetype.FRIGATE_DIVISION, "FF Div 2", cmdr);
         ffEng2.members.add(damagedHammerhead);
         ffEng2.ableMemberCount = 3;
         ffEng2.isUnableDivision = false;
-        ffEng2.totalFpStrength = 15f;
+        ffEng2.tsfCombatPower = 15f;
         ffEng2.violentContactIntensity = 0.85f;
 
         engTestGroup.divisions.addAll(Arrays.asList(bbUncommitted, ffEng1, ffEng2));
@@ -4676,14 +4749,14 @@ public class UITestHarness {
         ffEng3.members.add(damagedHammerhead);
         ffEng3.ableMemberCount = 3;
         ffEng3.isUnableDivision = false;
-        ffEng3.totalFpStrength = 15f;
+        ffEng3.tsfCombatPower = 15f;
         ffEng3.violentContactIntensity = 0.85f;
 
         DivisionState ffEng4 = new DivisionState("ff_4", 0, 5, DivisionArchetype.FRIGATE_DIVISION, "FF Div 4", cmdr);
         ffEng4.members.add(damagedHammerhead);
         ffEng4.ableMemberCount = 3;
         ffEng4.isUnableDivision = false;
-        ffEng4.totalFpStrength = 15f;
+        ffEng4.tsfCombatPower = 15f;
         ffEng4.violentContactIntensity = 0.85f;
 
         engTestGroup.divisions.addAll(Arrays.asList(ffEng3, ffEng4));
@@ -4800,11 +4873,11 @@ public class UITestHarness {
         BattlefieldFirepowerEvaluator.updateCrossGroupTimeSpaceConvergence(musicTestEngine, alliedStationGroup, eGroup);
         List<DivisionState> stationBastions = BattlefieldFirepowerEvaluator.getDivisionsAndStationBastionsForRendering(musicTestEngine, alliedStationGroup);
         boolean stationTimeSpaceProjectedOk = !stationBastions.isEmpty()
-                && stationBastions.get(0).freeTimeRadius >= 850f
-                && stationBastions.get(0).effectiveTimeRadius >= 400f
+                && stationBastions.get(0).freeTimeRadius == 0f
+                && stationBastions.get(0).effectiveTimeRadius == 0f
                 && stationBastions.get(0).spaceInnerRadius >= 380f
                 && stationBastions.get(0).spaceDominatedRadius > stationBastions.get(0).spaceInnerRadius
-                && stationBastions.get(0).spacePotentialRadius > stationBastions.get(0).spaceDominatedRadius
+                && stationBastions.get(0).spacePotentialRadius >= stationBastions.get(0).spaceDominatedRadius
                 && stationBastions.get(0).directionalTimeInitialized
                 && stationBastions.get(0).directionalSpaceInitialized
                 && stationBastions.get(0).isStrongpoint;
@@ -5086,14 +5159,14 @@ public class UITestHarness {
         BattleGroupState okMyGroup = new BattleGroupState(0, cmdr);
         BattleGroupState okEnemyGroup = new BattleGroupState(1, cmdr);
         DivisionState okBattleDiv = new DivisionState("ok_b1", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", cmdr);
-        okBattleDiv.totalFpStrength = 48f;
+        okBattleDiv.tsfCombatPower = 48f;
         okBattleDiv.centroid.set(0f, -2000f);
         ShipAPI okB1Ship = createMockNamedShip("ok_b1_s", "HSS Onslaught", HullSize.CAPITAL_SHIP, 0f, -2000f, 90f, 0, humanCapt);
         okBattleDiv.flagship = okB1Ship;
         okBattleDiv.members.add(okB1Ship);
 
         DivisionState okFrigDiv = new DivisionState("ok_f2", 0, 2, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 2", cmdr);
-        okFrigDiv.totalFpStrength = 18f;
+        okFrigDiv.tsfCombatPower = 18f;
         okFrigDiv.centroid.set(3200f, -1500f);
         ShipAPI okF2Ship = createMockNamedShip("ok_f2_s", "HSS Lasher", HullSize.FRIGATE, 3200f, -1500f, 90f, 0, humanCapt);
         okFrigDiv.flagship = okF2Ship;
@@ -5104,14 +5177,14 @@ public class UITestHarness {
         okMyGroup.mainEffortDivision = okBattleDiv;
 
         DivisionState enmCogDiv = new DivisionState("enm_cog", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy Main Line", cmdr);
-        enmCogDiv.totalFpStrength = 42f;
+        enmCogDiv.tsfCombatPower = 42f;
         enmCogDiv.centroid.set(0f, 600f);
         ShipAPI enmCogShip = createMockNamedShip("enm_cog_s", "ISS Eagle", HullSize.CRUISER, 0f, 600f, 270f, 1, humanCapt);
         enmCogDiv.flagship = enmCogShip;
         enmCogDiv.members.add(enmCogShip);
 
         DivisionState enmFlankFreighters = new DivisionState("enm_flk", 1, 2, DivisionArchetype.SERVICE_GROUP, "Stray Flank Pack", cmdr);
-        enmFlankFreighters.totalFpStrength = 16f;
+        enmFlankFreighters.tsfCombatPower = 16f;
         enmFlankFreighters.centroid.set(3600f, -800f);
         ShipAPI enmFlkShip = createMockNamedShip("enm_flk_s", "Wayfarer", HullSize.FRIGATE, 3600f, -800f, 270f, 1, humanCapt);
         enmFlankFreighters.flagship = enmFlkShip;
@@ -5141,21 +5214,21 @@ public class UITestHarness {
         consentGroup.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.CRESCENT_HORNS;
         consentGroup.activeFleetWideFormation = PermanentDivisionManager.FleetWideFormation.CRESCENT_HORNS;
         DivisionState cMain = new DivisionState("c_m", 0, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div 1", cmdr);
-        cMain.totalFpStrength = 48f;
+        cMain.tsfCombatPower = 48f;
         cMain.centroid.set(0f, -3000f);
         cMain.members.add(okB1Ship);
         DivisionState cCruiser = new DivisionState("c_c", 0, 2, DivisionArchetype.CRUISER_DIVISION, "Line Cruiser Div 1", cmdr);
-        cCruiser.totalFpStrength = 30f;
+        cCruiser.tsfCombatPower = 30f;
         cCruiser.centroid.set(-800f, -3000f);
         cCruiser.members.add(okB1Ship);
         DivisionState cScoutDd = new DivisionState("c_d", 0, 3, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", cmdr);
-        cScoutDd.totalFpStrength = 20f;
+        cScoutDd.tsfCombatPower = 20f;
         cScoutDd.openingMission = DivisionMissionType.SCOUTING;
         cScoutDd.mainMission = DivisionMissionType.CLOSE_ACTION;
         cScoutDd.centroid.set(800f, -3000f);
         cScoutDd.members.add(okF2Ship);
         DivisionState cFrigL = new DivisionState("c_fl", 0, 4, DivisionArchetype.FRIGATE_DIVISION, "Frigate Div 1", cmdr);
-        cFrigL.totalFpStrength = 18f;
+        cFrigL.tsfCombatPower = 18f;
         cFrigL.openingMission = DivisionMissionType.ENVELOPMENT;
         cFrigL.centroid.set(-1600f, -3000f);
         cFrigL.members.add(okF2Ship);
@@ -6142,5 +6215,31 @@ public class UITestHarness {
                 "Fleet Doctrine 'Match Guns' Default Controls & 3-State Configure Division Standoff Highlighting (C2-INV-11)",
                 String.format(Locale.ROOT, "doctrineMatchGunsUi=%b, threeStateCfgUi=%b",
                         doctrineMatchGunsBtnOk, threeStateCfgUiOk));
+
+        boolean doctrineCarrierStandoffUiOk = false;
+        boolean cfgCarrierStandoffUiOk = false;
+        try {
+            String fddSrc = new String(
+                    Files.readAllBytes(new File("src/divisionai/FleetDoctrineDialog.java").toPath()),
+                    StandardCharsets.UTF_8);
+            String cfgSubSrc = new String(
+                    Files.readAllBytes(new File("src/divisionai/DivisionConfigureSubscreen.java").toPath()),
+                    StandardCharsets.UTF_8);
+            doctrineCarrierStandoffUiOk = fddSrc.contains("addCarrierStandoffModifierRow(")
+                    && fddSrc.contains("Carrier Standoff: Match Fighter Range")
+                    && fddSrc.contains("SET_CARRIER_STANDOFF_RANGE:")
+                    && fddSrc.contains("updateDivisionTypeCarrierStandoffMatchFighterRange(")
+                    && classHasMethod(FleetDoctrineDialog.class, "addCarrierStandoffModifierRow");
+            cfgCarrierStandoffUiOk = cfgSubSrc.contains("addDivisionCarrierStandoffRow(")
+                    && cfgSubSrc.contains("Match Fighter Range")
+                    && cfgSubSrc.contains("DIV_CARRIER_STANDOFF_RANGE:AUTO")
+                    && cfgSubSrc.contains("DIV_CARRIER_STANDOFF_RANGE:INHERIT");
+        } catch (Exception ignored) {
+        }
+        res.record(
+                doctrineCarrierStandoffUiOk && cfgCarrierStandoffUiOk,
+                "Carrier Standoff 'Match Fighter Range' UI Controls in Fleet Doctrine & Configure Division (SC-INV-05)",
+                String.format(Locale.ROOT, "doctrineCarrierStandoffUi=%b, cfgCarrierStandoffUi=%b",
+                        doctrineCarrierStandoffUiOk, cfgCarrierStandoffUiOk));
     }
 }

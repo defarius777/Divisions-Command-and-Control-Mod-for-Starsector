@@ -64,6 +64,11 @@ public class PermanentDivisionManager {
     public static final int MAX_DIVISION_INTERVAL_UNITS = 2200;
     public static final int MIN_STANDOFF_RANGE_UNITS = 300;
     public static final int MAX_STANDOFF_RANGE_UNITS = 2400;
+    public static final int MIN_CARRIER_STANDOFF_RANGE_UNITS = 1000;
+    public static final int MAX_CARRIER_STANDOFF_RANGE_UNITS = 5200;
+    public static final int DEFAULT_CARRIER_STANDOFF_RANGE_UNITS = 3200;
+    public static final float CARRIER_MATCH_FIGHTER_RANGE_RATIO = 0.80f;
+    public static final float MAX_EFFECTIVE_LPC_RANGE_FOR_STANDOFF_UNITS = 6500f;
     public static final int MIN_OPENING_DURATION_SEC = 30;
     public static final int MAX_OPENING_DURATION_SEC = 60;
 
@@ -89,6 +94,28 @@ public class PermanentDivisionManager {
         if (scale <= 1.15f) return MAX_STANDOFF_RANGE_UNITS;
         int scaled = Math.round((MAX_STANDOFF_RANGE_UNITS * scale) / 100f) * 100;
         return Math.max(MAX_STANDOFF_RANGE_UNITS, Math.min(16000, scaled));
+    }
+
+    public static int getEffectiveMaxCarrierStandoffRangeUnits() {
+        float scale = Math.max(
+                CombatPhysicsProfile.getGlobalFighterRangeScale(),
+                CombatPhysicsProfile.getGlobalWeaponRangeScale());
+        if (scale <= 1.15f) return MAX_CARRIER_STANDOFF_RANGE_UNITS;
+        int scaled = Math.round((MAX_CARRIER_STANDOFF_RANGE_UNITS * scale) / 100f) * 100;
+        return Math.max(MAX_CARRIER_STANDOFF_RANGE_UNITS, Math.min(24000, scaled));
+    }
+
+    public static int scaleVanillaCarrierStandoffRange(int vanillaUnits) {
+        float mult = Math.max(
+                CombatPhysicsProfile.getGlobalFighterRangeScale(),
+                CombatPhysicsProfile.getGlobalWeaponRangeScale());
+        if (mult <= 1.05f) return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS, Math.min(MAX_CARRIER_STANDOFF_RANGE_UNITS, vanillaUnits));
+        int scaled = Math.round((vanillaUnits * mult) / 100f) * 100;
+        return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS, Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), scaled));
+    }
+
+    public static int getEffectiveDefaultCarrierStandoffRangeUnits(DoctrineDivisionType dt) {
+        return scaleVanillaCarrierStandoffRange(DEFAULT_CARRIER_STANDOFF_RANGE_UNITS);
     }
 
     public static int scaleVanillaStationSpacing(int vanillaUnits) {
@@ -2207,7 +2234,7 @@ public class PermanentDivisionManager {
 
         /** Whether OTC taskings are binding (true) or requests a division may decline (false). */
         public boolean isBinding() {
-            return this != COMMAND_BY_NEGATION;
+            return this == POSITIVE_CONTROL || this == COMMAND_BY_DIRECTION;
         }
 
         /** Pre-v0.5.2 saved names (the enum was BattlegroupAuthority). */
@@ -2358,6 +2385,102 @@ public class PermanentDivisionManager {
                 if (v.name().equalsIgnoreCase(id)) return v;
             }
             return fallback;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-20: Resolves a concise operational posture title for any {@code OtcAuthority x Conduct of Battle}
+     * pairing (including custom operational axes) without adding extra doctrine controls.
+     */
+    public static String resolveOtcConductCouplingTitle(
+            OtcAuthority authority,
+            OperationalAnchor anchor,
+            DecisiveArm arm,
+            EngagementDiscipline discipline) {
+        OtcAuthority auth = (authority != null) ? authority : OtcAuthority.COMMAND_BY_DIRECTION;
+        OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
+        if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
+            if (anc == OperationalAnchor.OPEN_FLOTILLA) {
+                return "Swarm Fire Control";
+            } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
+                return "Strike & Fire Director";
+            }
+            return "Fire-Control Director";
+        }
+        switch (anc) {
+            case OPEN_FLOTILLA:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "Synchronized Strike Packs";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Directed Wolfpack Cells";
+                } else {
+                    return "Autonomous Wolfpacks";
+                }
+            case CARRIER_SCREEN:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "Dressed Carrier Breakwater";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Carrier-Guided Breakwater";
+                } else {
+                    return "Elastic Carrier Cordon";
+                }
+            case BATTLE_LINE:
+            default:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "Crushed-Wing Oblique Line";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Zone Anvil & Open-Flank Turn";
+                } else {
+                    return "Mission Line & Veto Guard";
+                }
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-20: Resolves the live one-line operational coupling summary shown in {@code FleetDoctrineDialog}
+     * explaining how the selected {@code OtcAuthority} interacts with the active {@code Conduct of Battle}.
+     */
+    public static String resolveOtcConductCouplingSummary(
+            OtcAuthority authority,
+            OperationalAnchor anchor,
+            DecisiveArm arm,
+            EngagementDiscipline discipline) {
+        OtcAuthority auth = (authority != null) ? authority : OtcAuthority.COMMAND_BY_DIRECTION;
+        OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
+        if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
+            if (anc == OperationalAnchor.OPEN_FLOTILLA) {
+                return "No fleet leash: flotillas hunt on crossfire bearings while OTC assigns targets and clears firing arcs.";
+            } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
+                return "No fleet leash: air wings and escorts self-position while OTC directs target locks and firing lanes.";
+            }
+            return "No fleet leash: divisions hold own standoff while OTC designates targets, overkill caps, and clear firing arcs.";
+        }
+        switch (anc) {
+            case OPEN_FLOTILLA:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "OTC coordinates two convergent strike cells — one kites enemy bows while the other strikes the open flank.";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Divisions split into convergent wolfpack cells to lure enemy shields and roll up exposed flanks.";
+                } else {
+                    return "Wolfpack cells hunt autonomously on crossfire axes; OTC steps in only on pocket or isolation vetoes.";
+                }
+            case CARRIER_SCREEN:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "Carriers set a standoff lee orbit as Fleet Guide while warships dress a curved breakwater arc ahead.";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Carriers step along a safe lee orbit while surface divisions hold a 110-deg breakwater arc across threats.";
+                } else {
+                    return "Carriers maintain standoff orbit; escorts hunt freely until OTC vetoes any move that unmasks the carriers.";
+                }
+            case BATTLE_LINE:
+            default:
+                if (auth == OtcAuthority.POSITIVE_CONTROL) {
+                    return "Dressed battleline weights one wing to crush an open flank while the refused wing delays at standoff.";
+                } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
+                    return "Main Effort fixes the clash zone while wing divisions concentrate on the enemy's most exposed flank.";
+                } else {
+                    return "Divisions fight on mission initiative along the front; OTC enforces pocket/isolation vetoes and reserves.";
+                }
         }
     }
 
@@ -2557,6 +2680,8 @@ public class PermanentDivisionManager {
         private final Map<DoctrineDivisionType, DivisionRammingMode> rammingModeByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, DivisionRammingTargetScope> rammingTargetScopeByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, Integer> maxRammingSlotsByType = new LinkedHashMap<>();
+        private final Map<DoctrineDivisionType, Integer> carrierStandoffRangeByType = new LinkedHashMap<>();
+        private final Map<DoctrineDivisionType, Boolean> carrierStandoffMatchFighterRangeByType = new LinkedHashMap<>();
         private final Set<OtcPlay> enabledPlays = EnumSet.of(
                 OtcPlay.LINE_AND_FIRE_DISTRIBUTION,
                 OtcPlay.DOUBLING,
@@ -2587,6 +2712,8 @@ public class PermanentDivisionManager {
                 divisionIntervalByType.put(dt, getEffectiveDefaultDivisionIntervalUnits(dt));
                 standoffRangeByType.put(dt, getEffectiveDefaultStandoffRangeUnits(dt));
                 standoffMatchGunsByType.put(dt, Boolean.TRUE);
+                carrierStandoffRangeByType.put(dt, getEffectiveDefaultCarrierStandoffRangeUnits(dt));
+                carrierStandoffMatchFighterRangeByType.put(dt, Boolean.TRUE);
                 stationKeepingByType.put(dt, dt.defaultStationKeepingMult);
                 engineTelegraphByType.put(dt, DivisionEngineTelegraph.AUTO);
                 openingMissionByType.put(dt, dt.defaultOpeningMission);
@@ -2977,6 +3104,13 @@ public class PermanentDivisionManager {
         }
 
         public static VoidstrikeSplitMode defaultVoidstrikeSplitModeFor(DoctrineDivisionType dt) {
+            if (dt == DoctrineDivisionType.FLEET_CARRIER
+                    || (dt != null && dt.isBattlecarrierType())
+                    || dt == DoctrineDivisionType.LIGHT_CARRIER
+                    || dt == DoctrineDivisionType.ESCORT_CARRIER
+                    || dt == DoctrineDivisionType.CARRIER_GROUP) {
+                return VoidstrikeSplitMode.SPLIT_TARGETS;
+            }
             return VoidstrikeSplitMode.UNIFIED;
         }
 
@@ -3053,6 +3187,13 @@ public class PermanentDivisionManager {
         }
 
         public static StrikeCraftCapReserve defaultStrikeCraftCapReserveFor(DoctrineDivisionType dt) {
+            if (dt == DoctrineDivisionType.FLEET_CARRIER
+                    || (dt != null && dt.isBattlecarrierType())
+                    || dt == DoctrineDivisionType.LIGHT_CARRIER
+                    || dt == DoctrineDivisionType.ESCORT_CARRIER
+                    || dt == DoctrineDivisionType.CARRIER_GROUP) {
+                return StrikeCraftCapReserve.LIGHT_25;
+            }
             return StrikeCraftCapReserve.NONE;
         }
 
@@ -3348,6 +3489,36 @@ public class PermanentDivisionManager {
             standoffMatchGunsByType.put(dt, Boolean.FALSE);
         }
 
+        public int getCarrierStandoffRange(DoctrineDivisionType dt) {
+            if (dt == null) return getEffectiveDefaultCarrierStandoffRangeUnits(null);
+            Integer v = (carrierStandoffRangeByType != null) ? carrierStandoffRangeByType.get(dt) : null;
+            int raw = v != null ? v : getEffectiveDefaultCarrierStandoffRangeUnits(dt);
+            return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS, Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), raw));
+        }
+
+        public boolean isCarrierStandoffMatchFighterRange(DoctrineDivisionType dt) {
+            if (dt == null) return true;
+            return carrierStandoffMatchFighterRangeByType == null
+                    || !Boolean.FALSE.equals(carrierStandoffMatchFighterRangeByType.get(dt));
+        }
+
+        public void setCarrierStandoffMatchFighterRange(DoctrineDivisionType dt, boolean matchFighterRange) {
+            if (dt == null) return;
+            carrierStandoffMatchFighterRangeByType.put(dt, Boolean.valueOf(matchFighterRange));
+        }
+
+        public void setCarrierStandoffRangeBaselinePreservingMode(DoctrineDivisionType dt, int units) {
+            if (dt == null) return;
+            int clamped = Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS, Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), units));
+            carrierStandoffRangeByType.put(dt, clamped);
+        }
+
+        public void setCarrierStandoffRange(DoctrineDivisionType dt, int units) {
+            if (dt == null) return;
+            setCarrierStandoffRangeBaselinePreservingMode(dt, units);
+            carrierStandoffMatchFighterRangeByType.put(dt, Boolean.FALSE);
+        }
+
         public float getStationKeepingMult(DoctrineDivisionType dt) {
             if (dt == null) return 1.0f;
             Float v = stationKeepingByType.get(dt);
@@ -3632,6 +3803,18 @@ public class PermanentDivisionManager {
                 } else if (stObj instanceof Number) {
                     cfg.setStandoffMatchGuns(dt, false);
                 }
+                Object cvStObj = map.get("carrier_standoff_" + dt.name());
+                if (cvStObj instanceof Number) {
+                    int cvStVal = ((Number) cvStObj).intValue();
+                    if (CombatPhysicsProfile.isGlobalScaledEnvironment() && cvStVal == DEFAULT_CARRIER_STANDOFF_RANGE_UNITS) {
+                        cvStVal = getEffectiveDefaultCarrierStandoffRangeUnits(dt);
+                    }
+                    cfg.setCarrierStandoffRangeBaselinePreservingMode(dt, cvStVal);
+                }
+                Object cvStMatchObj = map.get("carrier_standoff_match_fighters_" + dt.name());
+                if (cvStMatchObj instanceof Boolean) {
+                    cfg.setCarrierStandoffMatchFighterRange(dt, ((Boolean) cvStMatchObj).booleanValue());
+                }
                 if (lsObj instanceof Number) {
                     cfg.setStationKeepingMult(dt, ((Number) lsObj).floatValue());
                 }
@@ -3803,6 +3986,8 @@ public class PermanentDivisionManager {
             serialized.put("inter_spacing_" + dt.name(), cfg.getDivisionInterval(dt));
             serialized.put("standoff_" + dt.name(), cfg.getStandoffRange(dt));
             serialized.put("standoff_match_guns_" + dt.name(), Boolean.valueOf(cfg.isStandoffMatchGuns(dt)));
+            serialized.put("carrier_standoff_" + dt.name(), cfg.getCarrierStandoffRange(dt));
+            serialized.put("carrier_standoff_match_fighters_" + dt.name(), Boolean.valueOf(cfg.isCarrierStandoffMatchFighterRange(dt)));
             serialized.put("leash_" + dt.name(), cfg.getStationKeepingMult(dt));
             serialized.put("opening_mission_" + dt.name(), cfg.getOpeningMission(dt).name());
             serialized.put("main_mission_" + dt.name(), cfg.getMainMission(dt).name());
@@ -3909,6 +4094,20 @@ public class PermanentDivisionManager {
         if (dt == null) return;
         FleetDoctrineConfig cfg = getFleetDoctrine();
         cfg.setStandoffMatchGuns(dt, matchGuns);
+        saveFleetDoctrine(cfg);
+    }
+
+    public static void updateDivisionTypeCarrierStandoffRange(DoctrineDivisionType dt, int newStandoffUnits) {
+        if (dt == null) return;
+        FleetDoctrineConfig cfg = getFleetDoctrine();
+        cfg.setCarrierStandoffRange(dt, newStandoffUnits);
+        saveFleetDoctrine(cfg);
+    }
+
+    public static void updateDivisionTypeCarrierStandoffMatchFighterRange(DoctrineDivisionType dt, boolean matchFighterRange) {
+        if (dt == null) return;
+        FleetDoctrineConfig cfg = getFleetDoctrine();
+        cfg.setCarrierStandoffMatchFighterRange(dt, matchFighterRange);
         saveFleetDoctrine(cfg);
     }
 
@@ -4484,6 +4683,10 @@ public class PermanentDivisionManager {
         public boolean customStandoffManual = false;
         /** Spec 01 C2-INV-11: True when this division explicitly overrides Fleet Doctrine with dynamic per-division Match Guns. */
         public boolean customStandoffMatchGuns = false;
+        /** Spec 02 SC-INV-05: Per-division Carrier Standoff Range override (null = inherit from Fleet Doctrine). */
+        public Integer customCarrierStandoffRange = null;
+        public boolean customCarrierStandoffManual = false;
+        public boolean customCarrierStandoffMatchFighterRange = false;
         public DivisionMissionType customOpeningMission = null;
         public DivisionMissionType customMainMission = null;
         public StrikeCraftMissionType customStrikeCraftOpeningMission = null;
@@ -4990,6 +5193,261 @@ public class PermanentDivisionManager {
             }
         }
         return cfg != null ? cfg.getStandoffRange(dt) : getEffectiveDefaultStandoffRangeUnits(dt);
+    }
+
+    public static boolean isEffectiveCarrierStandoffMatchFighterRange(
+            PermanentDivisionSpec spec,
+            FleetDoctrineConfig cfg) {
+        if (spec != null && !spec.customCarrierStandoffMatchFighterRange
+                && spec.customCarrierStandoffRange != null
+                && spec.customCarrierStandoffManual) {
+            return false;
+        }
+        if (spec != null && spec.customCarrierStandoffMatchFighterRange) {
+            return true;
+        }
+        DoctrineDivisionType dt = DoctrineDivisionType.forArchetype(spec != null ? spec.archetype : null);
+        return cfg == null || cfg.isCarrierStandoffMatchFighterRange(dt);
+    }
+
+    public static int resolveEffectiveCarrierStandoffRange(PermanentDivisionSpec spec, FleetDoctrineConfig cfg) {
+        CampaignFleetAPI fleet = null;
+        try {
+            SectorAPI sector = Global.getSector();
+            if (sector != null) {
+                fleet = sector.getPlayerFleet();
+            }
+        } catch (Throwable ignored) {
+        }
+        return resolveEffectiveCarrierStandoffRange(spec, cfg, fleet);
+    }
+
+    public static int resolveEffectiveCarrierStandoffRange(
+            PermanentDivisionSpec spec,
+            FleetDoctrineConfig cfg,
+            CampaignFleetAPI fleet) {
+        if (spec != null && !spec.customCarrierStandoffMatchFighterRange && spec.customCarrierStandoffRange != null) {
+            return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS,
+                    Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), spec.customCarrierStandoffRange));
+        }
+        DoctrineDivisionType dt = DoctrineDivisionType.forArchetype(spec != null ? spec.archetype : null);
+        boolean matchFighters = isEffectiveCarrierStandoffMatchFighterRange(spec, cfg);
+        if (matchFighters && spec != null && fleet != null && !spec.memberIds.isEmpty()) {
+            int fighterStandoff = computeDivisionMatchedFighterStandoff(spec, fleet);
+            if (fighterStandoff > 0) {
+                return fighterStandoff;
+            }
+            int gunFallback = computeDivisionLongestGunRange(spec, fleet);
+            if (gunFallback > 0) {
+                return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS, gunFallback);
+            }
+        }
+        return cfg != null ? cfg.getCarrierStandoffRange(dt) : getEffectiveDefaultCarrierStandoffRangeUnits(dt);
+    }
+
+    /**
+     * Spec 02 SC-INV-05: Computes "Match Fighter Range" for a campaign division as 80% of the
+     * Ordnance-Point-weighted average maximum engagement range of all fitted offensive LPCs across the
+     * division's assigned hulls. 0-range PD/escort wings (or ships with Defensive Targeting Array) are
+     * excluded when offensive >0-range wings exist; map-wide 100,000u exotic wings cap at 6,500u * fScale.
+     * Returns 0 if the division has no offensive wings fitted.
+     */
+    public static int computeDivisionMatchedFighterStandoff(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+        if (spec == null || fleet == null || spec.memberIds.isEmpty()) return 0;
+        List<FleetMemberAPI> members = getMembersInDivision(spec, fleet);
+        return computeDivisionMatchedFighterStandoffFromMembers(members);
+    }
+
+    public static int computeDivisionMatchedFighterStandoffFromMembers(List<FleetMemberAPI> members) {
+        if (members == null || members.isEmpty()) return 0;
+        float fScale = CombatPhysicsProfile.getGlobalFighterRangeScale();
+        float maxSingleWingCap = MAX_EFFECTIVE_LPC_RANGE_FOR_STANDOFF_UNITS * Math.max(1f, fScale);
+        float weightedRangeSum = 0f;
+        float totalOp = 0f;
+
+        for (FleetMemberAPI m : members) {
+            if (m == null || m.isFighterWing() || m.isMothballed()) continue;
+            ShipVariantAPI v = m.getVariant();
+            if (v == null || v.hasHullMod("defensive_targeting_array")) continue;
+            List<String> fittedWings = v.getFittedWings();
+            if (fittedWings == null || fittedWings.isEmpty()) continue;
+            for (String wingId : fittedWings) {
+                if (wingId == null || wingId.isEmpty()) continue;
+                com.fs.starfarer.api.loading.FighterWingSpecAPI wSpec = null;
+                try {
+                    if (Global.getSettings() != null) {
+                        wSpec = Global.getSettings().getFighterWingSpec(wingId);
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (wSpec == null) continue;
+                float rawRange = wSpec.getRange();
+                if (rawRange <= 0f || wSpec.isSupport() && rawRange <= 200f) continue;
+                float effRange = rawRange;
+                try {
+                    if (m.getStats() != null && m.getStats().getFighterWingRange() != null) {
+                        float statComputed = m.getStats().getFighterWingRange().computeEffective(rawRange);
+                        if (statComputed > 0f) effRange = statComputed;
+                    } else if (fScale > 1.01f) {
+                        effRange = rawRange * fScale;
+                    }
+                } catch (Throwable ignored) {
+                    if (fScale > 1.01f) effRange = rawRange * fScale;
+                }
+                if (v.hasHullMod("recovery_shuttles") && Math.abs(effRange - rawRange) < 1f) {
+                    effRange *= 0.85f;
+                }
+                effRange = Math.min(effRange, maxSingleWingCap);
+                if (effRange <= 200f) continue;
+
+                float op = 0f;
+                try {
+                    op = wSpec.getOpCost(m.getStats());
+                } catch (Throwable ignored) {
+                }
+                if (op <= 0f) {
+                    try {
+                        op = wSpec.getOpCost(null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (op <= 0f) op = 8f;
+                weightedRangeSum += effRange * op;
+                totalOp += op;
+            }
+        }
+        if (totalOp <= 0.01f) return 0;
+        float matched = (weightedRangeSum / totalOp) * CARRIER_MATCH_FIGHTER_RANGE_RATIO;
+        int rounded = Math.round(matched / 25f) * 25;
+        return Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS,
+                Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), rounded));
+    }
+
+    /**
+     * Spec 02 SC-INV-05: Combat-layer "Match Fighter Range" (80% OP-weighted average maximum LPC range)
+     * across all alive non-zeroed carrier hulls in {@code div}.
+     */
+    public static float computeCombatDivisionMatchedFighterStandoff(
+            com.fs.starfarer.api.combat.CombatEngineAPI engine,
+            DivisionState div,
+            DoctrineDivisionType dt,
+            FleetDoctrineConfig optionalCfg) {
+        float fScale = CombatPhysicsProfile.getFighterRangeScale(engine);
+        float maxSingleWingCap = MAX_EFFECTIVE_LPC_RANGE_FOR_STANDOFF_UNITS * Math.max(1f, fScale);
+        float weightedRangeSum = 0f;
+        float totalOp = 0f;
+
+        if (div != null) {
+            List<com.fs.starfarer.api.combat.ShipAPI> candidates = div.getAliveMembers();
+            if (candidates.isEmpty() && div.members != null) {
+                candidates = div.members;
+            }
+            for (int i = 0, n = candidates.size(); i < n; i++) {
+                com.fs.starfarer.api.combat.ShipAPI ship = candidates.get(i);
+                if (ship == null || ship.isFighter()) continue;
+                if (VoidstrikeCoordinator.isCarrierFighterRangeZeroedByHullmod(ship)) continue;
+                List<com.fs.starfarer.api.combat.FighterWingAPI> liveWings = ship.getAllWings();
+                if (liveWings != null && !liveWings.isEmpty()) {
+                    for (com.fs.starfarer.api.combat.FighterWingAPI w : liveWings) {
+                        if (w == null) continue;
+                        if (VoidstrikeCoordinator.isWingTetheredZeroRange(ship, w)
+                                || VoidstrikeCoordinator.isSupportEscortOnlyWing(ship, w)) {
+                            continue;
+                        }
+                        float doctrinalRange = 0f;
+                        float liveWingRange = w.getRange();
+                        if (liveWingRange > 0f) {
+                            float vsBoost = 0f;
+                            if (ship.getMutableStats() != null && ship.getMutableStats().getFighterWingRange() != null) {
+                                com.fs.starfarer.api.combat.MutableStat.StatMod vsMod =
+                                        ship.getMutableStats().getFighterWingRange().getFlatBonus(
+                                                VoidstrikeCoordinator.VOIDSTRIKE_MAX_RANGE_STAT_ID);
+                                if (vsMod != null && vsMod.getValue() > 0f) {
+                                    vsBoost = vsMod.getValue();
+                                }
+                            }
+                            doctrinalRange = liveWingRange - vsBoost;
+                        }
+                        com.fs.starfarer.api.loading.FighterWingSpecAPI wSpec = w.getSpec();
+                        if (doctrinalRange <= 200f && wSpec != null && wSpec.getRange() > 0f) {
+                            doctrinalRange = wSpec.getRange() * fScale;
+                            if (ship.getVariant() != null && ship.getVariant().hasHullMod("recovery_shuttles")) {
+                                doctrinalRange *= 0.85f;
+                            }
+                        }
+                        doctrinalRange = Math.min(doctrinalRange, maxSingleWingCap);
+                        if (doctrinalRange <= 200f) continue;
+
+                        float op = 0f;
+                        if (wSpec != null) {
+                            try {
+                                op = wSpec.getOpCost(ship.getMutableStats());
+                            } catch (Throwable ignored) {
+                            }
+                            if (op <= 0f) {
+                                try {
+                                    op = wSpec.getOpCost(null);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                        if (op <= 0f) op = 8f;
+                        weightedRangeSum += doctrinalRange * op;
+                        totalOp += op;
+                    }
+                } else if (ship.getVariant() != null && ship.getVariant().getFittedWings() != null) {
+                    for (String wingId : ship.getVariant().getFittedWings()) {
+                        if (wingId == null || wingId.isEmpty()) continue;
+                        com.fs.starfarer.api.loading.FighterWingSpecAPI wSpec = null;
+                        try {
+                            if (Global.getSettings() != null) {
+                                wSpec = Global.getSettings().getFighterWingSpec(wingId);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        if (wSpec == null || wSpec.getRange() <= 0f) continue;
+                        float doctrinalRange = Math.min(wSpec.getRange() * fScale, maxSingleWingCap);
+                        if (ship.getVariant().hasHullMod("recovery_shuttles")) {
+                            doctrinalRange *= 0.85f;
+                        }
+                        float op = 0f;
+                        try {
+                            op = wSpec.getOpCost(ship.getMutableStats());
+                        } catch (Throwable ignored) {
+                        }
+                        if (op <= 0f) {
+                            try {
+                                op = wSpec.getOpCost(null);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (op <= 0f) op = 8f;
+                        weightedRangeSum += doctrinalRange * op;
+                        totalOp += op;
+                    }
+                }
+            }
+        }
+
+        float minFloor = MIN_CARRIER_STANDOFF_RANGE_UNITS * Math.max(1f, fScale);
+        float maxCeil = Math.max(getEffectiveMaxCarrierStandoffRangeUnits(), MAX_CARRIER_STANDOFF_RANGE_UNITS * Math.max(1f, fScale));
+        if (totalOp > 0.01f) {
+            float matched = (weightedRangeSum / totalOp) * CARRIER_MATCH_FIGHTER_RANGE_RATIO;
+            return Math.max(minFloor, Math.min(maxCeil, matched));
+        }
+        if (div != null && div.avgEngageRange > 1350f && div.avgEngageRange < 25000f * Math.max(1f, fScale)) {
+            float matched = Math.min(div.avgEngageRange, maxSingleWingCap) * CARRIER_MATCH_FIGHTER_RANGE_RATIO;
+            return Math.max(minFloor, Math.min(maxCeil, matched));
+        }
+        if (div != null) {
+            float gunFallback = computeCombatDivisionMatchedGunStandoff(div, dt, optionalCfg);
+            if (gunFallback > 0f) {
+                return Math.max(MIN_STANDOFF_RANGE_UNITS, gunFallback);
+            }
+        }
+        return optionalCfg != null
+                ? optionalCfg.getCarrierStandoffRange(dt)
+                : DEFAULT_CARRIER_STANDOFF_RANGE_UNITS * Math.max(1f, fScale);
     }
 
     public static DivisionMissionType resolveEffectiveOpeningMission(PermanentDivisionSpec spec, FleetDoctrineConfig cfg) {
@@ -5628,6 +6086,31 @@ public class PermanentDivisionManager {
         });
     }
 
+    public static void autoSetDivisionCarrierStandoffRange(String divisionId) {
+        mutatePlayerDivisionSpec(divisionId, new DivisionSpecMutator() {
+            @Override
+            public void mutate(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+                spec.customCarrierStandoffMatchFighterRange = true;
+                spec.customCarrierStandoffRange = null;
+                spec.customCarrierStandoffManual = false;
+            }
+        });
+    }
+
+    public static void updateDivisionCarrierStandoffRange(String divisionId, final Integer carrierStandoff) {
+        mutatePlayerDivisionSpec(divisionId, new DivisionSpecMutator() {
+            @Override
+            public void mutate(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+                spec.customCarrierStandoffMatchFighterRange = false;
+                spec.customCarrierStandoffRange = (carrierStandoff != null)
+                        ? Math.max(MIN_CARRIER_STANDOFF_RANGE_UNITS,
+                                Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), carrierStandoff))
+                        : null;
+                spec.customCarrierStandoffManual = (carrierStandoff != null);
+            }
+        });
+    }
+
     public static void updateIndividualDivisionSettings(
             String divisionId,
             final boolean updateIntra,
@@ -5996,6 +6479,7 @@ public class PermanentDivisionManager {
                 spec.archetype,
                 resolvedDisplayName,
                 cmdr);
+        combatDiv.isAlliedDivision = battleGroup.isAlliedAi;
         combatDiv.nomenclatureCategory = battleGroup.nomenclatureCategory;
         combatDiv.flagship = leaderShip;
         for (ShipCapabilityProfile p : members) {
@@ -7125,6 +7609,9 @@ public class PermanentDivisionManager {
         copy.customStandoffRange = spec.customStandoffRange;
         copy.customStandoffManual = spec.customStandoffManual;
         copy.customStandoffMatchGuns = spec.customStandoffMatchGuns;
+        copy.customCarrierStandoffRange = spec.customCarrierStandoffRange;
+        copy.customCarrierStandoffManual = spec.customCarrierStandoffManual;
+        copy.customCarrierStandoffMatchFighterRange = spec.customCarrierStandoffMatchFighterRange;
         copy.customMovementStickiness = spec.customMovementStickiness;
         copy.customEngineTelegraph = spec.customEngineTelegraph;
         copy.customOpeningMission = spec.customOpeningMission;
@@ -7652,6 +8139,40 @@ public class PermanentDivisionManager {
         div.hasExplicitCustomStandoff = lockExplicitStandoff;
         div.standoffRange = adaptDoctrinalStandoffToLiveEnvelope(
                 div, dt, rawConfiguredStandoff, lockExplicitStandoff);
+
+        // Spec 02 SC-INV-05: Carrier Standoff Range ("Match Fighter Range" = 80% OP-weighted LPC max range, or explicit override)
+        boolean hasExplicitManualDivCarrierStandoff = optionalSpec != null
+                && !optionalSpec.customCarrierStandoffMatchFighterRange
+                && optionalSpec.customCarrierStandoffRange != null
+                && optionalSpec.customCarrierStandoffManual;
+        boolean useMatchFighterRange = !hasExplicitManualDivCarrierStandoff
+                && ((optionalSpec != null && optionalSpec.customCarrierStandoffMatchFighterRange)
+                || ((optionalSpec == null || (optionalSpec.customCarrierStandoffRange == null && !optionalSpec.customCarrierStandoffMatchFighterRange))
+                        && cfg.isCarrierStandoffMatchFighterRange(dt)));
+        boolean isExplicitFixedDoctrineCarrierStandoff = !hasExplicitManualDivCarrierStandoff
+                && !useMatchFighterRange
+                && !cfg.isCarrierStandoffMatchFighterRange(dt);
+        div.carrierStandoffMatchFighterRange = useMatchFighterRange;
+        div.hasExplicitCustomCarrierStandoff = hasExplicitManualDivCarrierStandoff || isExplicitFixedDoctrineCarrierStandoff;
+        if (useMatchFighterRange) {
+            int specFighterStandoff = 0;
+            if (optionalSpec != null && !optionalSpec.memberIds.isEmpty()) {
+                try {
+                    SectorAPI sector = Global.getSector();
+                    if (sector != null && sector.getPlayerFleet() != null && div.side == 0) {
+                        specFighterStandoff = computeDivisionMatchedFighterStandoff(optionalSpec, sector.getPlayerFleet());
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            div.carrierStandoffRange = (specFighterStandoff > 0)
+                    ? specFighterStandoff
+                    : computeCombatDivisionMatchedFighterStandoff(null, div, dt, cfg);
+        } else {
+            div.carrierStandoffRange = (optionalSpec != null)
+                    ? resolveEffectiveCarrierStandoffRange(optionalSpec, cfg)
+                    : cfg.getCarrierStandoffRange(dt);
+        }
         div.doctrinalMovementStickiness = (optionalSpec != null)
                 ? resolveEffectiveMovementStickiness(optionalSpec, cfg)
                 : cfg.getMovementStickiness(dt);
@@ -8804,6 +9325,9 @@ public class PermanentDivisionManager {
         Object cStandoff = map.get("customLineStandoff");
         Object cStandoffManual = map.get("customLineStandoffManual");
         Object cStandoffMatchGuns = map.get("customLineStandoffMatchGuns");
+        Object cCvStandoff = map.get("customCarrierStandoff");
+        Object cCvStandoffManual = map.get("customCarrierStandoffManual");
+        Object cCvStandoffMatchFighters = map.get("customCarrierStandoffMatchFighters");
         Object cOpenMis = map.get("customOpeningMission");
         Object cMainMis = map.get("customMainMission");
         Object cScOpenMis = map.get("customStrikeCraftOpeningMission");
@@ -8850,6 +9374,9 @@ public class PermanentDivisionManager {
         if (cStandoff instanceof Number) spec.customStandoffRange = ((Number) cStandoff).intValue();
         spec.customStandoffManual = Boolean.TRUE.equals(cStandoffManual);
         spec.customStandoffMatchGuns = Boolean.TRUE.equals(cStandoffMatchGuns);
+        if (cCvStandoff instanceof Number) spec.customCarrierStandoffRange = ((Number) cCvStandoff).intValue();
+        spec.customCarrierStandoffManual = Boolean.TRUE.equals(cCvStandoffManual);
+        spec.customCarrierStandoffMatchFighterRange = Boolean.TRUE.equals(cCvStandoffMatchFighters);
         if (cOpenMis instanceof String) spec.customOpeningMission = DivisionMissionType.fromId((String) cOpenMis, null);
         if (cMainMis instanceof String) spec.customMainMission = DivisionMissionType.fromId((String) cMainMis, null);
         if (cPrefSpace instanceof String) spec.customLineStation = LineStation.fromId((String) cPrefSpace, null);
@@ -8978,6 +9505,14 @@ public class PermanentDivisionManager {
             map.put("customLineStandoff", spec.customStandoffRange);
             if (spec.customStandoffManual) {
                 map.put("customLineStandoffManual", Boolean.TRUE);
+            }
+        }
+        if (spec.customCarrierStandoffMatchFighterRange) {
+            map.put("customCarrierStandoffMatchFighters", Boolean.TRUE);
+        } else if (spec.customCarrierStandoffRange != null) {
+            map.put("customCarrierStandoff", spec.customCarrierStandoffRange);
+            if (spec.customCarrierStandoffManual) {
+                map.put("customCarrierStandoffManual", Boolean.TRUE);
             }
         }
         if (spec.customOpeningMission != null) map.put("customOpeningMission", spec.customOpeningMission.name());

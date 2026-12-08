@@ -84,6 +84,7 @@ public class VoidstrikeCoordinator {
     static final List<VoidstrikeRecord> activeVoidstrikes = new ArrayList<>();
     static final List<VoidstrikeRecord> recentVoidstrikeHistory = new ArrayList<>();
     static final int[] nextVoidstrikeNumberBySide = new int[]{1, 1, 1};
+    static final String[] lastCulminationReasonBySide = new String[]{null, null, null};
     static CombatEngineAPI lastVoidstrikeUpdateEngine = null;
     static float lastVoidstrikeUpdateTime = -100f;
 
@@ -103,10 +104,19 @@ public class VoidstrikeCoordinator {
         public float packageStrikePassTimeoutSec = 24f;
     }
 
+    public static final float VOIDSTRIKE_RECRUITMENT_WINDOW_SEC = 2.75f;
+    public static final float FLY_THROUGH_CARROT_LEAD_UNITS = 820f;
+
     public static class VoidstrikeRecord {
         public final int side; // 0 = Player, 1 = Enemy, 2 = Allies
         public int voidstrikeNumber;
         public String targetKey;
+        public DivisionState targetDivision = null;
+        public ShipAPI targetShip = null;
+        public boolean recruitmentClosed = false;
+        public float pushCommitTime = -100f;
+        public final Set<String> committedWingKeys = new java.util.LinkedHashSet<>();
+        public final Set<String> completedRearmedWingKeys = new java.util.LinkedHashSet<>();
         public final Set<String> participatingDivisionIds = new java.util.LinkedHashSet<>();
         public final Set<DivisionState> participatingDivisions = new java.util.LinkedHashSet<>();
         public final Set<String> participatingWingKeys = new java.util.LinkedHashSet<>();
@@ -211,6 +221,9 @@ public class VoidstrikeCoordinator {
         nextVoidstrikeNumberBySide[0] = 1;
         nextVoidstrikeNumberBySide[1] = 1;
         nextVoidstrikeNumberBySide[2] = 1;
+        lastCulminationReasonBySide[0] = null;
+        lastCulminationReasonBySide[1] = null;
+        lastCulminationReasonBySide[2] = null;
         lastVoidstrikeUpdateEngine = null;
         lastVoidstrikeUpdateTime = -100f;
         lastVoidstrikePlayerGroup = null;
@@ -1608,16 +1621,39 @@ public class VoidstrikeCoordinator {
         int reqDepth = Math.max(1, Math.min(10, div.voidstrikeSquadronDepth));
         int reqWidth = Math.max(1, Math.min(10, div.voidstrikeSquadronWidth));
         int totalDivWings = 0;
-        int priorCarrierWings = 0;
+        int totalDivNonBomberStrikeWings = 0;
+        int priorCarrierNonBomberStrikeWings = 0;
+        int priorCarrierBomberStrikeWings = 0;
         List<ShipAPI> divAlive = div.getAliveMembers();
         for (int i = 0; i < divAlive.size(); i++) {
             ShipAPI m = divAlive.get(i);
             if (!isCarrierUnderDivisionFighterControl(m)) continue;
-            int mWings = (m.getAllWings() != null) ? m.getAllWings().size() : 0;
-            if (i < carrierIdxInDiv) {
-                priorCarrierWings += mWings;
+            List<FighterWingAPI> mWings = m.getAllWings();
+            if (mWings == null) continue;
+            for (int mw = 0; mw < mWings.size(); mw++) {
+                FighterWingAPI candW = mWings.get(mw);
+                if (candW == null || isSupportEscortOnlyWing(m, candW)) continue;
+                boolean candCap = isCapMission
+                        || (!((candW.getSpec() != null && candW.getSpec().isBomber()) || candW.getRole() == WingRole.BOMBER)
+                        && reservedCapKeys.contains(buildCarrierWingKey(m, mw)));
+                if (candCap && !isCapMission) continue;
+                boolean candBomber = (candW.getSpec() != null && candW.getSpec().isBomber())
+                        || candW.getRole() == WingRole.BOMBER;
+                if (!candBomber) {
+                    totalDivNonBomberStrikeWings++;
+                    if (i < carrierIdxInDiv) priorCarrierNonBomberStrikeWings++;
+                } else if (i < carrierIdxInDiv) {
+                    priorCarrierBomberStrikeWings++;
+                }
+                totalDivWings++;
             }
-            totalDivWings += mWings;
+        }
+        if (totalDivWings <= 0) {
+            for (int i = 0; i < divAlive.size(); i++) {
+                ShipAPI m = divAlive.get(i);
+                if (!isCarrierUnderDivisionFighterControl(m)) continue;
+                totalDivWings += (m.getAllWings() != null) ? m.getAllWings().size() : 0;
+            }
         }
         int[] compromise = computeCompromiseStrikeWidthAndDepth(Math.max(1, totalDivWings), reqWidth, reqDepth);
         int effSqdnWidth = compromise[0];
@@ -1692,16 +1728,16 @@ public class VoidstrikeCoordinator {
                 && (attackGeometry != VoidstrikeAttackGeometry.DIRECT_ASSAULT
                 || splitMode == VoidstrikeSplitMode.SPLIT_AXES
                 || numParticipatingDivs > 1);
-        float maxArmedSubWingEtaSec = multiAngleStrikeActive
-                ? computeMaxArmedSubWingEtaSec(
-                        div, myGroup, activeSharedRecord, focusEnemyShip,
-                        localBastionHulls, localHeavyBastionHulls, totalMergedPackageWings, fwdX, fwdY)
-                : 0f;
 
-        Vector2f outboundBomberCentroid = (fowSearchActiveOnCarrier && isFullPackageFowStrike)
+        boolean computeVanguardCentroid = ((fowSearchActiveOnCarrier && isFullPackageFowStrike)
+                || (inVoidstrike && !coordinatedStagingActive && totalDivNonBomberStrikeWings > 0))
+                && hasNonReservedBomberWings(div, reservedCapKeys);
+        Vector2f outboundBomberCentroid = computeVanguardCentroid
                 ? computeOutboundBomberPackageCentroid(div, reservedCapKeys)
                 : null;
 
+        int localNonBomberStrikeSeen = 0;
+        int localBomberStrikeSeen = 0;
         for (int wIdx = 0; wIdx < wings.size(); wIdx++) {
             FighterWingAPI wing = wings.get(wIdx);
             if (wing == null) continue;
@@ -1718,8 +1754,9 @@ public class VoidstrikeCoordinator {
 
             boolean isBomberWing = (wing.getSpec() != null && wing.getSpec().isBomber())
                     || (wing.getRole() == WingRole.BOMBER);
+            String carrierWingKey = buildCarrierWingKey(carrier, wIdx);
             boolean wingReservedForCap = isCapMission
-                    || (!isBomberWing && reservedCapKeys.contains(buildCarrierWingKey(carrier, wIdx)));
+                    || (!isBomberWing && reservedCapKeys.contains(carrierWingKey));
             boolean wingAlreadyDownrange = false;
             if (fowSearchActiveOnCarrier && !wingReservedForCap) {
                 for (int mIdx = 0; mIdx < wingMembers.size(); mIdx++) {
@@ -1742,7 +1779,14 @@ public class VoidstrikeCoordinator {
             SquadronFormation sqdnForm = isBomberWing
                     ? (dressAsStrikeFormation ? div.bomberVoidstrikeFormation : div.bomberFormation)
                     : (dressAsStrikeFormation ? div.fighterVoidstrikeFormation : div.fighterFormation);
-            int globalSqdnIdx = priorCarrierWings + wIdx;
+            int globalSqdnIdx;
+            if (wingReservedForCap && !isCapMission) {
+                globalSqdnIdx = wIdx;
+            } else if (!isBomberWing) {
+                globalSqdnIdx = priorCarrierNonBomberStrikeWings + localNonBomberStrikeSeen++;
+            } else {
+                globalSqdnIdx = totalDivNonBomberStrikeWings + priorCarrierBomberStrikeWings + localBomberStrikeSeen++;
+            }
             int colIdx = dressAsStrikeFormation ? (globalSqdnIdx % effSqdnWidth) : 0;
             int rankIdx = dressAsStrikeFormation ? ((globalSqdnIdx / effSqdnWidth) % effSqdnDepth) : 0;
             int activeColsInRank = Math.max(1, Math.min(effSqdnWidth, totalDivWings));
@@ -1815,13 +1859,13 @@ public class VoidstrikeCoordinator {
                         applyCapOrRegroupFighterHold(
                                 carrier, fighter, fFlags, escortAnchor, squadronSlotOffset,
                                 holdFightersInFormation, !holdFightersInFormation, isWingLeader,
-                                globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY);
+                                globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY, now);
                     } else {
                         dressFighterOffensiveStrikePass(
                                 carrier, wing, wingLeader, wingMembers, fighter, fFlags, wIdx, cIdx,
                                 div, capInterceptTarget, capInterceptTarget, false, isWingLeader,
                                 false, emergencyPullback, false,
-                                false, 0f,
+                                null,
                                 VoidstrikeTargetObservance.HIGH, VoidstrikeAttackGeometry.DIRECT_ASSAULT, VoidstrikeSplitMode.UNIFIED,
                                 gunneryMode, aoaCorrection,
                                 divIdxInStrike, numParticipatingDivs, globalSqdnIdx, totalDivWings,
@@ -1832,7 +1876,7 @@ public class VoidstrikeCoordinator {
                     applyCapOrRegroupFighterHold(
                             carrier, fighter, fFlags, escortAnchor, squadronSlotOffset,
                             holdFightersInFormation, holdCapPatrolOverFriendly, isWingLeader,
-                            globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY);
+                            globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY, now);
                 } else if (wingFowSearchActive) {
                     applyFogOfWarSearchStrikeFlight(
                             carrier, wing, wingLeader, fighter, fFlags, cIdx,
@@ -1841,8 +1885,8 @@ public class VoidstrikeCoordinator {
                             fwdX, fwdY, rightX, rightY);
                 } else if (coordinatedStagingActive
                         && (div.voidstrikeStage == 0 || div.voidstrikeStage == 1)
-                        && (DivisionUiWidgets.distance(fighter.getLocation(), carrier.getLocation()) <= 950f
-                        || DivisionUiWidgets.distance(fighter.getLocation(), div.voidstrikeMarshalPoint) <= 950f)) {
+                        && (DivisionUiWidgets.distance(wingLeader.getLocation(), carrier.getLocation()) <= 950f
+                        || DivisionUiWidgets.distance(wingLeader.getLocation(), div.voidstrikeMarshalPoint) <= 950f)) {
                     applyCoordinatedStagingOrbitOrMarshal(
                             carrier, fighter, fFlags, div, squadronSlotOffset, wIdx, isWingLeader, now);
                 } else if (wingTargetShip != null && wingTargetShip.isAlive()) {
@@ -1850,7 +1894,7 @@ public class VoidstrikeCoordinator {
                             carrier, wing, wingLeader, wingMembers, fighter, fFlags, wIdx, cIdx,
                             div, focusEnemyShip, wingTargetShip, isBomberWing, isWingLeader,
                             holdFightersInFormation, emergencyPullback, inVoidstrike,
-                            multiAngleStrikeActive, maxArmedSubWingEtaSec,
+                            outboundBomberCentroid,
                             observance, attackGeometry, splitMode, gunneryMode, aoaCorrection,
                             divIdxInStrike, numParticipatingDivs, globalSqdnIdx, totalDivWings,
                             effSqdnWidth, effSqdnDepth, wingFwdX, wingFwdY,
@@ -1859,7 +1903,7 @@ public class VoidstrikeCoordinator {
                     applyCapOrRegroupFighterHold(
                             carrier, fighter, fFlags, carrier, squadronSlotOffset,
                             false, true, isWingLeader,
-                            globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY);
+                            globalSqdnIdx, totalDivWings, fwdX, fwdY, rightX, rightY, now);
                 }
             }
         }
@@ -1990,7 +2034,7 @@ public class VoidstrikeCoordinator {
                 targetCount = interceptorCount;
                 break;
             case LIGHT_25:
-                targetCount = Math.max(1, Math.round(candidates.size() * 0.25f));
+                targetCount = (candidates.size() >= 3) ? Math.max(1, Math.round(candidates.size() * 0.25f)) : 0;
                 break;
             case BALANCED_50:
                 targetCount = Math.max(1, Math.round(candidates.size() * 0.50f));
@@ -2145,14 +2189,21 @@ public class VoidstrikeCoordinator {
                 float d = DivisionUiWidgets.distance(ally.getLocation(), es.getLocation());
                 if (d < minEnemyShipDist) minEnemyShipDist = d;
             }
+            boolean frontlineCasEngaged = minEnemyShipDist <= 1650f
+                    || (ally.getFluxLevel() >= 0.06f && minEnemyShipDist <= 2100f);
             boolean threatened = minEnemyFighterDist <= airThreatRadius
                     || minEnemyShipDist <= airThreatRadius * 0.85f
+                    || frontlineCasEngaged
                     || (ally.getFluxLevel() >= 0.12f && minEnemyShipDist <= airThreatRadius * 1.15f)
                     || ally == div.shipNeedingHelp;
             if (!threatened) continue;
 
             float score = 0f;
             if (bomberClosing) score += 950f;
+            if (frontlineCasEngaged && ally.getNumFighterBays() == 0) {
+                // Close Air Support (CAS) priority: keep 25% reserved fighter wings over our actively fighting surface line!
+                score += 460f;
+            }
             if (minEnemyFighterDist < Float.MAX_VALUE) {
                 score += Math.max(0f, airThreatRadius - minEnemyFighterDist) * 0.42f;
             }
@@ -2363,11 +2414,18 @@ public class VoidstrikeCoordinator {
         fFlags.unsetFlag(AIFlags.MANEUVER_TARGET);
         fFlags.unsetFlag(AIFlags.CARRIER_FIGHTER_TARGET);
         fFlags.unsetFlag(AIFlags.ESCORT_OTHER_SHIP);
+        fFlags.unsetFlag(AIFlags.CAMP_LOCATION);
         fFlags.setFlag(AIFlags.DO_NOT_PURSUE, DivisionCommanderAI.FLAG_TTL);
+
+        // Spec 02 SC-INV-07: Non-leader wingmen NEVER receive MOVEMENT_DEST or helm overrides; they flock natively off wingLeader.
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            return;
+        }
 
         float baseDestX = fowSearchWaypoint.x;
         float baseDestY = fowSearchWaypoint.y;
-        // During a Search & Destroy maximum strike package, faster fighter escorts screen ~240u ahead of the
+        // During a Search & Destroy maximum strike package, faster fighter escorts screen ~260u ahead of the
         // outbound bomber body so the package arrives at enemy center-north as one massed strike rather than piecemeal.
         if (isSearchAndDestroyPackage && !isBomberWing && outboundBomberCentroid != null) {
             float bToWpX = fowSearchWaypoint.x - outboundBomberCentroid.x;
@@ -2381,17 +2439,39 @@ public class VoidstrikeCoordinator {
             }
         }
 
-        float wingmanLat = (craftIdxInWing == 0)
-                ? 0f
-                : (((craftIdxInWing % 2 == 1) ? 1f : -1f) * ((craftIdxInWing + 1) / 2) * 34f);
-        float wingmanTrail = (craftIdxInWing == 0) ? 0f : -(((craftIdxInWing + 1) / 2) * 24f);
-        Vector2f destPt = new Vector2f(
-                baseDestX + squadronSlotOffset.x + rightX * wingmanLat + fwdX * wingmanTrail,
-                baseDestY + squadronSlotOffset.y + rightY * wingmanLat + fwdY * wingmanTrail);
-        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, destPt);
-        if (isWingLeader) {
-            steerFighterTowardPoint60Hz(fighter, destPt, true);
+        Vector2f rawDestPt = new Vector2f(
+                baseDestX + squadronSlotOffset.x,
+                baseDestY + squadronSlotOffset.y);
+        Vector2f carrotPt = projectFlyThroughCarrot(
+                fighter.getLocation(), rawDestPt, fwdX, fwdY, FLY_THROUGH_CARROT_LEAD_UNITS);
+        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, carrotPt);
+        steerFighterTowardPoint60Hz(fighter, carrotPt, true);
+    }
+
+    private static Vector2f projectFlyThroughCarrot(
+            Vector2f fromLoc,
+            Vector2f rawWaypoint,
+            float fallbackDirX,
+            float fallbackDirY,
+            float minLeadDist) {
+        if (fromLoc == null || rawWaypoint == null) return rawWaypoint;
+        float dx = rawWaypoint.x - fromLoc.x;
+        float dy = rawWaypoint.y - fromLoc.y;
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
+        if (dist >= minLeadDist) {
+            return rawWaypoint;
         }
+        float ux;
+        float uy;
+        if (dist > 8f) {
+            ux = dx / dist;
+            uy = dy / dist;
+        } else {
+            float flen = (float) Math.sqrt(fallbackDirX * fallbackDirX + fallbackDirY * fallbackDirY);
+            ux = flen > 1e-4f ? (fallbackDirX / flen) : 0f;
+            uy = flen > 1e-4f ? (fallbackDirY / flen) : 1f;
+        }
+        return new Vector2f(fromLoc.x + ux * minLeadDist, fromLoc.y + uy * minLeadDist);
     }
 
     private static int countMergedPackageWings(
@@ -2416,124 +2496,6 @@ public class VoidstrikeCoordinator {
         return totalMergedPackageWings;
     }
 
-    private static float computeMaxArmedSubWingEtaSec(
-            DivisionState div,
-            BattleGroupState myGroup,
-            VoidstrikeRecord activeSharedRecord,
-            ShipAPI focusEnemyShip,
-            int localBastionHulls,
-            int localHeavyBastionHulls,
-            int totalMergedPackageWings,
-            float fwdX,
-            float fwdY) {
-        float maxArmedSubWingEtaSec = 0f;
-        List<DivisionState> syncDivs = new ArrayList<>();
-        syncDivs.add(div);
-        if (activeSharedRecord != null && myGroup != null && myGroup.divisions != null) {
-            for (DivisionState peerDiv : myGroup.divisions) {
-                if (peerDiv != null && peerDiv != div && peerDiv.id != null
-                        && activeSharedRecord.participatingDivisionIds.contains(peerDiv.id)) {
-                    syncDivs.add(peerDiv);
-                }
-            }
-        }
-        for (DivisionState sDiv : syncDivs) {
-            List<ShipAPI> sAlive = sDiv.getAliveMembers();
-            if (sAlive == null || sAlive.isEmpty()) continue;
-            int sTotalWings = 0;
-            for (ShipAPI mc : sAlive) {
-                if (!isCarrierUnderDivisionFighterControl(mc)) continue;
-                if (mc != null && mc.isAlive() && mc.getAllWings() != null) {
-                    sTotalWings += mc.getAllWings().size();
-                }
-            }
-            VoidstrikeAttackGeometry sGeom = sDiv.voidstrikeAttackGeometry != null
-                    ? sDiv.voidstrikeAttackGeometry
-                    : VoidstrikeAttackGeometry.DIRECT_ASSAULT;
-            VoidstrikeSplitMode sSplit = sDiv.voidstrikeSplitMode != null
-                    ? sDiv.voidstrikeSplitMode
-                    : VoidstrikeSplitMode.UNIFIED;
-            if (localBastionHulls >= 3 && localHeavyBastionHulls >= 2) {
-                if (totalMergedPackageWings < 12 && sSplit == VoidstrikeSplitMode.SPLIT_AXES) {
-                    sSplit = VoidstrikeSplitMode.UNIFIED;
-                }
-                if (sGeom == VoidstrikeAttackGeometry.PINCER_ENVELOPMENT) {
-                    sGeom = (totalMergedPackageWings < 8)
-                            ? VoidstrikeAttackGeometry.DIRECT_ASSAULT
-                            : ((totalMergedPackageWings < 13) ? VoidstrikeAttackGeometry.ANVIL_CROSSFIRE : sGeom);
-                }
-            }
-            int[] sComp = computeCompromiseStrikeWidthAndDepth(
-                    Math.max(1, sTotalWings),
-                    Math.max(1, Math.min(10, sDiv.voidstrikeSquadronWidth)),
-                    Math.max(1, Math.min(10, sDiv.voidstrikeSquadronDepth)));
-            int sEffWidth = sComp[0];
-            float sFwdX = fwdX;
-            float sFwdY = fwdY;
-            if (sDiv != div && sDiv.centroid != null) {
-                float sdx = focusEnemyShip.getLocation().x - sDiv.centroid.x;
-                float sdy = focusEnemyShip.getLocation().y - sDiv.centroid.y;
-                float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
-                if (slen > 1f) {
-                    sFwdX = sdx / slen;
-                    sFwdY = sdy / slen;
-                }
-            }
-            int scanGlobalIdx = 0;
-            int numAxesEst = (sGeom == VoidstrikeAttackGeometry.DIRECT_ASSAULT && sTotalWings >= 3) ? 3 : 2;
-            for (ShipAPI mCarrier : sAlive) {
-                if (!isCarrierUnderDivisionFighterControl(mCarrier)) continue;
-                if (mCarrier == null || !mCarrier.isAlive() || mCarrier.getAllWings() == null) continue;
-                for (FighterWingAPI mWing : mCarrier.getAllWings()) {
-                    if (mWing != null && mWing.getWingMembers() != null && !mWing.getWingMembers().isEmpty()) {
-                        ShipAPI mLeader = mWing.getLeader();
-                        if (mLeader == null || !mLeader.isAlive()) {
-                            mLeader = mWing.getWingMembers().get(0);
-                        }
-                        boolean mIsBomber = (mWing.getSpec() != null && mWing.getSpec().isBomber())
-                                || (mWing.getRole() == WingRole.BOMBER);
-                        if (mLeader != null && mLeader.isAlive() && !mWing.isReturning(mLeader)
-                                && hasStrikeOrdnanceRemaining(mLeader, mIsBomber)) {
-                            float mLegDeg = computeSquadronAttackAngleOffsetDeg(
-                                    sGeom, sSplit, scanGlobalIdx, Math.max(1, sTotalWings),
-                                    mIsBomber, focusEnemyShip, sFwdX, sFwdY);
-                            float dL = DivisionUiWidgets.distance(mLeader.getLocation(), focusEnemyShip.getLocation());
-                            if (dL <= 4200f) {
-                                float mWepRng = computeMaxStrikeWeaponRange(mLeader);
-                                float mBaseGate = computeDoctrinalFlankingGateBaseDist(mWing, mWepRng);
-                                int subRank = (scanGlobalIdx / numAxesEst) / Math.max(1, sEffWidth);
-                                float gDist = mBaseGate + subRank * 65f;
-                                String lId = mLeader.getId() != null ? mLeader.getId() : ("L_" + scanGlobalIdx);
-                                String fTgtId = focusEnemyShip.getId() != null ? focusEnemyShip.getId() : "TGT";
-                                boolean gateDone = Math.abs(mLegDeg) <= 5f
-                                        || fTgtId.equals(flankingGateClearedTargetByFighter.get(lId));
-                                float releaseRef = Math.min(gDist, Math.max(520f, mBaseGate - 100f));
-                                float remPath;
-                                if (gateDone) {
-                                    remPath = Math.max(0f, dL - releaseRef);
-                                } else {
-                                    double mRad = Math.toRadians(mLegDeg);
-                                    float mLegFwdX = sFwdX * (float) Math.cos(mRad) - sFwdY * (float) Math.sin(mRad);
-                                    float mLegFwdY = sFwdX * (float) Math.sin(mRad) + sFwdY * (float) Math.cos(mRad);
-                                    Vector2f gPt = new Vector2f(
-                                            focusEnemyShip.getLocation().x - mLegFwdX * gDist,
-                                            focusEnemyShip.getLocation().y - mLegFwdY * gDist);
-                                    remPath = DivisionUiWidgets.distance(mLeader.getLocation(), gPt) + Math.max(0f, gDist - releaseRef);
-                                }
-                                float eta = remPath / Math.max(110f, mLeader.getMaxSpeed());
-                                if (eta > maxArmedSubWingEtaSec) {
-                                    maxArmedSubWingEtaSec = eta;
-                                }
-                            }
-                        }
-                    }
-                    scanGlobalIdx++;
-                }
-            }
-        }
-        return Math.min(maxArmedSubWingEtaSec, 18.0f);
-    }
-
     private static void applyCapOrRegroupFighterHold(
             ShipAPI carrier,
             ShipAPI fighter,
@@ -2548,20 +2510,28 @@ public class VoidstrikeCoordinator {
             float fwdX,
             float fwdY,
             float rightX,
-            float rightY) {
+            float rightY,
+            float now) {
         if (fighter.getId() != null) {
             flankingGateClearedTargetByFighter.remove(fighter.getId());
         }
         fighter.setShipTarget(null);
         fFlags.unsetFlag(AIFlags.MANEUVER_TARGET);
         fFlags.unsetFlag(AIFlags.CARRIER_FIGHTER_TARGET);
+        fFlags.unsetFlag(AIFlags.CAMP_LOCATION);
         fFlags.setFlag(AIFlags.DO_NOT_PURSUE, DivisionCommanderAI.FLAG_TTL);
         fFlags.setFlag(AIFlags.ESCORT_OTHER_SHIP, DivisionCommanderAI.FLAG_TTL, escortAnchor);
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            return;
+        }
         if (holdCapPatrolOverFriendly && !holdFightersInFormation) {
-            double capAng = (totalDivWings > 1)
+            double baseAng = (totalDivWings > 1)
                     ? (((globalSqdnIdx / (double) Math.max(1, totalDivWings - 1)) - 0.5) * (Math.PI * 0.75))
                     : 0.0;
-            float capRad = Math.max(250f, CombatPhysicsProfile.resolvePhysicalHullRadius(escortAnchor) + 185f);
+            double patrolSweep = Math.sin(now * 0.55 + globalSqdnIdx * 1.15) * 0.35;
+            double capAng = baseAng + patrolSweep;
+            float capRad = Math.max(260f, CombatPhysicsProfile.resolvePhysicalHullRadius(escortAnchor) + 195f);
             float localCapFwd = (float) Math.cos(capAng) * capRad;
             float localCapRight = (float) Math.sin(capAng) * capRad;
             float capArcOffsetX = fwdX * localCapFwd + rightX * localCapRight;
@@ -2569,12 +2539,19 @@ public class VoidstrikeCoordinator {
             Vector2f patrolSlot = new Vector2f(
                     escortAnchor.getLocation().x + capArcOffsetX + squadronSlotOffset.x,
                     escortAnchor.getLocation().y + capArcOffsetY + squadronSlotOffset.y);
-            fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, patrolSlot);
-            if (!carrier.isPullBackFighters()
-                    && isWingLeader
-                    && DivisionUiWidgets.distance(fighter.getLocation(), patrolSlot) > 135f) {
-                steerFighterTowardPoint60Hz(fighter, patrolSlot, false);
+            double sweepDirSign = Math.cos(now * 0.55 + globalSqdnIdx * 1.15) >= 0.0 ? 1.0 : -1.0;
+            float tangLocalFwd = -(float) Math.sin(capAng) * (float) sweepDirSign;
+            float tangLocalRight = (float) Math.cos(capAng) * (float) sweepDirSign;
+            float tangWorldX = fwdX * tangLocalFwd + rightX * tangLocalRight;
+            float tangWorldY = fwdY * tangLocalFwd + rightY * tangLocalRight;
+            Vector2f patrolCarrot = projectFlyThroughCarrot(
+                    fighter.getLocation(), patrolSlot, tangWorldX, tangWorldY, 520f);
+            if (DivisionUiWidgets.distance(patrolCarrot, escortAnchor.getLocation()) < 240f) {
+                patrolCarrot = new Vector2f(
+                        escortAnchor.getLocation().x + fwdX * 320f + rightX * 140f,
+                        escortAnchor.getLocation().y + fwdY * 320f + rightY * 140f);
             }
+            fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, patrolCarrot);
         } else {
             fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
         }
@@ -2596,40 +2573,41 @@ public class VoidstrikeCoordinator {
         fFlags.unsetFlag(AIFlags.MANEUVER_TARGET);
         fFlags.unsetFlag(AIFlags.CARRIER_FIGHTER_TARGET);
         fFlags.setFlag(AIFlags.DO_NOT_PURSUE, DivisionCommanderAI.FLAG_TTL);
+        // Spec 02 SC-INV-07: Non-leader wingmen NEVER receive MOVEMENT_DEST or CAMP_LOCATION; they flock natively off wingLeader.
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            fFlags.unsetFlag(AIFlags.CAMP_LOCATION);
+            fFlags.setFlag(AIFlags.ESCORT_OTHER_SHIP, DivisionCommanderAI.FLAG_TTL, carrier);
+            return;
+        }
         if (div.voidstrikeStage == 0) {
-            double orbitAng = (now * 1.15) + (wIdx * 1.57);
+            double orbitAng = (now * 1.25) + (wIdx * 1.57);
             float orbitRad = Math.max(210f, CombatPhysicsProfile.resolvePhysicalHullRadius(carrier) + 135f);
             Vector2f orbitPt = new Vector2f(
                     carrier.getLocation().x + (float) Math.cos(orbitAng) * orbitRad,
                     carrier.getLocation().y + (float) Math.sin(orbitAng) * orbitRad);
+            float tangX = -(float) Math.sin(orbitAng);
+            float tangY = (float) Math.cos(orbitAng);
+            Vector2f orbitCarrot = projectFlyThroughCarrot(fighter.getLocation(), orbitPt, tangX, tangY, 480f);
             fFlags.setFlag(AIFlags.ESCORT_OTHER_SHIP, DivisionCommanderAI.FLAG_TTL, carrier);
-            fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, orbitPt);
             fFlags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, orbitPt);
-            if (isWingLeader) {
-                steerFighterTowardPoint60Hz(fighter, orbitPt, false);
-            }
+            fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, orbitCarrot);
+            steerFighterTowardPoint60Hz(fighter, orbitCarrot, true);
             return;
         }
-        Vector2f marshalSlot = new Vector2f(
-                div.voidstrikeMarshalPoint.x + squadronSlotOffset.x,
-                div.voidstrikeMarshalPoint.y + squadronSlotOffset.y);
-        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, marshalSlot);
-        fFlags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, marshalSlot);
-        if (isWingLeader) {
-            float dMarshal = DivisionUiWidgets.distance(fighter.getLocation(), marshalSlot);
-            if (dMarshal > 110f) {
-                steerFighterTowardPoint60Hz(fighter, marshalSlot, false);
-            } else if (fighter.getVelocity() != null) {
-                Vector2f fVel = fighter.getVelocity();
-                float fSpd = (float) Math.sqrt(fVel.x * fVel.x + fVel.y * fVel.y);
-                Vector2f cVel = carrier.getVelocity();
-                float cSpd = (cVel != null) ? (float) Math.sqrt(cVel.x * cVel.x + cVel.y * cVel.y) : 0f;
-                if (fSpd > cSpd + 45f) {
-                    fighter.giveCommand(ShipCommand.DECELERATE, null, 0);
-                    fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE);
-                }
-            }
-        }
+        // Stage 1 Marshal Circuit: smooth banking racetrack around marshalSlot (ZERO DECELERATE clamps!)
+        double circuitAng = (now * 1.45) + (wIdx * 1.05);
+        float circuitRad = 95f;
+        Vector2f marshalOrbitPt = new Vector2f(
+                div.voidstrikeMarshalPoint.x + squadronSlotOffset.x + (float) Math.cos(circuitAng) * circuitRad,
+                div.voidstrikeMarshalPoint.y + squadronSlotOffset.y + (float) Math.sin(circuitAng) * circuitRad);
+        float tangX = -(float) Math.sin(circuitAng);
+        float tangY = (float) Math.cos(circuitAng);
+        Vector2f marshalCarrot = projectFlyThroughCarrot(fighter.getLocation(), marshalOrbitPt, tangX, tangY, 480f);
+        fFlags.unsetFlag(AIFlags.ESCORT_OTHER_SHIP);
+        fFlags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, marshalOrbitPt);
+        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, marshalCarrot);
+        steerFighterTowardPoint60Hz(fighter, marshalCarrot, true);
     }
 
     private static void dressFighterOffensiveStrikePass(
@@ -2649,8 +2627,7 @@ public class VoidstrikeCoordinator {
             boolean holdFightersInFormation,
             boolean emergencyPullback,
             boolean inVoidstrike,
-            boolean multiAngleStrikeActive,
-            float maxArmedSubWingEtaSec,
+            Vector2f outboundBomberCentroid,
             VoidstrikeTargetObservance observance,
             VoidstrikeAttackGeometry attackGeometry,
             VoidstrikeSplitMode splitMode,
@@ -2673,6 +2650,10 @@ public class VoidstrikeCoordinator {
         fFlags.unsetFlag(AIFlags.CAMP_LOCATION);
         fFlags.unsetFlag(AIFlags.ESCORT_OTHER_SHIP);
         fFlags.unsetFlag(AIFlags.DO_NOT_PURSUE);
+        // Spec 02 SC-INV-07: Non-leader wingmen NEVER carry MOVEMENT_DEST; clear unconditionally every frame.
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+        }
         boolean hasUnexpendedOrdnance = hasUnexpendedStrikeOrdnance(fighter, isBomberWing);
         boolean isFiniteAmmoCraft = isBomberWing || hasFiniteAmmoStrikeWeapons(fighter);
         float maxWepRange = computeMaxStrikeWeaponRange(fighter);
@@ -2694,7 +2675,7 @@ public class VoidstrikeCoordinator {
         boolean hasOrdnance = hasStrikeOrdnanceRemaining(fighter, isBomberWing);
         if (wing.isReturning(fighter) || (isBomberWing && !hasOrdnance) || criticalSelfPreservationRetreat) {
             handleReturningOrRetreatingFighter(
-                    carrier, wing, fighter, fFlags, wIdx, isBomberWing,
+                    carrier, wing, fighter, fFlags, wIdx, isBomberWing, isWingLeader,
                     hasUnexpendedOrdnance, criticalSelfPreservationRetreat, now);
             return;
         }
@@ -2720,22 +2701,48 @@ public class VoidstrikeCoordinator {
         float baseGateDist = computeDoctrinalFlankingGateBaseDist(wing, maxWepRange);
         float terminalStartRange = Math.max(880f, Math.max(baseGateDist + 220f, maxWepRange + 140f));
         boolean isStandoffGunship = isStandoffGunshipOrCorvette(wing, fighter);
-        float standoffHoldDist = isStandoffGunship ? Math.max(520f, Math.min(850f, maxWepRange * 0.85f)) : 420f;
 
         boolean onFlankingDogleg = false;
-        if (wingLeader != null && wingLeader.isAlive() && dEnemy > standoffHoldDist) {
+        if (wingLeader != null && wingLeader.isAlive()) {
             onFlankingDogleg = steerFighterAlongFlankingDoglegOrDirect(
                     wingLeader, fighter, fFlags, wIdx, cIdx, focusEnemyShip, attackTarget,
-                    isWingLeader, hasOrdnance, unguidedCraft, dEnemy, baseGateDist, terminalStartRange,
-                    multiAngleStrikeActive, maxArmedSubWingEtaSec, attackGeometry,
+                    isBomberWing, isWingLeader, hasOrdnance, unguidedCraft, dEnemy, baseGateDist, terminalStartRange,
+                    outboundBomberCentroid, attackGeometry,
                     globalSqdnIdx, totalDivWings, effSqdnWidth, effSqdnDepth,
                     wingFwdX, wingFwdY, legAngleOffsetDeg, legFwdX, legFwdY, legRightX, legRightY, now);
+        } else if (isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
         }
 
         if (!onFlankingDogleg && !isStandoffGunship && hasUnexpendedOrdnance && isFiniteAmmoCraft && dEnemy <= terminalStartRange) {
+            int effDivIdx = divIdxInStrike;
+            int effNumDivs = numParticipatingDivs;
+            int effSqdnIdx = globalSqdnIdx;
+            int effTotalSqdns = Math.max(1, totalDivWings);
+            VoidstrikeGunneryMode effGunneryMode = gunneryMode;
+            if (splitMode == VoidstrikeSplitMode.SPLIT_TARGETS && totalDivWings > 1) {
+                int localIdx = 0;
+                int localTotal = 0;
+                for (int si = 0; si < totalDivWings; si++) {
+                    ShipAPI candTgt = resolveWingVoidstrikeTargetShip(div, focusEnemyShip, si, totalDivWings);
+                    if (candTgt == attackTarget) {
+                        if (si < globalSqdnIdx) localIdx++;
+                        localTotal++;
+                    }
+                }
+                if (localTotal > 0 && localTotal < totalDivWings) {
+                    effDivIdx = 0;
+                    effNumDivs = 1;
+                    effSqdnIdx = localIdx;
+                    effTotalSqdns = localTotal;
+                    if (localTotal <= 3) {
+                        effGunneryMode = VoidstrikeGunneryMode.PRECISION;
+                    }
+                }
+            }
             FiringSectorAssignment sector = computeHierarchicalFiringSector(
-                    gunneryMode, aoaCorrection, attackTarget, fighter,
-                    divIdxInStrike, numParticipatingDivs, globalSqdnIdx, Math.max(1, totalDivWings),
+                    effGunneryMode, aoaCorrection, attackTarget, fighter,
+                    effDivIdx, effNumDivs, effSqdnIdx, effTotalSqdns,
                     cIdx, Math.max(1, wingMembers.size()), legFwdX, legFwdY, legRightX, legRightY);
             div.lastVoidstrikeSpanWidth = sector.voidstrikeSpanWidth;
             boolean fireGated = applyTerminalStrikeCraftGunnery(
@@ -2744,10 +2751,28 @@ public class VoidstrikeCoordinator {
             if (fireGated) {
                 div.voidstrikeFireGatedCraftCount++;
             }
-        } else if (hasOrdnance && (unguidedCraft || isFiniteAmmoCraft) && dEnemy <= maxWepRange + 320f) {
-            if (findFriendlyBlockingStrikeLineOfFire(fighter, attackTarget, attackTarget.getLocation()) != null) {
-                fighter.blockCommandForOneFrame(ShipCommand.FIRE);
-                div.voidstrikeFireGatedCraftCount++;
+        } else {
+            // Spec 02 SC-INV-08: When approaching or inside firing range on non-finite-ammo fighters (or before terminal gunnery),
+            // guarantee 100% forward engine drive on the wing leader (outside inner break-off floor) and friendly-fire safety.
+            float rawTgtRad = CombatPhysicsProfile.resolvePhysicalHullRadius(attackTarget);
+            float minInnerFloor = Math.max((rawTgtRad > 1f ? rawTgtRad : 60f) + 95f, 235f);
+            if (!onFlankingDogleg && isWingLeader && !isStandoffGunship && dEnemy > minInnerFloor
+                    && !fFlags.hasFlag(AIFlags.POST_ATTACK_RUN)) {
+                double nRad = Math.toRadians(fighter.getFacing());
+                float toX = attackTarget.getLocation().x - fighter.getLocation().x;
+                float toY = attackTarget.getLocation().y - fighter.getLocation().y;
+                float noseDot = ((float) Math.cos(nRad) * toX + (float) Math.sin(nRad) * toY) / Math.max(1f, dEnemy);
+                if (noseDot > 0.15f) {
+                    fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
+                    fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
+                    fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
+                }
+            }
+            if (dEnemy <= maxWepRange + 320f) {
+                if (findFriendlyBlockingStrikeLineOfFire(fighter, attackTarget, attackTarget.getLocation()) != null) {
+                    fighter.blockCommandForOneFrame(ShipCommand.FIRE);
+                    div.voidstrikeFireGatedCraftCount++;
+                }
             }
         }
     }
@@ -2759,6 +2784,7 @@ public class VoidstrikeCoordinator {
             ShipwideAIFlags fFlags,
             int wIdx,
             boolean isBomberWing,
+            boolean isWingLeader,
             boolean hasUnexpendedOrdnance,
             boolean criticalSelfPreservationRetreat,
             float now) {
@@ -2775,15 +2801,24 @@ public class VoidstrikeCoordinator {
         fFlags.unsetFlag(AIFlags.MANEUVER_TARGET);
         fFlags.unsetFlag(AIFlags.CARRIER_FIGHTER_TARGET);
         fFlags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        fFlags.unsetFlag(AIFlags.CAMP_LOCATION);
         fFlags.setFlag(AIFlags.BACK_OFF, DivisionCommanderAI.FLAG_TTL);
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            return;
+        }
         float dCarrier = DivisionUiWidgets.distance(fighter.getLocation(), carrier.getLocation());
         float landingHandOffDist = Math.max(520f, CombatPhysicsProfile.resolvePhysicalHullRadius(carrier) + 340f);
         if (!fighter.isLanding() && dCarrier > landingHandOffDist) {
             Vector2f safeReturnPt = computeAntiAaEvasionWaypoint(
                     fighter, null, carrier.getLocation(), wIdx, 0, now);
             if (DivisionUiWidgets.distance(safeReturnPt, carrier.getLocation()) >= 32f) {
-                fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, safeReturnPt);
-                steerFighterTowardPoint60Hz(fighter, safeReturnPt, true);
+                float rdx = safeReturnPt.x - fighter.getLocation().x;
+                float rdy = safeReturnPt.y - fighter.getLocation().y;
+                Vector2f returnCarrot = projectFlyThroughCarrot(
+                        fighter.getLocation(), safeReturnPt, rdx, rdy, FLY_THROUGH_CARROT_LEAD_UNITS);
+                fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, returnCarrot);
+                steerFighterTowardPoint60Hz(fighter, returnCarrot, true);
             } else {
                 fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
             }
@@ -2843,7 +2878,15 @@ public class VoidstrikeCoordinator {
         }
     }
 
-    /** Returns true if the fighter is currently flying its outbound flanking dogleg leg prior to turning in. */
+    /**
+     * Spec 02 SC-INV-07 & SC-INV-08:
+     *  - Wingmen (`!isWingLeader`) NEVER receive `MOVEMENT_DEST` or helm overrides; they flock natively off `wingLeader`.
+     *  - Wing Leaders follow a 100%-speed **fly-through carrot** (`>= FLY_THROUGH_CARROT_LEAD_UNITS` ahead) along their
+     *    assigned flanking dogleg (`ANVIL` / `PINCER` / `SPLIT_AXES`) or Width x Depth approach lane during transit.
+     *  - Upon entering terminal engagement range (`dLeaderEnemy <= terminalReleaseRange`) or clearing a flank gate into
+     *    attack range, `MOVEMENT_DEST` is completely cleared so `FighterAI` executes a full-speed Newtonian attack pass.
+     * Returns true if the squadron is currently flying its outbound flanking dogleg leg prior to turning in.
+     */
     private static boolean steerFighterAlongFlankingDoglegOrDirect(
             ShipAPI wingLeader,
             ShipAPI fighter,
@@ -2852,14 +2895,14 @@ public class VoidstrikeCoordinator {
             int cIdx,
             ShipAPI focusEnemyShip,
             ShipAPI attackTarget,
+            boolean isBomberWing,
             boolean isWingLeader,
             boolean hasOrdnance,
             boolean unguidedCraft,
             float dEnemy,
             float baseGateDist,
             float terminalStartRange,
-            boolean multiAngleStrikeActive,
-            float maxArmedSubWingEtaSec,
+            Vector2f outboundBomberCentroid,
             VoidstrikeAttackGeometry attackGeometry,
             int globalSqdnIdx,
             int totalDivWings,
@@ -2873,11 +2916,12 @@ public class VoidstrikeCoordinator {
             float legRightX,
             float legRightY,
             float now) {
-        String fighterIdKey = fighter.getId() != null ? fighter.getId() : ("F_" + globalSqdnIdx + "_" + cIdx);
         String leaderIdKey = wingLeader.getId() != null ? wingLeader.getId() : ("L_" + globalSqdnIdx);
         String targetIdKey = attackTarget.getId() != null ? attackTarget.getId() : "TGT";
+        float dLeaderEnemy = DivisionUiWidgets.distance(wingLeader.getLocation(), attackTarget.getLocation());
 
-        if (Math.abs(legAngleOffsetDeg) > 5f && hasOrdnance && dEnemy <= 2800f) {
+        // 1. Outbound Flanking Dogleg (ANVIL_CROSSFIRE +-85 deg, PINCER_ENVELOPMENT +-55 deg, SPLIT_AXES +-35 deg):
+        if (Math.abs(legAngleOffsetDeg) > 5f && hasOrdnance && dLeaderEnemy <= 3400f) {
             int numAxes = (attackGeometry == VoidstrikeAttackGeometry.DIRECT_ASSAULT && totalDivWings >= 3) ? 3 : 2;
             int subWingSqdnIdx = globalSqdnIdx / numAxes;
             int subWingTotalSqdns = Math.max(1, (totalDivWings + numAxes - 1) / numAxes);
@@ -2888,113 +2932,128 @@ public class VoidstrikeCoordinator {
             float gateDist = baseGateDist + subRankIdx * 65f;
             float centeredCol = subColIdx - (subWingCols - 1) * 0.5f;
             Vector2f flankGate = new Vector2f(
-                    attackTarget.getLocation().x - legFwdX * gateDist + legRightX * (centeredCol * 60f),
-                    attackTarget.getLocation().y - legFwdY * gateDist + legRightY * (centeredCol * 60f));
+                    attackTarget.getLocation().x - legFwdX * gateDist + legRightX * (centeredCol * 75f),
+                    attackTarget.getLocation().y - legFwdY * gateDist + legRightY * (centeredCol * 75f));
             Vector2f activeGate = flankGate;
             if (Math.abs(legAngleOffsetDeg) >= 70f) {
-                float dAlongPrimary = (attackTarget.getLocation().x - fighter.getLocation().x) * wingFwdX
-                        + (attackTarget.getLocation().y - fighter.getLocation().y) * wingFwdY;
+                float dAlongPrimary = (attackTarget.getLocation().x - wingLeader.getLocation().x) * wingFwdX
+                        + (attackTarget.getLocation().y - wingLeader.getLocation().y) * wingFwdY;
                 if (dAlongPrimary > 500f) {
                     Vector2f outerElbow = new Vector2f(
-                            attackTarget.getLocation().x - wingFwdX * 480f - legFwdX * gateDist + legRightX * (centeredCol * 60f),
-                            attackTarget.getLocation().y - wingFwdY * 480f - legFwdY * gateDist + legRightY * (centeredCol * 60f));
-                    if (DivisionUiWidgets.distance(fighter.getLocation(), outerElbow) > 220f) {
+                            attackTarget.getLocation().x - wingFwdX * 480f - legFwdX * gateDist + legRightX * (centeredCol * 75f),
+                            attackTarget.getLocation().y - wingFwdY * 480f - legFwdY * gateDist + legRightY * (centeredCol * 75f));
+                    if (DivisionUiWidgets.distance(wingLeader.getLocation(), outerElbow) > 220f) {
                         activeGate = outerElbow;
                     }
                 }
             }
-            Vector2f gateWaypoint = isWingLeader
-                    ? computeAntiAaEvasionWaypoint(fighter, attackTarget, activeGate, wIdx, 0, now)
-                    : activeGate;
+            Vector2f gateWaypoint = computeAntiAaEvasionWaypoint(wingLeader, attackTarget, activeGate, wIdx, 0, now);
 
-            boolean fighterUnderAaFire = isFighterUnderAaFire(fighter);
-            float toTgtX = attackTarget.getLocation().x - fighter.getLocation().x;
-            float toTgtY = attackTarget.getLocation().y - fighter.getLocation().y;
-            float curToTgtX = toTgtX / Math.max(1f, dEnemy);
-            float curToTgtY = toTgtY / Math.max(1f, dEnemy);
+            boolean leaderUnderAaFire = isFighterUnderAaFire(wingLeader);
+            float toTgtX = attackTarget.getLocation().x - wingLeader.getLocation().x;
+            float toTgtY = attackTarget.getLocation().y - wingLeader.getLocation().y;
+            float curToTgtX = toTgtX / Math.max(1f, dLeaderEnemy);
+            float curToTgtY = toTgtY / Math.max(1f, dLeaderEnemy);
             float cosLegAlign = curToTgtX * legFwdX + curToTgtY * legFwdY;
             float projAlongLeg = toTgtX * legFwdX + toTgtY * legFwdY;
 
-            String prevClearedTgt = flankingGateClearedTargetByFighter.get(fighterIdKey);
             String prevLeaderClearedTgt = flankingGateClearedTargetByFighter.get(leaderIdKey);
-            boolean rolledOverFromPriorTarget = ((prevClearedTgt != null && !targetIdKey.equals(prevClearedTgt))
-                    || (prevLeaderClearedTgt != null && !targetIdKey.equals(prevLeaderClearedTgt)))
-                    && (dEnemy <= Math.max(1150f, gateDist + 320f) || cosLegAlign >= 0.45f);
-            boolean alreadyClearedGate = targetIdKey.equals(prevClearedTgt)
-                    || (targetIdKey.equals(prevLeaderClearedTgt) && dEnemy <= gateDist + 240f)
-                    || rolledOverFromPriorTarget;
+            boolean rolledOverFromPriorTarget = (prevLeaderClearedTgt != null && !targetIdKey.equals(prevLeaderClearedTgt))
+                    && (dLeaderEnemy <= Math.max(1150f, gateDist + 320f) || cosLegAlign >= 0.45f);
+            boolean alreadyClearedGate = targetIdKey.equals(prevLeaderClearedTgt) || rolledOverFromPriorTarget;
             boolean alignedWithTerminalLeg = alreadyClearedGate
                     || (cosLegAlign >= 0.90f)
-                    || (dEnemy <= Math.max(680f, baseGateDist + 60f) && cosLegAlign >= 0.72f)
+                    || (dLeaderEnemy <= Math.max(680f, baseGateDist + 60f) && cosLegAlign >= 0.72f)
                     || (projAlongLeg <= gateDist + 45f && cosLegAlign >= 0.65f)
-                    || (fighterUnderAaFire && dEnemy <= Math.max(850f, baseGateDist + 230f))
-                    || (DivisionUiWidgets.distance(fighter.getLocation(), flankGate) <= 185f)
-                    || (DivisionUiWidgets.distance(fighter.getLocation(), activeGate) <= 185f)
-                    || (DivisionUiWidgets.distance(fighter.getLocation(), gateWaypoint) <= 175f);
+                    || (leaderUnderAaFire && dLeaderEnemy <= Math.max(850f, baseGateDist + 230f))
+                    || (DivisionUiWidgets.distance(wingLeader.getLocation(), flankGate) <= 195f)
+                    || (DivisionUiWidgets.distance(wingLeader.getLocation(), activeGate) <= 195f)
+                    || (DivisionUiWidgets.distance(wingLeader.getLocation(), gateWaypoint) <= 185f);
             if (alignedWithTerminalLeg) {
-                flankingGateClearedTargetByFighter.put(fighterIdKey, targetIdKey);
-                if (isWingLeader) {
-                    flankingGateClearedTargetByFighter.put(leaderIdKey, targetIdKey);
-                }
+                flankingGateClearedTargetByFighter.put(leaderIdKey, targetIdKey);
             } else {
-                fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, gateWaypoint);
-                boolean paceForToT = false;
-                float pdStandOffCheck = Math.max(820f, baseGateDist + 180f);
-                float releaseRef = Math.min(gateDist, Math.max(520f, baseGateDist - 100f));
-                if (multiAngleStrikeActive && maxArmedSubWingEtaSec > 1.2f && dEnemy > pdStandOffCheck && !fighterUnderAaFire) {
-                    float myRemPath = DivisionUiWidgets.distance(fighter.getLocation(), activeGate) + Math.max(0f, gateDist - releaseRef);
-                    float myEta = myRemPath / Math.max(110f, fighter.getMaxSpeed());
-                    if (myEta + 0.55f < maxArmedSubWingEtaSec) {
-                        paceForToT = true;
-                    }
-                }
                 if (isWingLeader) {
-                    steerFighterTowardPoint60Hz(fighter, gateWaypoint, !paceForToT);
+                    float gdx = gateWaypoint.x - fighter.getLocation().x;
+                    float gdy = gateWaypoint.y - fighter.getLocation().y;
+                    Vector2f doglegCarrot = projectFlyThroughCarrot(
+                            fighter.getLocation(), gateWaypoint, gdx, gdy, FLY_THROUGH_CARROT_LEAD_UNITS);
+                    fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, doglegCarrot);
+                    steerFighterTowardPoint60Hz(fighter, doglegCarrot, true);
+                } else {
+                    fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
                 }
                 if (unguidedCraft) {
                     fighter.blockCommandForOneFrame(ShipCommand.FIRE);
                 }
                 return true;
             }
-            float targetRad = Math.max(45f, CombatPhysicsProfile.resolvePhysicalHullRadius(attackTarget));
-            float standoffGoalDist = Math.max(targetRad + 195f, 360f);
-            Vector2f craftGoal = new Vector2f(
-                    attackTarget.getLocation().x - legFwdX * standoffGoalDist,
-                    attackTarget.getLocation().y - legFwdY * standoffGoalDist);
-            fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, craftGoal);
-            if (isWingLeader && attackTarget != focusEnemyShip && dEnemy > terminalStartRange) {
-                steerFighterTowardPoint60Hz(fighter, craftGoal, true);
-            }
+        }
+
+        // 2. Non-leader wingmen NEVER receive transit MOVEMENT_DEST; they flock natively off wingLeader.
+        if (!isWingLeader) {
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
             return false;
         }
 
-        float targetRad = Math.max(45f, CombatPhysicsProfile.resolvePhysicalHullRadius(attackTarget));
-        float standoffGoalDist = Math.max(targetRad + 195f, 360f);
-        Vector2f rawDirectGoal = new Vector2f(
-                attackTarget.getLocation().x - legFwdX * standoffGoalDist,
-                attackTarget.getLocation().y - legFwdY * standoffGoalDist);
-        Vector2f craftGoal = rawDirectGoal;
-        boolean deviatedAroundObstacle = false;
-        if (isWingLeader && (dEnemy > terminalStartRange || dEnemy > 520f)) {
-            craftGoal = computeAntiAaEvasionWaypoint(fighter, attackTarget, rawDirectGoal, wIdx, 0, now);
-            deviatedAroundObstacle = DivisionUiWidgets.distance(craftGoal, rawDirectGoal) >= 24f;
-        }
-        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, craftGoal);
-        boolean paceForToT = false;
-        float pdStandOffCheck = Math.max(820f, baseGateDist + 180f);
-        float releaseRef = Math.max(520f, baseGateDist - 100f);
-        if (multiAngleStrikeActive && maxArmedSubWingEtaSec > 1.2f && dEnemy > pdStandOffCheck
-                && !isFighterUnderAaFire(fighter)) {
-            float myRemPath = Math.max(0f, dEnemy - releaseRef);
-            float myEta = myRemPath / Math.max(110f, fighter.getMaxSpeed());
-            if (myEta + 0.45f < maxArmedSubWingEtaSec) {
-                paceForToT = true;
+        // 3. Approach & Firing Envelope Release (SC-INV-08):
+        //    Once within terminalReleaseRange of the enemy hull, clear transit MOVEMENT_DEST completely so FighterAI
+        //    slashes in at 100% max speed without any static park-point deceleration!
+        float terminalReleaseRange = Math.max(1050f, terminalStartRange + 140f);
+        if (dLeaderEnemy <= terminalReleaseRange) {
+            // Still skirt around any non-target AA ship physically blocking the corridor outside 620u
+            if (dLeaderEnemy > 620f) {
+                Vector2f throughTargetPt = new Vector2f(
+                        attackTarget.getLocation().x + legFwdX * 420f,
+                        attackTarget.getLocation().y + legFwdY * 420f);
+                Vector2f evasivePt = computeAntiAaEvasionWaypoint(fighter, attackTarget, throughTargetPt, wIdx, 0, now);
+                if (DivisionUiWidgets.distance(evasivePt, throughTargetPt) >= 45f) {
+                    Vector2f skirtCarrot = projectFlyThroughCarrot(
+                            fighter.getLocation(), evasivePt, legFwdX, legFwdY, FLY_THROUGH_CARROT_LEAD_UNITS);
+                    fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, skirtCarrot);
+                    steerFighterTowardPoint60Hz(fighter, skirtCarrot, true);
+                    return false;
+                }
             }
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            return false;
         }
-        if (isWingLeader && dEnemy > terminalStartRange
-                && (attackTarget != focusEnemyShip || deviatedAroundObstacle || paceForToT)) {
-            steerFighterTowardPoint60Hz(fighter, craftGoal, !paceForToT);
+
+        // 4. Deep Outbound Transit in Width x Depth Formation (dLeaderEnemy > terminalReleaseRange):
+        //    - Width spreads columns laterally (colIdx) so squadrons cross enemy PD simultaneously.
+        //    - Depth screens fighters as a 100%-speed sweeping vanguard ~300u ahead of outbound bombers in deep void
+        //      (dLeaderEnemy > 1550u), releasing straight in at 100% speed well before enemy weapon range!
+        int activeCols = Math.max(1, Math.min(effSqdnWidth, totalDivWings));
+        int colIdx = globalSqdnIdx % activeCols;
+        float centeredCol = colIdx - (activeCols - 1) * 0.5f;
+        float laneLateralOffset = centeredCol * 115f;
+
+        Vector2f rawCorridorAim;
+        if (!isBomberWing && outboundBomberCentroid != null && dLeaderEnemy > 1550f) {
+            float bToTgtX = attackTarget.getLocation().x - outboundBomberCentroid.x;
+            float bToTgtY = attackTarget.getLocation().y - outboundBomberCentroid.y;
+            float bToTgtDist = (float) Math.sqrt(bToTgtX * bToTgtX + bToTgtY * bToTgtY);
+            float fToTgtDist = dLeaderEnemy;
+            if (bToTgtDist - fToTgtDist > 360f && bToTgtDist > 1f) {
+                float sweepLat = (float) Math.sin(now * 1.10 + globalSqdnIdx * 1.57) * 280f + laneLateralOffset;
+                rawCorridorAim = new Vector2f(
+                        outboundBomberCentroid.x + legFwdX * 320f + legRightX * sweepLat,
+                        outboundBomberCentroid.y + legFwdY * 320f + legRightY * sweepLat);
+            } else {
+                rawCorridorAim = new Vector2f(
+                        attackTarget.getLocation().x + legFwdX * 420f + legRightX * laneLateralOffset,
+                        attackTarget.getLocation().y + legFwdY * 420f + legRightY * laneLateralOffset);
+            }
+        } else {
+            rawCorridorAim = new Vector2f(
+                    attackTarget.getLocation().x + legFwdX * 420f + legRightX * laneLateralOffset,
+                    attackTarget.getLocation().y + legFwdY * 420f + legRightY * laneLateralOffset);
         }
+
+        Vector2f aaSafeAim = computeAntiAaEvasionWaypoint(fighter, attackTarget, rawCorridorAim, wIdx, 0, now);
+        Vector2f transitCarrot = projectFlyThroughCarrot(
+                fighter.getLocation(), aaSafeAim, legFwdX, legFwdY, FLY_THROUGH_CARROT_LEAD_UNITS);
+        fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, transitCarrot);
+        steerFighterTowardPoint60Hz(fighter, transitCarrot, true);
         return false;
     }
 
@@ -3689,20 +3748,36 @@ public class VoidstrikeCoordinator {
             return focusEnemyShip;
         }
         List<ShipAPI> enemyAlive = scTargetEnemyDiv.getAliveMembers();
-        if (enemyAlive == null || enemyAlive.size() <= 1) {
-            return focusEnemyShip;
-        }
-        List<ShipAPI> eligible = new ArrayList<>(enemyAlive.size());
+        List<ShipAPI> eligible = new ArrayList<>();
         if (focusEnemyShip.isAlive() && !focusEnemyShip.isHulk() && !focusEnemyShip.isFighter()) {
             eligible.add(focusEnemyShip);
         }
-        List<ShipAPI> others = new ArrayList<>(enemyAlive.size());
-        for (ShipAPI em : enemyAlive) {
-            if (em == null || em == focusEnemyShip || !em.isAlive() || em.isHulk() || em.isFighter()) continue;
-            if (em.getLocation() != null && focusEnemyShip.getLocation() != null
-                    && DivisionUiWidgets.distance(em.getLocation(), focusEnemyShip.getLocation()) <= 1800f) {
-                others.add(em);
+        List<ShipAPI> others = new ArrayList<>();
+        if (enemyAlive != null) {
+            for (ShipAPI em : enemyAlive) {
+                if (em == null || em == focusEnemyShip || !em.isAlive() || em.isHulk() || em.isFighter()) continue;
+                if (em.getLocation() != null && focusEnemyShip.getLocation() != null
+                        && DivisionUiWidgets.distance(em.getLocation(), focusEnemyShip.getLocation()) <= 1800f) {
+                    others.add(em);
+                }
             }
+        }
+        // Spec 01 C2-INV-14: When SPLIT_TARGETS faces small/single-ship divisions or independent contact clusters,
+        // expand squadron target distribution across nearby visible enemy ships from other divisions within 2,200u!
+        if (1 + others.size() < Math.min(totalSquadrons, 4) && focusEnemyShip.getLocation() != null) {
+            CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null) ? lastVoidstrikeUpdateEngine : Global.getCombatEngine();
+            for (ShipAPI es : collectEnemyCombatShipsForOwner(div.side)) {
+                if (es == null || es == focusEnemyShip || others.contains(es) || !es.isAlive() || es.isHulk() || es.isFighter()) {
+                    continue;
+                }
+                if (es.getLocation() == null || !OtcAI.isShipVisibleToSide(visEng, div.side, es)) continue;
+                if (DivisionUiWidgets.distance(es.getLocation(), focusEnemyShip.getLocation()) <= 2600f) {
+                    others.add(es);
+                }
+            }
+        }
+        if (others.isEmpty()) {
+            return focusEnemyShip;
         }
         final PermanentDivisionManager.VoidstrikeTargetingBias splitBias = div.voidstrikeTargetingBias != null
                 ? div.voidstrikeTargetingBias
@@ -3724,7 +3799,26 @@ public class VoidstrikeCoordinator {
         });
         eligible.addAll(others);
         if (eligible.isEmpty()) return focusEnemyShip;
-        return eligible.get(Math.abs(sqdnIdx) % eligible.size());
+        int maxTargets = Math.min(eligible.size(), 4);
+        boolean heavyPrimary = focusEnemyShip.isCapital() || focusEnemyShip.isCruiser();
+        int sqdnsPerTarget;
+        int effectiveTargets;
+        if (maxTargets < 2 || totalSquadrons <= 1) {
+            effectiveTargets = 1;
+            sqdnsPerTarget = Math.max(1, totalSquadrons);
+        } else if (totalSquadrons <= 3) {
+            effectiveTargets = Math.min(maxTargets, totalSquadrons);
+            sqdnsPerTarget = 1;
+        } else if (totalSquadrons <= 5) {
+            sqdnsPerTarget = 2;
+            effectiveTargets = Math.min(maxTargets, Math.max(2, totalSquadrons / 2));
+        } else {
+            int minHeavyPkg = heavyPrimary ? 4 : 3;
+            effectiveTargets = Math.min(maxTargets, Math.max(2, totalSquadrons / minHeavyPkg));
+            sqdnsPerTarget = Math.max(minHeavyPkg, (totalSquadrons + effectiveTargets - 1) / effectiveTargets);
+        }
+        int targetSlot = Math.min(effectiveTargets - 1, Math.abs(sqdnIdx) / sqdnsPerTarget);
+        return eligible.get(targetSlot);
     }
 
     /**
@@ -4002,23 +4096,55 @@ public class VoidstrikeCoordinator {
             if (eShip == attackTarget) {
                 continue;
             }
+            boolean isStationElem = eShip.isStation() || eShip.isStationModule() || eShip.getParentStation() != null;
+            if (isStationElem && !BattlefieldFirepowerEvaluator.isStationOrModuleCombatUnit(eShip)) {
+                continue;
+            }
+            if (attackTarget != null
+                    && dTarget <= 1100f
+                    && BattlefieldFirepowerEvaluator.isSameStationHierarchy(eShip, attackTarget)) {
+                continue;
+            }
             float dShip = DivisionUiWidgets.distance(fLoc, eShip.getLocation());
             if (dShip < minDistToNonTargetEnemy) {
                 minDistToNonTargetEnemy = dShip;
             }
-            float keepOutRadius = 580f + Math.max(45f, eShip.getCollisionRadius());
+            float collR = Math.max(45f, eShip.getCollisionRadius());
+            float keepOutRadius = 580f + collR;
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose eRose = BattlefieldFirepowerEvaluator.getShipRose(eShip);
+            if (eRose != null && eRose.initialized) {
+                float wScaleAa = CombatPhysicsProfile.getGlobalWeaponRangeScale();
+                boolean ovlOrVent = eShip.getFluxTracker() != null && eShip.getFluxTracker().isOverloadedOrVenting();
+                if (ovlOrVent || (eRose.maxPdRange <= 120f && eRose.maxHybridRange <= 120f)) {
+                    keepOutRadius = 460f + collR;
+                } else {
+                    float bearToFighter = BattlefieldFirepowerEvaluator.normalizeAngle360(
+                            (float) Math.toDegrees(Math.atan2(fLoc.y - eShip.getLocation().y, fLoc.x - eShip.getLocation().x)));
+                    float relAng = BattlefieldFirepowerEvaluator.normalizeAngle360(bearToFighter - eRose.smoothedFacingDeg);
+                    float dirPdReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(eRose.pdRange, relAng);
+                    float dirHybReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(eRose.hybridRange, relAng);
+                    float peakFlakReach = Math.max(
+                            Math.max(dirPdReach, dirHybReach * 1.05f),
+                            Math.max(eRose.maxPdRange * 0.72f, eRose.maxHybridRange * 0.84f));
+                    float readyMod = 0.48f + 0.52f * Math.max(0.20f, eRose.liveReadinessMult);
+                    keepOutRadius = BattlefieldFirepowerEvaluator.clampVal(
+                            Math.max(keepOutRadius, peakFlakReach * 0.90f * readyMod + collR * 0.65f),
+                            480f + collR,
+                            1180f * wScaleAa);
+                }
+            }
             float relX = eShip.getLocation().x - fLoc.x;
             float relY = eShip.getLocation().y - fLoc.y;
             float proj = relX * dirX + relY * dirY;
             float signedLat = relX * rightX + relY * rightY;
             float absLat = Math.abs(signedLat);
 
-            if (dShip <= keepOutRadius || (proj > -40f && proj < Math.min(segDist + 120f, 1350f) && absLat <= keepOutRadius)) {
+            if (dShip <= keepOutRadius || (proj > -40f && proj < Math.min(segDist + 120f, Math.max(1350f, keepOutRadius + 240f)) && absLat <= keepOutRadius)) {
                 float pushSide = (absLat > 45f)
                         ? ((signedLat > 0f) ? -1f : 1f)
                         : (((wingIdx & 1) == 0) ? -1f : 1f);
                 float penetration = Math.max(0f, keepOutRadius - Math.min(dShip, absLat));
-                float lateralPush = Math.min(280f, penetration * 0.68f);
+                float lateralPush = Math.min(380f, penetration * 0.72f);
                 avoidOffsetX += rightX * (pushSide * lateralPush);
                 avoidOffsetY += rightY * (pushSide * lateralPush);
                 if (dShip < keepOutRadius && dShip > 1f) {
@@ -4388,14 +4514,17 @@ public class VoidstrikeCoordinator {
 
     public static void steerFighterTowardPoint60Hz(ShipAPI fighter, Vector2f dest, boolean fullSpeed) {
         if (fighter == null || fighter.getLocation() == null || dest == null) return;
+        // Spec 02 SC-INV-07: Never apply direct helm commands to non-leader wingmen; they flock natively off wingLeader.
+        if (fighter.getWing() != null
+                && fighter.getWing().getLeader() != null
+                && fighter.getWing().getLeader().isAlive()
+                && fighter.getWing().getLeader() != fighter) {
+            return;
+        }
         float dx = dest.x - fighter.getLocation().x;
         float dy = dest.y - fighter.getLocation().y;
         float dist = (float) Math.sqrt(dx * dx + dy * dy);
         if (dist < 8f) {
-            if (!fullSpeed) {
-                fighter.giveCommand(ShipCommand.DECELERATE, null, 0);
-                fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE);
-            }
             return;
         }
 
@@ -4413,61 +4542,31 @@ public class VoidstrikeCoordinator {
         float angleDiff = shortestAngleDiffDeg(fighter.getFacing(), desiredFacing);
         float leadDiff = angleDiff - stopLeadDeg;
 
-        // Pure Newtonian helm commands (zero setFacing or velocity.set teleportation):
-        // Commands issued in EveryFrameCombatPlugin.advance take precedence in next frame's Ship.advance
-        // and are integrated via Ship.engineController using the hull's actual turnAcceleration & acceleration.
-        if (leadDiff > 1.8f) {
+        // Pure Newtonian helm commands (zero setFacing, zero velocity.set, zero DECELERATE braking, zero STRAFE deadband locks):
+        if (leadDiff > 2.2f) {
             fighter.giveCommand(ShipCommand.TURN_LEFT, null, 0);
             fighter.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
-        } else if (leadDiff < -1.8f) {
+        } else if (leadDiff < -2.2f) {
             fighter.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
             fighter.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-        } else if (!underHeavyFire) {
+        } else if (!underHeavyFire && Math.abs(angVel) < 8f) {
             fighter.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
             fighter.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
         }
 
-        Vector2f vel = fighter.getVelocity();
-        float curSpd = (vel != null) ? (float) Math.sqrt(vel.x * vel.x + vel.y * vel.y) : 0f;
-        float vAlongDir = (vel != null) ? (vel.x * dirX + vel.y * dirY) : 0f;
-        float vLeftOfDir = (vel != null) ? (vel.x * (-dirY) + vel.y * dirX) : 0f;
-        float maxSpd = fighter.getMaxSpeed() > 0f ? fighter.getMaxSpeed() : 220f;
-        float targetSpd = fullSpeed ? maxSpd : (maxSpd * Math.min(0.88f, Math.max(0.32f, dist / 280f)));
-
-        if (Math.abs(angleDiff) > 95f && curSpd > maxSpd * 0.42f && vAlongDir < maxSpd * 0.15f) {
-            // Destination is behind current heading while carrying fast wrong-way speed: retro-brake into a banking turn!
-            fighter.giveCommand(ShipCommand.DECELERATE, null, 0);
-            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE);
-            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-        } else if (!fullSpeed && curSpd > targetSpd + 12f) {
-            fighter.giveCommand(ShipCommand.DECELERATE, null, 0);
-            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE);
-            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-        } else {
-            fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
-            fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
-            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-        }
-
-        if (!underHeavyFire && Math.abs(angleDiff) <= 70f) {
-            if (vLeftOfDir > 16f) {
-                fighter.giveCommand(ShipCommand.STRAFE_RIGHT, null, 0);
-                fighter.blockCommandForOneFrame(ShipCommand.STRAFE_LEFT);
-            } else if (vLeftOfDir < -16f) {
-                fighter.giveCommand(ShipCommand.STRAFE_LEFT, null, 0);
-                fighter.blockCommandForOneFrame(ShipCommand.STRAFE_RIGHT);
-            } else {
-                fighter.blockCommandForOneFrame(ShipCommand.STRAFE_LEFT);
-                fighter.blockCommandForOneFrame(ShipCommand.STRAFE_RIGHT);
-            }
-        }
+        // Spec 02 SC-INV-08: Always maintain 100% forward engine thrust so fighters carve high-speed Newtonian banking arcs!
+        fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
+        fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
+        fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
     }
 
     /**
-     * Applies terminal Angle-of-Attack (AoA) run-in corridor steering, lateral slip RCS damping, nose alignment,
-     * helm command locking against `FighterAI` override, and off-boresight fire-gating (`ShipCommand.FIRE` blocked
-     * when off-boresight under `STRONG` AoA, and triggered along `sector.worldAimPoint` when aligned).
-     * Strictly inbound-only and pure-command physics (zero direct `setFacing` or `velocity.set` mutations).
+     * Spec 02 SC-INV-08 & SC-INV-09:
+     * Applies 100%-speed Newtonian terminal gunnery on inbound ordnance runs:
+     *  - NEVER stamps `MOVEMENT_DEST` onto `sector.worldAimPoint` or short forward points (which caused `FighterAI` arrival braking).
+     *  - NEVER locks lateral `STRAFE` thrusters inside deadbands.
+     *  - Maintains 100% forward `ACCELERATE` (`blockCommandForOneFrame(DECELERATE)`), aligns unguided strike ordnance
+     *    (`STRONG` AoA), blocks friendly-fire / off-boresight torpedo waste, and fires immediately when aligned in range.
      * Returns true if off-boresight or friendly-fire gating blocked premature ordnance release on this frame.
      */
     public static boolean applyTerminalStrikeCraftGunnery(
@@ -4522,29 +4621,25 @@ public class VoidstrikeCoordinator {
             return false;
         }
 
+        // Spec 02 SC-INV-08 & SC-INV-09: NEVER set MOVEMENT_DEST onto sector.worldAimPoint or short forward points!
         if (fFlags != null) {
-            if (dEnemy > minStandoffFloor) {
-                fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, sector.worldAimPoint);
+            fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
+            if (dEnemy > minStandoffFloor && hasUnguidedOrdnance) {
                 fFlags.setFlag(AIFlags.DO_NOT_BACK_OFF, DivisionCommanderAI.FLAG_TTL);
             } else {
-                Vector2f forwardPassGoal = new Vector2f(
-                        fighter.getLocation().x + aimDirX * 140f,
-                        fighter.getLocation().y + aimDirY * 140f);
-                fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, forwardPassGoal);
                 fFlags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
             }
         }
 
         boolean isWingLeaderOrSolo = (fighter.getWing() == null
                 || fighter.getWing().getLeader() == null
+                || !fighter.getWing().getLeader().isAlive()
                 || fighter.getWing().getLeader() == fighter);
         boolean isStrong = (aoaCorrection != VoidstrikeAoaCorrection.LOW);
         float maxDampDist = isStrong ? Math.max(880f, maxWepRange * 0.96f) : Math.max(650f, maxWepRange * 0.78f);
         float angleDiff = shortestAngleDiffDeg(fighter.getFacing(), desiredFacing);
 
         // Friendly-Fire Prevention & Clear-Lane Sidestep:
-        // Always block ShipCommand.FIRE on every craft in the wing if a friendly hull lies in or crosses the firing lane,
-        // and smoothly steer the wing leader around the friendly hull's shoulder via physical engine commands.
         ShipAPI blockingAlly = findFriendlyBlockingStrikeLineOfFire(fighter, target, sector.worldAimPoint);
         if (blockingAlly != null && blockingAlly.getLocation() != null) {
             fighter.blockCommandForOneFrame(ShipCommand.FIRE);
@@ -4567,60 +4662,55 @@ public class VoidstrikeCoordinator {
                 boolean driftBomb = hasDriftBombOrdnance(fighter);
                 float allyRad = Math.max(40f, CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(blockingAlly));
                 float clearDist = allyRad + (driftBomb ? 135f : 105f);
-                Vector2f clearLaneGoal = new Vector2f(
-                        blockingAlly.getLocation().x + rightX * skirtSign * clearDist + aimDirX * 150f,
-                        blockingAlly.getLocation().y + rightY * skirtSign * clearDist + aimDirY * 150f);
+                Vector2f rawClearGoal = new Vector2f(
+                        blockingAlly.getLocation().x + rightX * skirtSign * clearDist + aimDirX * 220f,
+                        blockingAlly.getLocation().y + rightY * skirtSign * clearDist + aimDirY * 220f);
+                Vector2f clearCarrot = projectFlyThroughCarrot(
+                        fighter.getLocation(), rawClearGoal, aimDirX, aimDirY, FLY_THROUGH_CARROT_LEAD_UNITS);
                 if (fFlags != null) {
-                    fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, clearLaneGoal);
+                    fFlags.setFlag(AIFlags.MOVEMENT_DEST, DivisionCommanderAI.FLAG_TTL, clearCarrot);
                 }
-                steerFighterTowardPoint60Hz(fighter, clearLaneGoal, true);
+                steerFighterTowardPoint60Hz(fighter, clearCarrot, true);
             }
             return true;
         }
 
         if (isWingLeaderOrSolo && dEnemy <= maxDampDist) {
-            float maxTurnRate = Math.max(110f, fighter.getMaxTurnRate() > 0f ? fighter.getMaxTurnRate() : 150f);
-            float turnAccel = fighter.getTurnAcceleration() > 0f ? fighter.getTurnAcceleration() : (maxTurnRate * 2.4f);
-            float angVel = fighter.getAngularVelocity();
-            float stopLeadDeg = (angVel * Math.abs(angVel)) / Math.max(40f, 2.0f * turnAccel);
-            float leadDiff = angleDiff - stopLeadDeg;
+            // Spec 02 SC-INV-08: Always engage at 100% forward speed on inbound attack run!
+            fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
+            fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
+            fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
 
-            if (dEnemy > minStandoffFloor) {
-                fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
-                fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
-                fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-            }
+            if (hasUnguidedOrdnance) {
+                float maxTurnRate = Math.max(110f, fighter.getMaxTurnRate() > 0f ? fighter.getMaxTurnRate() : 150f);
+                float turnAccel = fighter.getTurnAcceleration() > 0f ? fighter.getTurnAcceleration() : (maxTurnRate * 2.4f);
+                float angVel = fighter.getAngularVelocity();
+                float stopLeadDeg = (angVel * Math.abs(angVel)) / Math.max(40f, 2.0f * turnAccel);
+                float leadDiff = angleDiff - stopLeadDeg;
 
-            if (isStrong) {
-                if (leadDiff > 1.2f) {
-                    fighter.giveCommand(ShipCommand.TURN_LEFT, null, 0);
-                    fighter.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
-                } else if (leadDiff < -1.2f) {
-                    fighter.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
-                    fighter.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-                } else {
-                    fighter.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-                    fighter.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
-                }
-                if (vel != null) {
-                    float vLeftOfAim = vel.x * (-aimDirY) + vel.y * aimDirX;
-                    if (vLeftOfAim > 10f) {
-                        fighter.giveCommand(ShipCommand.STRAFE_RIGHT, null, 0);
-                        fighter.blockCommandForOneFrame(ShipCommand.STRAFE_LEFT);
-                    } else if (vLeftOfAim < -10f) {
-                        fighter.giveCommand(ShipCommand.STRAFE_LEFT, null, 0);
-                        fighter.blockCommandForOneFrame(ShipCommand.STRAFE_RIGHT);
-                    } else {
-                        fighter.blockCommandForOneFrame(ShipCommand.STRAFE_LEFT);
-                        fighter.blockCommandForOneFrame(ShipCommand.STRAFE_RIGHT);
+                if (isStrong) {
+                    if (leadDiff > 1.5f) {
+                        fighter.giveCommand(ShipCommand.TURN_LEFT, null, 0);
+                        fighter.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
+                    } else if (leadDiff < -1.5f) {
+                        fighter.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
+                        fighter.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
                     }
-                }
-            } else {
-                // LOW AoA: gentle nose turn nudge only when > 6 deg off-boresight, without locking lateral RCS thrusters
-                if (leadDiff > 6.0f) {
-                    fighter.giveCommand(ShipCommand.TURN_LEFT, null, 0);
-                } else if (leadDiff < -6.0f) {
-                    fighter.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
+                    // Trim heavy sideways slip ONLY when |vLeftOfAim| > 14 su/s, NEVER blocking evasive RCS inside deadband!
+                    if (vel != null) {
+                        float vLeftOfAim = vel.x * (-aimDirY) + vel.y * aimDirX;
+                        if (vLeftOfAim > 14f) {
+                            fighter.giveCommand(ShipCommand.STRAFE_RIGHT, null, 0);
+                        } else if (vLeftOfAim < -14f) {
+                            fighter.giveCommand(ShipCommand.STRAFE_LEFT, null, 0);
+                        }
+                    }
+                } else {
+                    if (leadDiff > 6.0f) {
+                        fighter.giveCommand(ShipCommand.TURN_LEFT, null, 0);
+                    } else if (leadDiff < -6.0f) {
+                        fighter.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
+                    }
                 }
             }
         }
@@ -4632,8 +4722,7 @@ public class VoidstrikeCoordinator {
             return true;
         }
 
-        // Standoff On-Boresight Trigger Release: launch ordnance immediately upon entering maximum weapon range
-        // so strike craft utilize their full weapon range envelope for survivability rather than diving to point-blank range!
+        // Standoff On-Boresight Trigger Release: launch ordnance immediately upon entering maximum weapon range!
         float alignGateDeg = isStrong ? 12.0f : 18.0f;
         float releaseEnvelope = maxWepRange + targetRad * 0.90f;
         if (Math.abs(angleDiff) <= alignGateDeg && dEnemy <= releaseEnvelope) {
@@ -4922,6 +5011,7 @@ public class VoidstrikeCoordinator {
         final DivisionState division;
         final String targetKey;
         final DivisionState targetDivision;
+        final ShipAPI targetShip;
         final boolean isBomberWing;
         final Vector2f targetPos;
         final List<ShipAPI> activeFighters;
@@ -4934,6 +5024,7 @@ public class VoidstrikeCoordinator {
                 DivisionState division,
                 String targetKey,
                 DivisionState targetDivision,
+                ShipAPI targetShip,
                 boolean isBomberWing,
                 Vector2f targetPos,
                 List<ShipAPI> activeFighters,
@@ -4944,6 +5035,7 @@ public class VoidstrikeCoordinator {
             this.division = division;
             this.targetKey = targetKey;
             this.targetDivision = targetDivision;
+            this.targetShip = targetShip;
             this.isBomberWing = isBomberWing;
             this.targetPos = targetPos;
             this.activeFighters = activeFighters;
@@ -4958,6 +5050,17 @@ public class VoidstrikeCoordinator {
     public static int getNextVoidstrikeNumberForSide(int side) {
         int idx = (side == VOIDSTRIKE_SIDE_ALLIED) ? 2 : ((side == VOIDSTRIKE_SIDE_ENEMY) ? 1 : 0);
         return nextVoidstrikeNumberBySide[idx];
+    }
+
+    public static String getLastCulminationReasonForSide(int side) {
+        int idx = (side == VOIDSTRIKE_SIDE_ALLIED) ? 2 : ((side == VOIDSTRIKE_SIDE_ENEMY) ? 1 : 0);
+        return lastCulminationReasonBySide[idx];
+    }
+
+    private static void recordAndLogVoidstrikeCulminated(int side, int voidstrikeNumber, String reason, float now) {
+        int idx = (side == VOIDSTRIKE_SIDE_ALLIED) ? 2 : ((side == VOIDSTRIKE_SIDE_ENEMY) ? 1 : 0);
+        lastCulminationReasonBySide[idx] = reason;
+        DivisionCombatLog.logVoidstrikeCulminated(side, voidstrikeNumber, reason, now);
     }
 
     /**
@@ -5071,6 +5174,8 @@ public class VoidstrikeCoordinator {
                 int side;
                 DivisionState div = null;
                 if (ship.getOwner() == 0) {
+                    if (playerGroup != null && playerGroup.isPassiveOpposingView && !ship.isAlly()) continue;
+                    if (alliedAiGroup != null && alliedAiGroup.isPassiveOpposingView && ship.isAlly()) continue;
                     if (playerGroup != null) div = playerGroup.shipIdToDivision.get(ship.getId());
                     if (div != null) {
                         side = VOIDSTRIKE_SIDE_PLAYER;
@@ -5081,6 +5186,7 @@ public class VoidstrikeCoordinator {
                         side = ship.isAlly() ? VOIDSTRIKE_SIDE_ALLIED : VOIDSTRIKE_SIDE_PLAYER;
                     }
                 } else {
+                    if (enemyGroup != null && enemyGroup.isPassiveOpposingView) continue;
                     side = VOIDSTRIKE_SIDE_ENEMY;
                     if (enemyGroup != null) div = enemyGroup.shipIdToDivision.get(ship.getId());
                 }
@@ -5114,7 +5220,7 @@ public class VoidstrikeCoordinator {
             Set<String> activeWingKeysSnapshot,
             Set<String> returningWingKeys,
             List<WingStrikeCandidate> outCandidates) {
-        if (group == null || group.divisions == null) return;
+        if (group == null || group.divisions == null || group.isPassiveOpposingView) return;
         for (DivisionState div : group.divisions) {
             if (div == null) continue;
             for (ShipAPI carrier : div.getAliveMembers()) {
@@ -5364,10 +5470,63 @@ public class VoidstrikeCoordinator {
                     div,
                     targetKey,
                     targetEnemyDiv,
+                    targetEnemyShip,
                     isBomberWing,
                     resolvedTargetPos,
                     nonReturningFighters,
                     wingCenter));
+        }
+    }
+
+    private static boolean hasArmedStrikeOrdnanceInCandidate(WingStrikeCandidate wc) {
+        if (wc == null || wc.activeFighters == null) return false;
+        for (ShipAPI cf : wc.activeFighters) {
+            if (cf != null && cf.isAlive() && !cf.isHulk() && hasUnexpendedStrikeOrdnance(cf, wc.isBomberWing)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static VoidstrikeRecord resolveLockedOwnerRecordForCandidate(
+            WingStrikeCandidate wc,
+            List<VoidstrikeRecord> existingForSide) {
+        if (wc == null || wc.wingKey == null || existingForSide == null) return null;
+        for (int i = 0; i < existingForSide.size(); i++) {
+            VoidstrikeRecord ex = existingForSide.get(i);
+            if (ex == null) continue;
+            if (ex.completedRearmedWingKeys.contains(wc.wingKey)) continue;
+            boolean inManifest = ex.committedWingKeys.contains(wc.wingKey)
+                    || ex.participatingWingKeys.contains(wc.wingKey);
+            if (!inManifest) continue;
+            // Spec 02 SC-INV-06: If a bomber wing already expended its ordnance on this Voidstrike and has now
+            // refitted/rearmed back at its carrier with fresh strike ammo, graduate it out of Voidstrike N so its
+            // new sortie forms/joins Voidstrike N+1!
+            if (wc.isBomberWing
+                    && ex.expendedBomberWingKeys.contains(wc.wingKey)
+                    && hasArmedStrikeOrdnanceInCandidate(wc)) {
+                ex.completedRearmedWingKeys.add(wc.wingKey);
+                continue;
+            }
+            return ex;
+        }
+        return null;
+    }
+
+    private static void refreshVoidstrikeRecruitmentLocks(List<VoidstrikeRecord> existingForSide, float now) {
+        if (existingForSide == null) return;
+        for (int i = 0; i < existingForSide.size(); i++) {
+            VoidstrikeRecord ex = existingForSide.get(i);
+            if (ex == null) continue;
+            if (ex.pushCommitTime < 0f) {
+                ex.pushCommitTime = (ex.createdTime >= 0f) ? ex.createdTime : now;
+            }
+            if (ex.committedWingKeys.isEmpty() && !ex.participatingWingKeys.isEmpty()) {
+                ex.committedWingKeys.addAll(ex.participatingWingKeys);
+            }
+            if (ex.reachedTarget || (now - ex.pushCommitTime) > VOIDSTRIKE_RECRUITMENT_WINDOW_SEC) {
+                ex.recruitmentClosed = true;
+            }
         }
     }
 
@@ -5378,8 +5537,9 @@ public class VoidstrikeCoordinator {
             FogOfWarAPI playerFog,
             float now) {
 
-        List<List<WingStrikeCandidate>> mergedClusters = clusterWingStrikeCandidates(side, candidates);
         List<VoidstrikeRecord> existingForSide = drainExistingAndRecentVoidstrikesForSide(side, now);
+        refreshVoidstrikeRecruitmentLocks(existingForSide, now);
+        List<List<WingStrikeCandidate>> mergedClusters = clusterWingStrikeCandidates(side, candidates, existingForSide);
 
         boolean[] existingUsed = new boolean[existingForSide.size()];
         List<VoidstrikeRecord> updatedForSide = new ArrayList<>(mergedClusters.size());
@@ -5393,6 +5553,7 @@ public class VoidstrikeCoordinator {
             List<ShipAPI> clusterFighters = new ArrayList<>();
             String primaryTargetKey = cluster.get(0).targetKey;
             Vector2f primaryTargetPos = cluster.get(0).targetPos;
+            VoidstrikeRecord clusterLockedOwner = null;
 
             float sumX = 0f, sumY = 0f, visSumX = 0f, visSumY = 0f;
             int visCount = 0;
@@ -5402,6 +5563,9 @@ public class VoidstrikeCoordinator {
                 clusterDivIds.add(wc.divisionId);
                 if (wc.division != null) clusterDivs.add(wc.division);
                 if (primaryTargetPos == null && wc.targetPos != null) primaryTargetPos = wc.targetPos;
+                if (clusterLockedOwner == null) {
+                    clusterLockedOwner = resolveLockedOwnerRecordForCandidate(wc, existingForSide);
+                }
                 for (ShipAPI f : wc.activeFighters) {
                     clusterFighters.add(f);
                     sumX += f.getLocation().x;
@@ -5427,7 +5591,8 @@ public class VoidstrikeCoordinator {
             spread /= clusterFighters.size();
 
             VoidstrikeRecord matched = findBestMatchingVoidstrikeRecord(
-                    existingForSide, existingUsed, clusterWingKeys, clusterDivIds, primaryTargetKey, clusterCenter, now);
+                    existingForSide, existingUsed, clusterLockedOwner,
+                    clusterWingKeys, clusterDivIds, primaryTargetKey, clusterCenter, now);
 
             boolean hasSplitWingsOrMultiAxis = hasSplitWingsOrMultiAxisGeometry(clusterDivs);
             float cohScale = Math.max(1f, CombatPhysicsProfile.getFighterRangeScale(null) * 0.55f);
@@ -5436,26 +5601,56 @@ public class VoidstrikeCoordinator {
                     ? (baseCohRad * 1.85f + Math.max(0, clusterDivs.size() - 1) * 520f * cohScale)
                     : baseCohRad;
 
+            int expectedFullCraft = 0;
+            FighterWingAPI seenW0 = null;
+            FighterWingAPI seenW1 = null;
+            FighterWingAPI seenW2 = null;
+            for (int fi = 0, fn = clusterFighters.size(); fi < fn; fi++) {
+                ShipAPI cf = clusterFighters.get(fi);
+                FighterWingAPI fw = (cf != null) ? cf.getWing() : null;
+                if (fw == null || fw == seenW0 || fw == seenW1 || fw == seenW2) continue;
+                if (seenW0 == null) seenW0 = fw;
+                else if (seenW1 == null) seenW1 = fw;
+                else if (seenW2 == null) seenW2 = fw;
+                expectedFullCraft += (fw.getSpec() != null) ? Math.max(1, fw.getSpec().getNumFighters()) : 1;
+            }
+            boolean depletedRemnant = expectedFullCraft >= 5 && clusterFighters.size() <= 2;
+
             if (matched == null) {
-                if (clusterWingKeys.size() < 2 && clusterFighters.size() < 2) continue;
+                if (clusterWingKeys.size() < 2 || clusterFighters.size() < 2 || depletedRemnant) continue;
                 if (clusterFighters.size() >= 3 && spread > effectiveCohesionRadius) continue;
                 int assignedNumber = (side == VOIDSTRIKE_SIDE_ENEMY && !isVisibleToPlayer)
                         ? 0
                         : claimSortieNumber(clusterDivs, updatedForSide, existingForSide, sideIdx);
                 matched = new VoidstrikeRecord(side, assignedNumber, primaryTargetKey);
                 matched.createdTime = now;
+                matched.pushCommitTime = now;
+            } else if (!matched.reachedTarget
+                    && (clusterWingKeys.size() < 2 || clusterFighters.size() < 2 || depletedRemnant)) {
+                // If an outbound strike wave is shot down in transit to a single squadron or lone surviving craft
+                // before ever reaching target arrival range, dissolve & reclaim its uncommitted sortie number
+                // so a 1-squadron / 1-craft straggler never announces a formal Voidstrike terminal attack run!
+                reclaimUncommittedSortieNumber(matched, updatedForSide, existingForSide);
+                continue;
             } else if (matched.voidstrikeNumber <= 0 && (side != VOIDSTRIKE_SIDE_ENEMY || isVisibleToPlayer)) {
-                if (clusterWingKeys.size() < 2 && clusterFighters.size() < 2) continue;
+                if (clusterWingKeys.size() < 2 || clusterFighters.size() < 2 || depletedRemnant) continue;
                 if (clusterFighters.size() >= 3 && spread > effectiveCohesionRadius) continue;
                 matched.voidstrikeNumber = claimSortieNumber(clusterDivs, updatedForSide, existingForSide, sideIdx);
                 if (matched.createdTime < 0f) matched.createdTime = now;
+                if (matched.pushCommitTime < 0f) matched.pushCommitTime = now;
             }
 
+            boolean previousObjectiveEliminated = matched.targetKey != null
+                    && !matched.targetKey.equals(primaryTargetKey)
+                    && isVoidstrikeObjectiveEliminated(matched);
+
             if (matched.createdTime < 0f) matched.createdTime = now;
+            if (matched.pushCommitTime < 0f) matched.pushCommitTime = matched.createdTime;
             if (spread <= effectiveCohesionRadius) matched.achievedCohesion = true;
 
             updateSubWingCentersAndDoctrinalCount(matched, cluster, clusterDivs, hasSplitWingsOrMultiAxis);
             DivisionState primaryTargetDiv = findPrimaryTargetDivision(cluster);
+            ShipAPI primaryTargetShip = findPrimaryTargetShip(cluster);
 
             boolean anyWingInStagingHold = false;
             boolean anyEmergencyRecall = false;
@@ -5468,8 +5663,20 @@ public class VoidstrikeCoordinator {
                     anyWingInStagingHold = true;
                 }
             }
-            if (anyWingInStagingHold && !matched.reachedTarget) matched.createdTime = now;
+            if (anyWingInStagingHold && !matched.reachedTarget) {
+                matched.createdTime = now;
+                matched.pushCommitTime = now;
+            }
             if (anyEmergencyRecall) matched.emergencyRecallTriggered = true;
+
+            // Spec 02 SC-INV-06: Record manifest while recruitment is open; freeze manifest once push window closes!
+            if (!matched.recruitmentClosed) {
+                matched.committedWingKeys.addAll(clusterWingKeys);
+                if (!anyWingInStagingHold
+                        && (matched.reachedTarget || (now - matched.pushCommitTime) >= VOIDSTRIKE_RECRUITMENT_WINDOW_SEC)) {
+                    matched.recruitmentClosed = true;
+                }
+            }
 
             updateInitialWaveBomberExpenditure(matched, cluster, clusterBomberWingKeys, returningWingKeys, now);
             updateVoidstrikeRecordPackageMetrics(
@@ -5477,16 +5684,20 @@ public class VoidstrikeCoordinator {
             checkStrikePackageArrivalAndLog(
                     side, matched, cluster, clusterWingKeys, clusterDivs, clusterFighters,
                     clusterCenter, primaryTargetKey, primaryTargetPos, primaryTargetDiv, now);
+            if (matched.reachedTarget) {
+                matched.recruitmentClosed = true;
+            }
 
             String culminationReason = evaluateVoidstrikeCulminationReason(
                     matched, cluster, clusterWingKeys, clusterBomberWingKeys, clusterDivs, clusterFighters,
                     returningWingKeys, clusterCenter, primaryTargetPos, primaryTargetDiv,
-                    spread, effectiveCohesionRadius, anyEmergencyRecall, now);
+                    spread, effectiveCohesionRadius, anyEmergencyRecall, previousObjectiveEliminated, now);
             if (culminationReason != null) {
                 matched.culminationReason = culminationReason;
                 Set<DivisionState> egressDivs = new java.util.LinkedHashSet<>(matched.participatingDivisions);
                 egressDivs.addAll(clusterDivs);
-                Set<String> allSortieWingKeys = new java.util.LinkedHashSet<>(matched.participatingWingKeys);
+                Set<String> allSortieWingKeys = new java.util.LinkedHashSet<>(matched.committedWingKeys);
+                allSortieWingKeys.addAll(matched.participatingWingKeys);
                 allSortieWingKeys.addAll(clusterWingKeys);
                 for (DivisionState d : egressDivs) {
                     if (d != null) {
@@ -5497,7 +5708,7 @@ public class VoidstrikeCoordinator {
                 }
                 releaseSortieNumber(matched);
                 if (matched.voidstrikeNumber > 0) {
-                    DivisionCombatLog.logVoidstrikeCulminated(side, matched.voidstrikeNumber, culminationReason, now);
+                    recordAndLogVoidstrikeCulminated(side, matched.voidstrikeNumber, culminationReason, now);
                 }
                 continue;
             }
@@ -5510,6 +5721,8 @@ public class VoidstrikeCoordinator {
                 }
             }
             matched.targetKey = primaryTargetKey;
+            matched.targetDivision = primaryTargetDiv;
+            matched.targetShip = primaryTargetShip;
             matched.participatingDivisionIds.clear();
             matched.participatingDivisionIds.addAll(clusterDivIds);
             for (DivisionState d : matched.participatingDivisions) {
@@ -5535,8 +5748,13 @@ public class VoidstrikeCoordinator {
 
     private static List<List<WingStrikeCandidate>> clusterWingStrikeCandidates(
             int side,
-            List<WingStrikeCandidate> candidates) {
+            List<WingStrikeCandidate> candidates,
+            List<VoidstrikeRecord> existingForSide) {
         int n = candidates.size();
+        VoidstrikeRecord[] lockedOwners = new VoidstrikeRecord[n];
+        for (int i = 0; i < n; i++) {
+            lockedOwners[i] = resolveLockedOwnerRecordForCandidate(candidates.get(i), existingForSide);
+        }
         boolean[] visited = new boolean[n];
         List<List<WingStrikeCandidate>> mergedClusters = new ArrayList<>();
         float clusterScale = Math.max(1.0f, CombatPhysicsProfile.getWeaponRangeScale(lastVoidstrikeUpdateEngine) * 0.75f);
@@ -5547,6 +5765,7 @@ public class VoidstrikeCoordinator {
             if (visited[i]) continue;
             List<WingStrikeCandidate> cluster = new ArrayList<>();
             cluster.add(candidates.get(i));
+            VoidstrikeRecord clusterOwner = lockedOwners[i];
             visited[i] = true;
 
             boolean addedAny = true;
@@ -5555,6 +5774,37 @@ public class VoidstrikeCoordinator {
                 for (int j = 0; j < n; j++) {
                     if (visited[j]) continue;
                     WingStrikeCandidate candJ = candidates.get(j);
+                    VoidstrikeRecord ownerJ = lockedOwners[j];
+
+                    // Spec 02 SC-INV-06: Enforce closed-manifest wave separation!
+                    if (clusterOwner != null && ownerJ != null) {
+                        if (clusterOwner == ownerJ) {
+                            cluster.add(candJ);
+                            visited[j] = true;
+                            addedAny = true;
+                        }
+                        continue;
+                    }
+                    if (clusterOwner != null && clusterOwner.recruitmentClosed) {
+                        continue;
+                    }
+                    if (ownerJ != null && ownerJ.recruitmentClosed) {
+                        continue;
+                    }
+                    if (clusterOwner != null && clusterOwner.completedRearmedWingKeys.contains(candJ.wingKey)) {
+                        continue;
+                    }
+                    if (ownerJ != null) {
+                        boolean anyCompletedInOwnerJ = false;
+                        for (WingStrikeCandidate m : cluster) {
+                            if (ownerJ.completedRearmedWingKeys.contains(m.wingKey)) {
+                                anyCompletedInOwnerJ = true;
+                                break;
+                            }
+                        }
+                        if (anyCompletedInOwnerJ) continue;
+                    }
+
                     boolean shouldMerge = false;
                     float distSeed = DivisionUiWidgets.distance(cluster.get(0).center, candJ.center);
                     for (WingStrikeCandidate member : cluster) {
@@ -5564,23 +5814,19 @@ public class VoidstrikeCoordinator {
                         boolean adjacentTargetsSameWave = member.targetPos != null && candJ.targetPos != null
                                 && DivisionUiWidgets.distance(member.targetPos, candJ.targetPos) <= maxTargetMergeDist
                                 && distCenters <= maxSeedMergeDist * 1.35f;
-                        boolean sharedActiveVoidstrike = false;
-                        for (VoidstrikeRecord activeRec : activeVoidstrikes) {
-                            if (activeRec != null && activeRec.side == side
-                                    && activeRec.participatingWingKeys.contains(member.wingKey)
-                                    && activeRec.participatingWingKeys.contains(candJ.wingKey)) {
-                                sharedActiveVoidstrike = true;
-                                break;
-                            }
-                        }
-                        if (sameDiv || sameTarget || adjacentTargetsSameWave || sharedActiveVoidstrike
-                                || (distCenters <= maxCenterMergeDist && distSeed <= maxSeedMergeDist)) {
+                        // Unowned / freshly departing wings only merge when physically departing within the same wave span
+                        boolean withinDepartureWaveSpan = distCenters <= maxSeedMergeDist * 1.45f;
+                        if (withinDepartureWaveSpan && (sameDiv || sameTarget || adjacentTargetsSameWave
+                                || (distCenters <= maxCenterMergeDist && distSeed <= maxSeedMergeDist))) {
                             shouldMerge = true;
                             break;
                         }
                     }
                     if (shouldMerge) {
                         cluster.add(candJ);
+                        if (clusterOwner == null && ownerJ != null) {
+                            clusterOwner = ownerJ;
+                        }
                         visited[j] = true;
                         addedAny = true;
                     }
@@ -5607,9 +5853,16 @@ public class VoidstrikeCoordinator {
             if ((now - hRec.lastActiveTime) > 1.25f) {
                 if (hRec.voidstrikeNumber > 0 && (hRec.reachedTarget || hRec.emergencyRecallTriggered)) {
                     if (hRec.culminationReason == null) {
-                        String reason = hRec.emergencyRecallTriggered ? "emergency recall" : "lost local advantage";
+                        String reason;
+                        if (hRec.emergencyRecallTriggered) {
+                            reason = "emergency recall";
+                        } else if (isVoidstrikeObjectiveEliminated(hRec)) {
+                            reason = "objective destroyed";
+                        } else {
+                            reason = "lost local advantage";
+                        }
                         hRec.culminationReason = reason;
-                        DivisionCombatLog.logVoidstrikeCulminated(hRec.side, hRec.voidstrikeNumber, reason, now);
+                        recordAndLogVoidstrikeCulminated(hRec.side, hRec.voidstrikeNumber, reason, now);
                     }
                     releaseSortieNumber(hRec);
                 } else if (hRec.voidstrikeNumber > 0) {
@@ -5624,31 +5877,60 @@ public class VoidstrikeCoordinator {
         return existingForSide;
     }
 
+    private static boolean isVoidstrikeObjectiveEliminated(VoidstrikeRecord rec) {
+        if (rec == null) return false;
+        if (rec.targetDivision != null) {
+            return !rec.targetDivision.isCombatEffective();
+        }
+        if (rec.targetShip != null) {
+            return !rec.targetShip.isAlive() || rec.targetShip.isHulk() || rec.targetShip.isRetreating();
+        }
+        return false;
+    }
+
+    private static ShipAPI findPrimaryTargetShip(List<WingStrikeCandidate> cluster) {
+        for (WingStrikeCandidate wc : cluster) {
+            if (wc.targetShip != null) return wc.targetShip;
+        }
+        return null;
+    }
+
     private static VoidstrikeRecord findBestMatchingVoidstrikeRecord(
             List<VoidstrikeRecord> existingForSide,
             boolean[] existingUsed,
+            VoidstrikeRecord clusterLockedOwner,
             Set<String> clusterWingKeys,
             Set<String> clusterDivIds,
             String primaryTargetKey,
             Vector2f clusterCenter,
             float now) {
+        if (clusterLockedOwner != null) {
+            int ownerIdx = existingForSide.indexOf(clusterLockedOwner);
+            if (ownerIdx >= 0 && !existingUsed[ownerIdx]) {
+                // Spec 02 SC-INV-06: An airborne roster-locked wave NEVER clones itself into Voidstrike N+1
+                // when C2 redirects its target or after it eliminates its prior target division!
+                existingUsed[ownerIdx] = true;
+                return clusterLockedOwner;
+            }
+        }
+
+        float clusterScale = Math.max(1.0f, CombatPhysicsProfile.getWeaponRangeScale(lastVoidstrikeUpdateEngine) * 0.75f);
+        float maxRecruitDist = 1450f * clusterScale;
         VoidstrikeRecord matched = null;
         int bestMatchIdx = -1;
         int bestMatchPriority = -1;
         for (int eIdx = 0; eIdx < existingForSide.size(); eIdx++) {
             if (existingUsed[eIdx]) continue;
             VoidstrikeRecord ex = existingForSide.get(eIdx);
-            boolean sharesWing = containsAny(clusterWingKeys, ex.participatingWingKeys);
+            // Spec 02 SC-INV-06: Closed Voidstrike waves NEVER recruit new clusters!
+            if (ex.recruitmentClosed) continue;
+            if (containsAny(clusterWingKeys, ex.completedRearmedWingKeys)) continue;
+
             boolean sharesDiv = containsAny(clusterDivIds, ex.participatingDivisionIds);
             boolean sameTarget = ex.targetKey != null && ex.targetKey.equals(primaryTargetKey);
-            boolean closeCenter = DivisionUiWidgets.distance(ex.center, clusterCenter) <= 1650f;
-            boolean canRedirectMidFlight = !ex.reachedTarget && (ex.createdTime < 0f || (now - ex.createdTime) <= 18.0f);
-            boolean validMatch = sameTarget
-                    || (sharesDiv && (!ex.reachedTarget || sameTarget))
-                    || (sharesWing && (!ex.reachedTarget || sameTarget || canRedirectMidFlight))
-                    || (closeCenter && (sharesDiv || sharesWing));
-            if (validMatch) {
-                int prio = (sharesWing ? 4 : 0) + (sharesDiv ? 2 : 0) + (sameTarget ? 1 : 0);
+            boolean closeCenter = DivisionUiWidgets.distance(ex.center, clusterCenter) <= maxRecruitDist;
+            if (closeCenter && (sameTarget || sharesDiv)) {
+                int prio = (sharesDiv ? 2 : 0) + (sameTarget ? 1 : 0);
                 if (matched == null
                         || prio > bestMatchPriority
                         || (prio == bestMatchPriority && ex.voidstrikeNumber > 0
@@ -5869,7 +6151,7 @@ public class VoidstrikeCoordinator {
                         "[DivisionAI] [Voidstrike Gunnery] %s Voidstrike %d terminal attack run on %s: Geometry=%s, Split=%s (subWings=%d, targets=%d), Gunnery=%s (span=%.0fu), AoA=%s, squadrons=%d, craft=%d, pkgMass=%.1f, effSpd=%.0f, passBudget=%.0fs",
                         side == VOIDSTRIKE_SIDE_ENEMY ? "Enemy" : (side == VOIDSTRIKE_SIDE_ALLIED ? "Allied" : "Player"),
                         matched.voidstrikeNumber,
-                        primaryTargetDiv != null ? ("\"" + primaryTargetDiv.displayName + "\"") : primaryTargetKey,
+                        primaryTargetDiv != null ? ("\"" + primaryTargetDiv.displayName + "\" [" + primaryTargetDiv.getTelemetryTag() + "]") : primaryTargetKey,
                         geomStr,
                         leadSplit.displayName,
                         matched.subWingCount,
@@ -5900,9 +6182,18 @@ public class VoidstrikeCoordinator {
             float spread,
             float effectiveCohesionRadius,
             boolean anyEmergencyRecall,
+            boolean previousObjectiveEliminated,
             float now) {
         if (clusterFighters.size() > matched.peakFighterCount) {
             matched.peakFighterCount = clusterFighters.size();
+        }
+        if (previousObjectiveEliminated && matched.reachedTarget) {
+            float exploitScale = Math.max(1.0f, CombatPhysicsProfile.getFighterRangeScale(lastVoidstrikeUpdateEngine) * 0.75f);
+            float maxPostKillExploitDist = 2600f * exploitScale;
+            float distNewTarget = computeMinDistToTargetEntity(clusterCenter, primaryTargetPos, primaryTargetDiv, null);
+            if (distNewTarget > maxPostKillExploitDist) {
+                return "objective destroyed";
+            }
         }
         float sortieAge = now - matched.createdTime;
         boolean hadBombersInPackage = !matched.initialBomberWingKeys.isEmpty() || matched.initialArmedBomberCount > 0;
@@ -6032,6 +6323,8 @@ public class VoidstrikeCoordinator {
                     String reason;
                     if (leftover.emergencyRecallTriggered) {
                         reason = "emergency recall";
+                    } else if (isVoidstrikeObjectiveEliminated(leftover)) {
+                        reason = "objective destroyed";
                     } else if (allWingsReturned) {
                         reason = (!leftover.initialBomberWingKeys.isEmpty() || leftover.initialArmedBomberCount > 0 || leftover.reachedTarget)
                                 ? "ordnance expended"
@@ -6040,7 +6333,7 @@ public class VoidstrikeCoordinator {
                         reason = "lost local advantage";
                     }
                     leftover.culminationReason = reason;
-                    DivisionCombatLog.logVoidstrikeCulminated(side, leftover.voidstrikeNumber, reason, now);
+                    recordAndLogVoidstrikeCulminated(side, leftover.voidstrikeNumber, reason, now);
                 }
                 releaseSortieNumber(leftover);
             } else if (leftover.voidstrikeNumber > 0) {

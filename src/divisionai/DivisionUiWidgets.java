@@ -325,7 +325,8 @@ public final class DivisionUiWidgets {
 
         CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, rowHeight, panelPlugin);
         TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, rowHeight, false);
-        LabelAPI rowLbl = rowUi.addPara(labelText, 0f, labelColor, labelHighlightSpan != null ? labelHighlightSpan : labelText);
+        String safeLabelFmt = (labelText != null) ? labelText.replace("%", "%%") : "";
+        LabelAPI rowLbl = rowUi.addPara(safeLabelFmt, 0f, labelColor, labelHighlightSpan != null ? labelHighlightSpan : labelText);
 
         float maxLabelW = stackButtonsBelow
                 ? (rowWidth - inheritBtnWidth - labelX - 12f)
@@ -394,7 +395,7 @@ public final class DivisionUiWidgets {
         float controlsBottom = btnY + btnHeight;
         float sumBottom = 0f;
         if (summaryText != null && !summaryText.isEmpty()) {
-            LabelAPI sumLbl = rowUi.addPara(summaryText, 0f, summaryColor);
+            LabelAPI sumLbl = rowUi.addPara(summaryText.replace("%", "%%"), 0f, summaryColor);
             float sumStartX = xCursor + 8f;
             float availRightW = rowWidth - sumStartX - 8f;
             if (!stackButtonsBelow && availRightW >= 180f) {
@@ -1041,16 +1042,16 @@ public final class DivisionUiWidgets {
                     }
                     boolean hasTitle = (title != null && !title.trim().isEmpty());
                     if (hasTitle) {
-                        tooltip.addPara(title, Misc.getHighlightColor(), 0f);
+                        tooltip.addPara(title.replace("%", "%%"), Misc.getHighlightColor(), 0f);
                     }
                     if (body != null && !body.trim().isEmpty()) {
-                        tooltip.addPara(body, Misc.getTextColor(), hasTitle ? 4f : 0f);
+                        tooltip.addPara(body.replace("%", "%%"), Misc.getTextColor(), hasTitle ? 4f : 0f);
                     }
                     if (positiveNote != null && !positiveNote.trim().isEmpty()) {
-                        tooltip.addPara(positiveNote, Misc.getPositiveHighlightColor(), 4f);
+                        tooltip.addPara(positiveNote.replace("%", "%%"), Misc.getPositiveHighlightColor(), 4f);
                     }
                     if (negativeNote != null && !negativeNote.trim().isEmpty()) {
-                        tooltip.addPara(negativeNote, Misc.getNegativeHighlightColor(), 2f);
+                        tooltip.addPara(negativeNote.replace("%", "%%"), Misc.getNegativeHighlightColor(), 2f);
                     }
                 }
             }, target, TooltipMakerAPI.TooltipLocation.BELOW);
@@ -1576,6 +1577,20 @@ public final class DivisionUiWidgets {
                     "Preferred engagement distance in combat units maintained from enemy targets when holding station in the battle line or executing Standoff Engagement. Reference: a Paragon-class battleship is 364u long."
             };
         }
+        if (actionId.startsWith("SET_CARRIER_STANDOFF_RANGE:") || actionId.startsWith("DIV_CARRIER_STANDOFF_RANGE:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Carrier Standoff Range");
+            if ("AUTO".equals(tok)) {
+                return new String[]{
+                        "Match Fighter Range (80% OP-Weighted LPC Range)",
+                        "Automatically stations the carrier division at 80% of the Ordnance-Point-weighted average maximum engagement range of its fitted offensive LPCs (e.g. 1600u for 2000u Warthogs, 3200u for 4000u standard fighters/bombers, 4800u for 6000u Thunders), excluding 0-range PD escort wings when strike wings are fitted."
+                };
+            }
+            return new String[]{
+                    "Carrier Standoff Range: " + tok + "u",
+                    "Preferred engagement distance in combat units maintained from enemy targets while executing the Carrier Standoff mission. Reference: standard fighter/bomber LPC maximum range is 4000u (80% = 3200u); a Paragon-class battleship is 364u long."
+            };
+        }
         if (actionId.startsWith("SET_LINE_STATION:") || actionId.startsWith("DIV_LINE_STATION:")) {
             String tok = extractTrailingToken(actionId);
             if ("INHERIT".equals(tok)) return inheritTooltipSpec("Line Station");
@@ -2033,6 +2048,12 @@ public final class DivisionUiWidgets {
             return new String[]{
                     "Division Interval (Inter-Division)",
                     "Minimum lateral separation in combat units maintained between this division's formation footprint and neighboring friendly divisions in the battle line."
+            };
+        }
+        if (lower.startsWith("carrier standoff") || lower.startsWith("carrier range")) {
+            return new String[]{
+                    "Carrier Standoff Range",
+                    "Preferred engagement distance in combat units maintained from enemy targets when executing Carrier Standoff. Defaults to Match Fighter Range (80% of the OP-weighted average maximum engagement range of the division's fitted offensive LPCs)."
             };
         }
         if (lower.startsWith("standoff")) {

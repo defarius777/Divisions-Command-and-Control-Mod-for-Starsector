@@ -1048,11 +1048,17 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         bDel.getPosition().inTL(cardWidth - 106f, 4f);
 
         int effIntra = PermanentDivisionManager.resolveEffectiveStationSpacing(spec, doctrineCfg);
-        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
-        LineStation effSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
-        final DivisionFormation effForm = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
         DivisionMissionType effOpen = PermanentDivisionManager.resolveEffectiveOpeningMission(spec, doctrineCfg);
         DivisionMissionType effMain = PermanentDivisionManager.resolveEffectiveMainMission(spec, doctrineCfg);
+        boolean pureCarrierStandoffCard = (effOpen == DivisionMissionType.CARRIER_STANDOFF
+                || (effOpen != null && effOpen.isCarrierMission))
+                && (effMain == DivisionMissionType.CARRIER_STANDOFF
+                || (effMain != null && effMain.isCarrierMission));
+        int effStandoff = pureCarrierStandoffCard
+                ? PermanentDivisionManager.resolveEffectiveCarrierStandoffRange(spec, doctrineCfg)
+                : PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
+        LineStation effSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
+        final DivisionFormation effForm = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
         StrikeCraftMissionType effScOpen = PermanentDivisionManager.resolveEffectiveStrikeCraftOpeningMission(spec, doctrineCfg);
         StrikeCraftMissionType effScMain = PermanentDivisionManager.resolveEffectiveStrikeCraftMainMission(spec, doctrineCfg);
         boolean hasIndepSc = effScOpen != StrikeCraftMissionType.MATCH_DIVISION

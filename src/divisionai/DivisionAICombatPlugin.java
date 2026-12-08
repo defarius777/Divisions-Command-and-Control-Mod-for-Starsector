@@ -302,7 +302,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (engine == null || !initializedBattle || engine.isCombatOver() || viewport == null) {
             return;
         }
-        if (!TsfcWarroomRenderer.isTimeOverlayVisible()
+        if (!TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isTimeOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isConvergenceOverlayVisible()) {
@@ -358,7 +359,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (!BattlefieldFirepowerEvaluator.isRealCombatEngine(engine)) {
             return;
         }
-        if (!TsfcWarroomRenderer.isTimeOverlayVisible()
+        if (!TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isTimeOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isConvergenceOverlayVisible()) {
@@ -403,8 +405,10 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             return;
         }
         float tscBattleFade = Math.min(1.15f, battleFade * 3.20f);
-        // Render only the TSFC overlays (Time, Space, Convergence, Firepower) on the battle graphics layer;
+        // Render C2 and TSFC overlays (C2, Time, Space, Convergence, Firepower) on the battle graphics layer;
         // never render Warroom truescale ship or hulk icons on the battle graphics layer.
+        TsfcWarroomRenderer.renderC2OverlayScreenSpace(
+                engine, scale, offsetX, offsetY, tscBattleFade, playerGroup, alliedAiGroup, false);
         TsfcWarroomRenderer.renderTimeSpaceAndConvergenceScreenSpace(
                 engine, scale, offsetX, offsetY, tscBattleFade, playerGroup, alliedAiGroup, enemyGroup);
         TsfcWarroomRenderer.renderFirepowerRosesScreenSpace(
@@ -629,6 +633,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         }
         alliedAiGroup = new BattleGroupState(0, alliedAiCmdr);
         alliedAiGroup.isAlliedAi = true;
+        playerGroup.coBelligerentAlliedGroup = alliedAiGroup;
+        alliedAiGroup.coBelligerentAlliedGroup = playerGroup;
         enemyGroup = new BattleGroupState(1, enemyCmdr);
 
         playerGroup.ensureCampaignDoctrineInherited();
@@ -1502,7 +1508,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                 float bestFp = -1f;
                 for (int i = 0; i < remaining.size(); i++) {
                     ShipAPI s = remaining.get(i);
-                    float fp = ShipCapabilityProfile.resolveShipFpStrength(s);
+                    float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
                     if (fp > bestFp) {
                         bestFp = fp;
                         bestSeedIdx = i;
@@ -1629,6 +1635,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                         contactArch,
                         namePrefix + num,
                         dummyCmdr);
+                created.isAlliedDivision = (side == 0 && lead != null && lead.isAlly());
                 pool.add(created);
                 assignedDivs[cIdx] = created;
                 claimedPoolSlots.add(created);
@@ -1819,7 +1826,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (m.getHullSpec() != null && m.getHullSpec().getSuppliesToRecover() > 0f) {
             return m.getHullSpec().getSuppliesToRecover();
         }
-        return (float) m.getFleetPointCost();
+        return ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
     }
 
     public static void logBattleSummary(

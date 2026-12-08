@@ -604,7 +604,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // 2. Mobility System Overshoot Veto & Post-Burn Overspeed Damping
         applyMobilitySystemDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode, handledByObjectiveHelm);
 
-        // 3. Range-Scaled Anti-Suicide Vent Veto & Early Shielded Disengagement
+        // 3. Range-Scaled Anti-Suicide Vent Veto, TSFC Pocket-Entry Veto & Early Shielded Disengagement
+        applyPocketAndPursuitCaptainVeto(engine, ship, div, flags, skillProf, ramMode);
         applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
 
         // 4. Active Incoming-Salvo Defense (4x-Speed Torpedo Vent Lockout, Closing-Speed Brake & Bulwark Reflex)
@@ -688,7 +689,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             DivisionState div) {
         if (ship == null) return 50f;
         float ungoverned = resolveUngovernedMaxSpeed(ship);
-        if (div == null || !div.speedGovernorEnabled || ship.isFighter() || ship.isRetreating()
+        BattleGroupState myGroupCtx = resolveFriendlyBattleGroup(ship);
+        boolean allowPreContactApproachPacing = myGroupCtx != null
+                && !myGroupCtx.mainBodyContactDeveloped
+                && div != null
+                && (myGroupCtx.orchestratedAdvance
+                    || div.activeEngineTelegraph == PermanentDivisionManager.DivisionEngineTelegraph.ONE_THIRD
+                    || div.activeEngineTelegraph == PermanentDivisionManager.DivisionEngineTelegraph.ONE_HALF);
+        if (div == null || (!div.speedGovernorEnabled && !allowPreContactApproachPacing)
+                || ship.isFighter() || ship.isRetreating()
                 || (ship.getId() != null && div.directOrderShipIds != null && div.directOrderShipIds.contains(ship.getId()))
                 || (engine != null && OtcAI.isPlayerManuallyPiloting(engine, ship))) {
             clearEngineTelegraphStats(ship);
@@ -697,6 +706,79 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         PermanentDivisionManager.DivisionEngineTelegraph bell = resolveEffectiveShipTelegraphBell(ship, div);
         if (bell == PermanentDivisionManager.DivisionEngineTelegraph.FLANK) {
+            // Spec 01 C2-INV-18: Fleet Guide Cruise Speed Pacing during Orchestrated Advance!
+            // Instead of letting fast cruisers/destroyers sprint ahead at 140-180 su/s, hit the +280u lead clamp,
+            // slam brakes (dropping ZFSB), and repeat in an ugly sprint-brake oscillation, pace Main-Body divisions
+            // smoothly to fleetGuideCruiseSpeed while keeping Zero-Flux Speed Boost active!
+            BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
+            BattleGroupState enemyGroup = resolveOpposingBattleGroup(ship);
+            boolean applyGuidePace = myGroup != null
+                    && !myGroup.mainBodyContactDeveloped
+                    && myGroup.fleetGuideCruiseSpeed > 25f
+                    && myGroup.mainEffortDivision != null
+                    && myGroup.mainEffortDivision != div
+                    && myGroup.mainEffortDivision.centroid != null
+                    && div.centroid != null
+                    && div.localEnemyStrength < 6f
+                    && div.incomingInRangeFirepower <= 0f
+                    && div.doctrinalEngineTelegraph == PermanentDivisionManager.DivisionEngineTelegraph.AUTO
+                    && (div.assignedBattleZone == DivisionModel.OtcBattleZoneType.CENTER_ANVIL
+                        || div.assignedBattleZone == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                        || div.assignedBattleZone == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)
+                    && OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup);
+            if (applyGuidePace) {
+                float ax = myGroup.echelonFrameInitialized ? myGroup.echelonAxisX : 0f;
+                float ay = myGroup.echelonFrameInitialized ? myGroup.echelonAxisY : OtcAI.getBattleGroupForwardDirY(myGroup);
+                float relCurS = (div.centroid.x - myGroup.mainEffortDivision.centroid.x) * ax
+                        + (div.centroid.y - myGroup.mainEffortDivision.centroid.y) * ay;
+                float desiredRelS = 0f;
+                if (div.hasFleetFormationOffset && myGroup.mainEffortDivision.hasFleetFormationOffset) {
+                    float rx = div.fleetFormationOffset.x - myGroup.mainEffortDivision.fleetFormationOffset.x;
+                    float ry = div.fleetFormationOffset.y - myGroup.mainEffortDivision.fleetFormationOffset.y;
+                    desiredRelS = rx * ax + ry * ay;
+                }
+                // Begin smooth +12% catchup cruise pacing once within 280u behind longitudinal slot so fast wings
+                // (160-180 su/s vs 55 su/s guide) glide into dress without overshooting and slamming retro-brakes
+                float glideWindow = 280f * Math.max(1f, CombatPhysicsProfile.getGlobalStationSpacingMult());
+                if (relCurS >= desiredRelS - glideWindow) {
+                    com.fs.starfarer.api.combat.MutableShipStatsAPI stats = ship.getMutableStats();
+                    float rawZfsb = 0f;
+                    if (stats != null && stats.getZeroFluxSpeedBoost() != null
+                            && ship.getFluxTracker() != null && ship.getFluxTracker().isEngineBoostActive()) {
+                        stats.getZeroFluxSpeedBoost().unmodify(TELEGRAPH_STAT_ID);
+                        rawZfsb = Math.max(0f, stats.getZeroFluxSpeedBoost().getModifiedValue());
+                    }
+                    float totalUngoverned = ungoverned + rawZfsb;
+                    float catchupAllowance = (relCurS < desiredRelS) ? 1.12f : 1.04f;
+                    float guideCap = myGroup.fleetGuideCruiseSpeed * catchupAllowance;
+                    if (totalUngoverned > guideCap + 3f) {
+                        float guideMult = guideCap / Math.max(1f, totalUngoverned);
+                        if (guideMult < 0.25f) guideMult = 0.25f;
+                        if (guideMult < 0.995f) {
+                            float[] slot = TELEGRAPH_APPLIED_MULT.get(ship);
+                            if (slot == null) {
+                                slot = new float[]{guideMult};
+                                TELEGRAPH_APPLIED_MULT.put(ship, slot);
+                            } else {
+                                slot[0] = guideMult;
+                            }
+                            if (stats != null) {
+                                if (stats.getMaxSpeed() != null) {
+                                    stats.getMaxSpeed().modifyMult(TELEGRAPH_STAT_ID, guideMult);
+                                }
+                                if (stats.getZeroFluxSpeedBoost() != null) {
+                                    if (rawZfsb > 0f) {
+                                        stats.getZeroFluxSpeedBoost().modifyMult(TELEGRAPH_STAT_ID, guideMult);
+                                    } else {
+                                        stats.getZeroFluxSpeedBoost().unmodify(TELEGRAPH_STAT_ID);
+                                    }
+                                }
+                            }
+                            return guideCap;
+                        }
+                    }
+                }
+            }
             clearEngineTelegraphStats(ship);
             return ungoverned;
         }
@@ -746,7 +828,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             DivisionRammingMode ramMode) {
         if (ship == null || div == null) return;
         PermanentDivisionManager.DivisionEngineTelegraph bell = resolveEffectiveShipTelegraphBell(ship, div);
-        if (bell == PermanentDivisionManager.DivisionEngineTelegraph.FLANK) {
+        float[] appliedSlot = TELEGRAPH_APPLIED_MULT.get(ship);
+        boolean isGuidePaced = appliedSlot != null && appliedSlot[0] < 0.995f;
+        if (bell == PermanentDivisionManager.DivisionEngineTelegraph.FLANK && !isGuidePaced) {
             return;
         }
         boolean activeRam = skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF;
@@ -825,7 +909,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
         boolean hasCamp = flags.hasFlag(AIFlags.CAMP_LOCATION);
         boolean hasEscort = flags.hasFlag(AIFlags.ESCORT_OTHER_SHIP);
-        if (!hasCamp && !hasEscort) {
+        boolean slowFrontHull = BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship);
+        boolean shipAdrift = BattlefieldFirepowerEvaluator.isShipEnginesAdriftOrCrippled(ship);
+        boolean rearSternAlertOnShip = slowFrontHull
+                && (shipAdrift
+                || (div.hasRearBlinkOrFlankInfiltration && div.rearThreatProtectedMember == ship));
+        if (!hasCamp && !hasEscort && !rearSternAlertOnShip) {
             flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             return;
         }
@@ -838,12 +927,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || ship.getShield() == null
                 || ship.getShield().getType() == com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE);
         boolean isDetachedOrWideRoute = div.hasRouteWaypoint
-                || (ship.getId() != null && div.detachedStragglerIds != null && div.detachedStragglerIds.contains(ship.getId()));
+                || (ship.getId() != null && div.detachedStragglerIds != null && div.detachedStragglerIds.contains(ship.getId()) && !shipAdrift);
         if (ship.isRetreating()
                 || isDetachedOrWideRoute
                 || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
                 || (div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE && !flags.hasFlag(AIFlags.MANEUVER_TARGET))
-                || hasSprintDest
+                || (hasSprintDest && !(slowFrontHull && shipAdrift))
                 || isLightOrUnshieldedVentSprint) {
             flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             return;
@@ -872,10 +961,18 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || div.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                 || div.currentIntent == DivisionIntentType.FEIGNED_RETREAT
                 || flags.hasFlag(AIFlags.BACK_OFF);
-        // Inside <= 1,950u in 1.0x Vanilla, `ooOo` (`2,200u` threat scan) already tracks bow-on gun lead natively;
-        // apply explicit FACING_OVERRIDE in the >1,950u modded dead zone, on broadside hulls, or when backing out!
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
-        if (threatDist <= 1950f && wScale <= 1.15f && !isBroadsideHull && !isBackingWithdrawal) {
+        float halfShieldCov = (ship.getShield() != null)
+                ? Math.max(45f, ship.getShield().getArc() * 0.5f - 8f)
+                : 90f;
+        boolean unshieldedSternThreatResolved = slowFrontHull
+                && (shipAdrift
+                || (threatDist <= 1080f * Math.max(1.0f, Math.min(1.6f, wScale))
+                && Math.abs(curTargetRel) > halfShieldCov));
+        // Inside <= 1,950u in 1.0x Vanilla, `ooOo` (`2,200u` threat scan) already tracks bow-on gun lead natively
+        // ONLY when no close-range blink/flank assassin sits in a slow FRONT-shield hull's unshielded stern cone
+        // while MANEUVER_TARGET still points forward!
+        if (threatDist <= 1950f && wScale <= 1.15f && !isBroadsideHull && !isBackingWithdrawal && !unshieldedSternThreatResolved) {
             flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             return;
         }
@@ -884,6 +981,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         flags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
                 Math.max(0.75f, DivisionCommanderAI.FLAG_TTL), Float.valueOf(desiredFacing));
+        if (unshieldedSternThreatResolved && !shipAdrift && threatDist <= 960f * Math.max(1.0f, wScale)) {
+            // Collapse forward drift so the FRONT-shield cruiser rotates its shield onto the stern blinker in formation
+            flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+            flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.45f);
+            flags.setFlag(AIFlags.BACK_OFF, 0.45f);
+        }
         if (wScale > 1.25f && hasCamp && flags.hasFlag(AIFlags.MOVEMENT_DEST) && !flags.hasFlag(AIFlags.RUN_QUICKLY)) {
             Object campObj = flags.getCustom(AIFlags.CAMP_LOCATION);
             if (campObj instanceof Vector2f && ship.getLocation() != null) {
@@ -1351,6 +1454,211 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     // -------------------------------------------------------------------------
     // Discipline 3: Extended-Range Suicidal Vent Veto & Early Shielded Backoff
     // -------------------------------------------------------------------------
+
+    private static final float[] POCKET_UX_SCRATCH = new float[12];
+    private static final float[] POCKET_UY_SCRATCH = new float[12];
+
+    /**
+     * 60 Hz Ship Captain Pocket-Entry & Anti-Overextension Helm Veto (active at ALL weapon scales,
+     * including 1.0x Vanilla; zero {@code Math.sin/cos/atan2/pow} {@code CallLeafNoFP} nodes, zero allocations).
+     *
+     * <p>Enforces the individual Ship Captain's officer personality ({@code ship.getCaptain()}, default {@code Steady})
+     * and TSFC counter-attack survival horizon when {@code BasicShipAI} attempts to accelerate or fire mobility jets
+     * (including {@code OMNI_AGILITY_JETS} like {@code maneuveringjets}) into a multi-bearing L/U enemy crossfire pocket
+     * or past standoff when {@code DO_NOT_PURSUE} is ordered.
+     */
+    private static void applyPocketAndPursuitCaptainVeto(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            ShipwideAIFlags flags,
+            ShipSkillProfile skillProf,
+            DivisionRammingMode ramMode) {
+        if (engine == null || ship == null || div == null || flags == null || ship.isFighter()) {
+            return;
+        }
+        // Only govern active enemy-engagement intents (never brake friendly-escort screeners, objective cappers, or extraction sprints)
+        DivisionIntentType curIntent = div.currentIntent;
+        boolean enemyEngagementIntent = curIntent == DivisionIntentType.CLOSE_AND_ENGAGE
+                || curIntent == DivisionIntentType.FORM_LINE_AND_FIX
+                || curIntent == DivisionIntentType.WORK_FLANK
+                || curIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                || curIntent == DivisionIntentType.TOT_MISSILE_STRIKE
+                || curIntent == DivisionIntentType.HARASSING_MISSILE_ATTACK;
+        if (!enemyEngagementIntent) {
+            return;
+        }
+        if (ship.getMaxHitpoints() <= 1f && ship.getFluxTracker() == null) {
+            return;
+        }
+        BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
+        if (OtcAI.isFullAssaultActive(engine, myGroup)
+                || div.isEliminateEnemyOrder()
+                || div.isAssaultObjectiveOrder()
+                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)) {
+            return;
+        }
+        PermanentDivisionManager.DivisionMissionType activeM =
+                DivisionCommanderAI.resolveActiveMission(div, engine.getTotalElapsedTime(false));
+        boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
+                || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
+                || div.localForceRatio < 0.95f;
+        float effBias = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(ship, div, standoffPosture);
+        // Reckless / Fearless captains keep full autonomous aggression at the helm
+        if (effBias > 1.40f) {
+            return;
+        }
+
+        Vector2f loc = ship.getLocation();
+        Vector2f vel = ship.getVelocity();
+        if (loc == null || vel == null) return;
+        float vx = vel.x;
+        float vy = vel.y;
+        float spdSq = vx * vx + vy * vy;
+        if (spdSq < 18f * 18f) {
+            return;
+        }
+        float spd = (float) Math.sqrt(spdSq);
+        float lookX = loc.x + vx * 2.6f;
+        float lookY = loc.y + vy * 2.6f;
+
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float maxScanDist = 2350f * wScale;
+        float maxScanSq = maxScanDist * maxScanDist;
+
+        List<ShipAPI> allShips = engine.getShips();
+        if (allShips == null) return;
+        int myOwner = ship.getOwner();
+
+        int threatCount = 0;
+        float sumTx = 0f;
+        float sumTy = 0f;
+        float estIncomingDps = 0f;
+        float minEnemyDist = Float.MAX_VALUE;
+
+        for (int i = 0, n = allShips.size(); i < n; i++) {
+            ShipAPI es = allShips.get(i);
+            if (es == null || es == ship || es.getOwner() == myOwner || es.isFighter() || !es.isAlive() || es.isHulk()) {
+                continue;
+            }
+            if (es.isRetreating() || DivisionState.isShipUnable(es)) continue;
+            if (!OtcAI.isShipVisibleToSide(engine, myOwner, es)) continue;
+            Vector2f eLoc = es.getLocation();
+            if (eLoc == null) continue;
+            float dx = eLoc.x - lookX;
+            float dy = eLoc.y - lookY;
+            float dSq = dx * dx + dy * dy;
+            if (dSq > maxScanSq || dSq < 1f) continue;
+
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose rose = BattlefieldFirepowerEvaluator.getShipRose(es);
+            float eReach = (rose != null && rose.maxGeneralRange > 250f) ? (rose.maxGeneralRange + 180f) : (1450f * wScale);
+            if (dSq > eReach * eReach) continue;
+
+            float d = (float) Math.sqrt(dSq);
+            if (d < minEnemyDist) {
+                minEnemyDist = d;
+            }
+            float invD = 1.0f / d;
+            float ux = dx * invD;
+            float uy = dy * invD;
+            float hullDpsEst = (rose != null && rose.peakSectorShortDot > 15f)
+                    ? (rose.peakSectorShortDot * 0.72f)
+                    : (es.isCapital() ? 650f : (es.isCruiser() ? 380f : (es.isDestroyer() ? 210f : 115f)));
+            if (es.getFluxTracker() != null && es.getFluxTracker().isOverloadedOrVenting()) {
+                hullDpsEst *= 0.25f;
+            }
+            estIncomingDps += hullDpsEst;
+            sumTx += ux * hullDpsEst;
+            sumTy += uy * hullDpsEst;
+            if (threatCount < POCKET_UX_SCRATCH.length) {
+                POCKET_UX_SCRATCH[threatCount] = ux;
+                POCKET_UY_SCRATCH[threatCount] = uy;
+                threatCount++;
+            }
+        }
+
+        if (threatCount == 0 || estIncomingDps < 80f) {
+            return;
+        }
+
+        // Pure dot-product pairwise bearing spread: cos(theta) = u_a . u_b
+        //   cos <  0.17 => > 80 deg (L-shaped crossfire)
+        //   cos < -0.25 => > 105 deg (U-shaped pocket)
+        float minPairCos = 1.0f;
+        for (int a = 0; a < threatCount; a++) {
+            for (int b = a + 1; b < threatCount; b++) {
+                float c = POCKET_UX_SCRATCH[a] * POCKET_UX_SCRATCH[b] + POCKET_UY_SCRATCH[a] * POCKET_UY_SCRATCH[b];
+                if (c < minPairCos) {
+                    minPairCos = c;
+                }
+            }
+        }
+
+        float shieldArc = BattlefieldFirepowerEvaluator.computeShipShieldArcForEval(ship);
+        float shieldVuln = 1.0f + Math.max(0f, (240f - Math.max(60f, Math.min(360f, shieldArc))) / 150f);
+        float crossfireMult = (minPairCos < -0.25f)
+                ? (1.0f + 1.45f * shieldVuln)
+                : ((minPairCos < 0.17f) ? (1.0f + 0.80f * shieldVuln) : 1.0f);
+        float effDanger = estIncomingDps * crossfireMult;
+
+        float bufEhp = BattlefieldFirepowerEvaluator.computeShipPursuitSurvivalBuffer(ship, effBias);
+        float tEsc = BattlefieldFirepowerEvaluator.computeShipEscapeHorizonSeconds(ship, standoffPosture);
+        float minHMult = (effBias <= 0.82f) ? 2.40f : (effBias <= 1.12f ? (standoffPosture ? 1.90f : 1.55f) : 1.15f);
+        float maxAllowedCos = (effBias <= 0.82f) ? 0.25f : (effBias <= 1.12f ? (standoffPosture ? 0.12f : -0.10f) : -0.35f);
+
+        boolean severeCrossfirePocket = threatCount >= 2 && minPairCos < maxAllowedCos && effDanger >= 220f;
+        boolean survivalHorizonViolated = (effDanger * minHMult * tEsc) > bufEhp
+                && (threatCount >= 2 || standoffPosture)
+                && div.localForceRatio < (effBias <= 1.12f ? 1.35f : 1.10f);
+        boolean violatingStandoffDoNotPursue = standoffPosture
+                && flags.hasFlag(AIFlags.DO_NOT_PURSUE)
+                && minEnemyDist < Math.max(580f, div.standoffRange * 0.94f);
+
+        if (!severeCrossfirePocket && !survivalHorizonViolated && !violatingStandoffDoNotPursue) {
+            return;
+        }
+
+        float sumLen = (float) Math.sqrt(sumTx * sumTx + sumTy * sumTy);
+        float pocketDirX;
+        float pocketDirY;
+        if (sumLen > 1f) {
+            pocketDirX = sumTx / sumLen;
+            pocketDirY = sumTy / sumLen;
+        } else {
+            pocketDirX = POCKET_UX_SCRATCH[0];
+            pocketDirY = POCKET_UY_SCRATCH[0];
+        }
+
+        // Only veto when the ship is actually moving INTO the enemy pocket / gunline (`vIntoPocket > 16 su/s`),
+        // never interfering when the ship is already backing away or sliding laterally out of the pocket!
+        float vIntoPocket = vx * pocketDirX + vy * pocketDirY;
+        if (vIntoPocket <= 16f) {
+            return;
+        }
+
+        flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+        flags.unsetFlag(AIFlags.PURSUING);
+        flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.45f);
+        flags.setFlag(AIFlags.BACK_OFF, 0.45f);
+
+        float facing = ship.getFacing();
+        float fx = CombatPhysicsProfile.fastCosDeg(facing);
+        float fy = CombatPhysicsProfile.fastSinDeg(facing);
+        float bowDotPocket = fx * pocketDirX + fy * pocketDirY;
+
+        if (bowDotPocket > 0.25f) {
+            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+            // Also block Maneuvering Jets / Linear Thrust from catapulting the hull deeper into the U-pocket!
+            if (skillProf != null
+                    && (skillProf.category == ShipSkillCategory.OMNI_AGILITY_JETS
+                            || (skillProf.category != null && skillProf.category.isLinearVector()))
+                    && (ship.getSystem() == null || !ship.getSystem().isActive())) {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+            }
+            ship.giveCommand(ShipCommand.DECELERATE, null, 0);
+        }
+    }
 
     private static void applySurvivalAndVentDiscipline(
             CombatEngineAPI engine,

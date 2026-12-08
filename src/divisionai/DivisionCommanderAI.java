@@ -149,6 +149,7 @@ public class DivisionCommanderAI {
                     && (div.currentIntent == null || !div.currentIntent.isWithdrawalOrBreakout());
             boolean playerObjectiveUrgent = (assignedPlayerObj != null
                     && (!wasUnderObj
+                    || !div.lastCommittedIntentFromPlayerOrder
                     || wasObj != assignedPlayerObj
                     || prevObjType != assignedObjType
                     || nonSurvivalNonHoldIntent))
@@ -278,6 +279,30 @@ public class DivisionCommanderAI {
             // Keep maneuver anchors tracking moving targets between intent evaluations
             refreshStationPoint(engine, div, myGroup, enemyGroup, now);
 
+            // Spec 01 C2-INV-19: Track unengaged flank dwell time across all OTCs once a flanking division has reached
+            // its flank station (not mid-sweep during wide out-of-contact approach!) so light/medium exploitation
+            // divisions holding station out of gun range contract inward into weapon reach.
+            float dtFlankDwell = (div.lastFlankDwellUpdateTime >= 0f && now >= div.lastFlankDwellUpdateTime)
+                    ? Math.min(1.5f, now - div.lastFlankDwellUpdateTime)
+                    : 0.25f;
+            div.lastFlankDwellUpdateTime = now;
+            boolean holdingNearFlankStation = div.centroid != null && div.stationPoint != null
+                    && (div.detachedStragglerIds == null || div.detachedStragglerIds.isEmpty())
+                    && distance(div.centroid, div.stationPoint) <= Math.max(520f, div.spreadRadius + 280f);
+            boolean onUnengagedFlank = holdingNearFlankStation
+                    && (div.currentIntent == DivisionIntentType.WORK_FLANK
+                            || div.otcOrder.type == DivisionModel.OtcOrderType.FLANK)
+                    && div.inRangeFirepowerScore <= 0f
+                    && div.firepowerInRangeUptime < 0.08f
+                    && div.effectiveEngagementLevel < 0.10f;
+            if (onUnengagedFlank) {
+                div.unengagedFlankDwellSec = Math.min(18f, div.unengagedFlankDwellSec + dtFlankDwell);
+            } else if (div.inRangeFirepowerScore > 0f || div.effectiveEngagementLevel >= 0.12f
+                    || (div.currentIntent != DivisionIntentType.WORK_FLANK
+                            && div.otcOrder.type != DivisionModel.OtcOrderType.FLANK)) {
+                div.unengagedFlankDwellSec = Math.max(0f, div.unengagedFlankDwellSec - dtFlankDwell * 2.5f);
+            }
+
             // Evaluate independent Strike Craft mission channel (CAP, Voidstrikes, Sweep, Recon, or Match Division)
             // for any division with fighter bays or active wings without clobbering hull maneuver orders!
             evaluateDivisionStrikeCraftChannel(engine, div, myGroup, enemyGroup, now);
@@ -314,7 +339,14 @@ public class DivisionCommanderAI {
             BattleGroupState enemyGroup,
             float now) {
         if (div == null) return;
-        if (!div.speedGovernorEnabled) {
+        boolean vanillaOpeningSeparationAllowed = myGroup != null
+                && now < 22f
+                && !myGroup.mainBodyContactDeveloped
+                && !OtcAI.isPursuitBattle(engine, myGroup)
+                && (isCarrierStandoffPosture(div, now)
+                    || div.isDesignatedReserve
+                    || div.currentIntent == DivisionIntentType.HOLD_IN_RESERVE);
+        if (!div.speedGovernorEnabled && !vanillaOpeningSeparationAllowed) {
             div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
             return;
         }
@@ -354,7 +386,68 @@ public class DivisionCommanderAI {
         float lineHoldRadius = Math.max(550f, div.stationSpacing * 0.92f);
         boolean orchAdvanceOutOfContact = OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
                 && distToEnemy > Math.max(effStandoff * 2.10f, 2200f * rScale);
+        // Spec 01 C2-INV-18: Monotonic Echelon Separation via Engine Telegraph Throttle-Down (never reverse out of contact!).
+        // If a REAR / Carrier / Reserve division (or an Orchestrated Advance wing division) overshot its desired 2D longitudinal
+        // depth relative to Main Effort right after deployment / travel-drive coast, step down to 1/3 or 1/2 Ahead so VAN and
+        // CENTER naturally pull ahead without anyone slamming reverse thrust.
+        float echelonOvershootS = 0f;
+        if (myGroup != null
+                && !OtcAI.isPursuitBattle(engine, myGroup)
+                && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT
+                && myGroup.missionContext != DivisionModel.MissionContextType.REARGUARD_ACTION
+                && myGroup.mainEffortDivision != null
+                && myGroup.mainEffortDivision != div
+                && myGroup.mainEffortDivision.isCombatEffective()
+                && div.centroid != null
+                && myGroup.mainEffortDivision.centroid != null
+                && div.localEnemyStrength < 6f
+                && div.incomingInRangeFirepower <= 0f
+                && distToEnemy > Math.max(effStandoff * 1.85f, 2200f * rScale)) {
+            float ax = myGroup.echelonFrameInitialized ? myGroup.echelonAxisX : 0f;
+            float ay = myGroup.echelonFrameInitialized ? myGroup.echelonAxisY : OtcAI.getBattleGroupForwardDirY(myGroup);
+            float relCurS = (div.centroid.x - myGroup.mainEffortDivision.centroid.x) * ax
+                    + (div.centroid.y - myGroup.mainEffortDivision.centroid.y) * ay;
+            LineStation lst = (div.lineStation != null) ? div.lineStation : LineStation.CENTER;
+            float iScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalDivisionIntervalMult());
+            float effInter = Math.max(750f * iScale, div.divisionInterval);
+            boolean checkDepthPacing = isCarrierStandoff
+                    || intent == DivisionIntentType.HOLD_IN_RESERVE
+                    || div.isDesignatedReserve
+                    || lst == LineStation.REAR
+                    || orchAdvanceOutOfContact;
+            if (checkDepthPacing && resolveActiveMission(div, now) != DivisionMissionType.SCOUTING) {
+                float desiredRelS;
+                if (isCarrierStandoff || intent == DivisionIntentType.HOLD_IN_RESERVE || div.isDesignatedReserve) {
+                    desiredRelS = (lst == LineStation.VAN) ? (0.10f * effInter)
+                            : (lst == LineStation.CENTER ? (-0.30f * effInter) : (-0.62f * effInter));
+                } else if (div.hasFleetFormationOffset && myGroup.mainEffortDivision.hasFleetFormationOffset && orchAdvanceOutOfContact) {
+                    float rx = div.fleetFormationOffset.x - myGroup.mainEffortDivision.fleetFormationOffset.x;
+                    float ry = div.fleetFormationOffset.y - myGroup.mainEffortDivision.fleetFormationOffset.y;
+                    desiredRelS = rx * ax + ry * ay;
+                } else if (lst == LineStation.REAR) {
+                    desiredRelS = -0.35f * effInter;
+                } else if (lst == LineStation.VAN) {
+                    desiredRelS = 0.42f * effInter;
+                } else {
+                    desiredRelS = 140f;
+                }
+                echelonOvershootS = relCurS - desiredRelS;
+            }
+        }
+        if (!fullAssault && echelonOvershootS > 360f) {
+            div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.ONE_THIRD;
+            return;
+        }
+        if (!fullAssault && echelonOvershootS > 150f) {
+            div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.ONE_HALF;
+            return;
+        }
+        if (!div.speedGovernorEnabled) {
+            div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+            return;
+        }
         boolean uprangeApproachTransit = !isCarrierStandoff
+                && echelonOvershootS <= 40f
                 && intent != DivisionIntentType.CLOSE_UP
                 && intent != DivisionIntentType.HOLD_IN_RESERVE
                 && intent != DivisionIntentType.TRADE_SPACE_FOR_TIME
@@ -978,7 +1071,7 @@ public class DivisionCommanderAI {
     public static boolean isUnderHighFluxPressure(DivisionState div, BattleGroupState myGroup) {
         boolean inCrossfireCordon = div.crossfireCordonIndex >= 0.36f && div.localEnemyStrength >= 10f;
         boolean isLoneFrigateDiv = (div.getAliveMembers().size() == 1)
-                && (div.totalFpStrength <= 10f
+                && (div.getLiveTsfPower() <= 10f
                 || (div.archetype != null && div.archetype.isFrigateArchetype()));
         boolean isPhaseDiv = div.archetype != null && div.archetype.isPhaseArchetype();
         // Protect lone frigates from getting turned into swiss cheese when outnumbered,
@@ -1082,10 +1175,17 @@ public class DivisionCommanderAI {
                 && div.maxMemberFluxLevel < 0.72f
                 && div.avgHullLevel >= 0.65f
                 && div.localForceRatio >= 1.25f;
+        boolean bomberOrKillZonePressure = !isHeavyLineDiv
+                && !carrierSafeStandoffSuperiority
+                && div.currentDivisionZone == TacticalZoneType.KILL_ZONE
+                && div.incomingAlphaThreat >= 180f
+                && div.avgFluxLevel >= 0.60f
+                && div.localForceRatio < 0.68f;
         boolean highFluxPressure = div.avgFluxLevel >= effFluxThreshold
                 || skirmishSalvoSpentUnderFire
                 || loneFrigateOvermatched
                 || multiShipExtractionNeeded
+                || bomberOrKillZonePressure
                 || (!isHeavyLineDiv && !carrierSafeStandoffSuperiority && ehpDepletedUnderFire)
                 || (!isHeavyLineDiv && !singleOutlierInFreshWinningPack && !carrierSafeStandoffSuperiority && div.maxMemberFluxLevel >= 0.76f && div.localEnemyStrength > 10f && (div.localForceRatio < 0.75f || (inCrossfireCordon && div.localForceRatio < 1.25f)))
                 || (!isHeavyLineDiv && div.avgFluxLevel >= 0.52f && div.localEnemyStrength > 12f && div.localForceRatio < 0.62f && div.commander.aggressionBias < 1.35f)
@@ -1112,7 +1212,7 @@ public class DivisionCommanderAI {
                 && !loneFrigateOvermatched
                 && !multiShipExtractionNeeded
                 && div.localForceRatio >= 0.78f
-                && div.inRangeFirepowerScore > 40f
+                && (div.inRangeFirepowerScore > 40f || div.firepowerInRangeUptime >= 0.35f)
                 && div.firepowerExchangeRatio >= 0.85f
                 && div.avgFluxLevel < div.commander.rotationFluxThreshold
                 && div.maxMemberFluxLevel < 0.86f) {
@@ -1144,9 +1244,10 @@ public class DivisionCommanderAI {
      * (binding under Hybrid / Central Planning / Target Coordination; preferred under Mission-Type Tactics,
      * where a much closer enemy on top of the division takes precedence), otherwise its own pick.
      */
-    static DivisionState resolveOtcTarget(
+    public static DivisionState resolveOtcTarget(
             CombatEngineAPI engine,
             DivisionState div,
+            BattleGroupState myGroup,
             OtcOrder task,
             boolean taskActive,
             OtcAuthority auth,
@@ -1156,10 +1257,27 @@ public class DivisionCommanderAI {
         if (!otcTarget.isCombatEffective() || !OtcAI.isDivisionVisibleToSide(engine, div.side, otcTarget)) {
             return ownPick;
         }
-        if (auth.isBinding() || ownPick == null || ownPick == otcTarget) return otcTarget;
+        if (ownPick == null || ownPick == otcTarget) return otcTarget;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float dOwn = distance(div.centroid, OtcAI.getVisibleCentroidForSide(engine, div.side, ownPick));
         float dOtc = distance(div.centroid, OtcAI.getVisibleCentroidForSide(engine, div.side, otcTarget));
-        return (dOwn < 1400f && dOtc > 2600f) ? ownPick : otcTarget;
+        // Spec 01 C2-INV-13: Under Command by Direction, ENGAGE_ASSIGNED is target-only (`hasStation = false`).
+        // If OTC pointed a heavy battleline division at a rear enemy division while a non-overkilled combat warship
+        // division sits right in front of it, engage the frontline blocker instead of marching past enemy guns!
+        boolean isConvergenceOtc = myGroup != null && myGroup.useConvergence;
+        if (!isConvergenceOtc
+                && auth == OtcAuthority.COMMAND_BY_DIRECTION
+                && task.type == OtcOrderType.ENGAGE_ASSIGNED
+                && (div.isDurableLineAnvil() || (div.archetype != null && div.archetype.isHeavyLineArchetype()))
+                && ownPick.isAbleCombatEffective()
+                && ownPick.archetype != DivisionArchetype.SERVICE_GROUP
+                && !ownPick.isOverkilled
+                && dOwn < Math.max(1350f * rScale, div.standoffRange * 1.05f)
+                && dOtc > Math.max(2900f * rScale, dOwn + 1650f * rScale)) {
+            return ownPick;
+        }
+        if (auth.isBinding()) return otcTarget;
+        return (dOwn < 1400f * rScale && dOtc > 2600f * rScale) ? ownPick : otcTarget;
     }
 
     // =========================================================================
@@ -1180,6 +1298,7 @@ public class DivisionCommanderAI {
                     || intent == DivisionIntentType.RUN_THE_GAUNTLET
                     || div.currentIntent == DivisionIntentType.HOLD_IN_RESERVE
                     || "Full Assault".equals(reason)
+                    || (reason != null && reason.startsWith("endgame mop-up on "))
                     || "under direct orders".equals(reason)
                     || "under assault orders".equals(reason)
                     || "under waypoint orders".equals(reason)
@@ -1240,7 +1359,7 @@ public class DivisionCommanderAI {
         boolean taskActive = task.isActive(now);
 
         DivisionState ownNearestEnemyDiv = findBestEnemyDivisionFor(engine, div, myGroup, enemyGroup, false, prevEnemyTarget);
-        DivisionState nearestEnemyDiv = resolveOtcTarget(engine, div, task, taskActive, auth, ownNearestEnemyDiv);
+        DivisionState nearestEnemyDiv = resolveOtcTarget(engine, div, myGroup, task, taskActive, auth, ownNearestEnemyDiv);
         DivisionState missileTargetEnemyDiv = (taskActive && task.targetEnemy != null && nearestEnemyDiv == task.targetEnemy && auth.isBinding())
                 ? nearestEnemyDiv
                 : findBestEnemyDivisionFor(engine, div, myGroup, enemyGroup, true, prevEnemyTarget);
@@ -1305,7 +1424,6 @@ public class DivisionCommanderAI {
                     : null;
 
             if (!isAssaultOrder
-                    && commandAssignedObj.getOwner() != div.side
                     && isObjectiveHeldBySuperiorEnemy(engine, div, commandAssignedObj, myGroup, enemyGroup)) {
                 div.designatedCapperShipId = "";
                 DivisionState contestEnemy = (padEnemy != null) ? padEnemy : nearestEnemyDiv;
@@ -1337,7 +1455,13 @@ public class DivisionCommanderAI {
                 return;
             }
 
-            updateDesignatedObjectiveCapper(engine, div, commandAssignedObj);
+            boolean needObjectiveCapper = commandAssignedObj.getOwner() != div.side
+                    || isEnemyInsideObjectiveCaptureRing(engine, div.side, commandAssignedObj, 780f * rScale);
+            if (needObjectiveCapper) {
+                updateDesignatedObjectiveCapper(engine, div, commandAssignedObj);
+            } else {
+                div.designatedCapperShipId = "";
+            }
             computeActiveObjectiveFormationStation(engine, div, commandAssignedObj, myGroup, padEnemy, div.stationPoint);
             commitIntent(engine, div, DivisionIntentType.TAKE_AND_HOLD,
                     commandAssignedObj.getDisplayName(),
@@ -1556,6 +1680,7 @@ public class DivisionCommanderAI {
         // in Rearguard Escape, divisions focus on screening and escaping North rather than detouring for side objectives;
         // mid-battle General Chase / Coordinated Strike / close-range combat divisions stay focused on the enemy fleet)
         boolean stationedByOtc = taskActive
+                && task.type != OtcOrderType.MARCH_IN_ZONE
                 && ((task.type == OtcOrderType.FORM_LINE && auth.allowsPositioning()) || auth.allowsRetasking());
         boolean fleetCommittedToBattle = myGroup != null
                 && (myGroup.currentPhase == BattlePhase.GENERAL_CHASE
@@ -1565,9 +1690,29 @@ public class DivisionCommanderAI {
         boolean engagedNearEnemy = activeMission != DivisionMissionType.SCOUTING
                 && nearestEnemyDiv != null
                 && distToVisibleEnemy <= 2800f * rScale;
-        boolean holdGrandFormationAdvance = OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
-                && activeMission != DivisionMissionType.SCOUTING
-                && (!div.isFastFlanker || div.fleetFormationRank <= 1);
+        boolean isNonPhaseCruiser = div.archetype != null
+                && div.archetype.isCruiserArchetype()
+                && !div.archetype.isPhaseArchetype();
+        boolean lightScoutsExistInGroup = false;
+        if (myGroup != null) {
+            for (int si = 0, sn = myGroup.divisions.size(); si < sn; si++) {
+                DivisionState sd = myGroup.divisions.get(si);
+                if (sd != null && sd != div && sd.isCombatEffective() && isLightOrDestroyerContestDivision(sd)) {
+                    lightScoutsExistInGroup = true;
+                    break;
+                }
+            }
+        }
+        boolean holdGrandFormationAdvance = auth != OtcAuthority.FIRE_DISTRIBUTION_ONLY
+                && OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
+                && (activeMission != DivisionMissionType.SCOUTING || (isNonPhaseCruiser && lightScoutsExistInGroup))
+                && (!div.isFastFlanker || div.fleetFormationRank <= 1 || isNonPhaseCruiser);
+        // Spec 01 C2-INV-18: Keep Cruiser & Strike-Cruiser divisions inside their Battle Zone lanes rather than
+        // solo-sprinting across the map for side buoys whenever light Frigate/Destroyer scouts exist in the fleet!
+        boolean holdAnvilCruisersInLine = (div.isDurableLineAnvil() && activeMission != DivisionMissionType.SCOUTING && lightScoutsExistInGroup)
+                || (isNonPhaseCruiser && lightScoutsExistInGroup
+                && uncapturedObj != null && uncapturedObj.getLocation() != null && div.centroid != null
+                && Math.abs(uncapturedObj.getLocation().x - div.centroid.x) > 1250f * rScale);
         if (!stationedByOtc
                 && !fleetCommittedToBattle
                 && !engagedNearEnemy
@@ -1576,8 +1721,9 @@ public class DivisionCommanderAI {
                 && !isPursuitBattle
                 && uncapturedObj != null
                 && !isHeavyLineOrCarrier
+                && !holdAnvilCruisersInLine
                 && activeMission != DivisionMissionType.RESERVE
-                && div.localEnemyStrength < 14f
+                && div.localEnemyStrength < Math.max(14f, div.getLiveTsfPower() * 0.24f)
                 && canDivisionAutonomouslyCaptureObjective(
                         engine, div, myGroup, uncapturedObj, activeMission, nearestEnemyDiv, distToVisibleEnemy)
                 && (activeMission == DivisionMissionType.SCOUTING
@@ -1585,7 +1731,8 @@ public class DivisionCommanderAI {
                 || (activeMission == DivisionMissionType.CLOSE_ACTION && distToVisibleEnemy > 2400f * rScale && !isPursuitInterception)
                 || (div.isFastFlanker && distance(div.centroid, uncapturedObj.getLocation()) + 400f * rScale < distToVisibleEnemy && !isPursuitInterception))) {
             div.targetObjective = uncapturedObj;
-            div.stationPoint.set(uncapturedObj.getLocation());
+            updateDesignatedObjectiveCapper(engine, div, uncapturedObj);
+            computeActiveObjectiveFormationStation(engine, div, uncapturedObj, myGroup, null, div.stationPoint);
             commitIntent(engine, div, DivisionIntentType.TAKE_AND_HOLD,
                     uncapturedObj.getDisplayName(), missionPhaseTag + activeMission.shortName, now);
             return;
@@ -1619,7 +1766,7 @@ public class DivisionCommanderAI {
                 && (activeMission == DivisionMissionType.RESERVE
                 || div.isDesignatedReserve
                 || div.isFastFlanker
-                || div.localEnemyStrength < 15f)) {
+                || div.localEnemyStrength < Math.max(15f, div.getLiveTsfPower() * 0.30f))) {
             div.targetFriendlyDivision = endangeredFriendlyDiv;
             DivisionFormationNavigator.computeReinforceStation(engine, div, endangeredFriendlyDiv, div.stationPoint, myGroup);
             String reason = (activeMission == DivisionMissionType.RESERVE || div.isDesignatedReserve)
@@ -1643,7 +1790,10 @@ public class DivisionCommanderAI {
                 && !carrierHasStrikeTarget && !linearSkillBurnInFlight;
         float closeUpSafeClearance = Math.max(2100f * rScale,
                 Math.max(div.avgEngageRange, nearestEnemyDiv != null ? nearestEnemyDiv.avgEngageRange : 0f) * 1.25f);
-        boolean outOfEnemyContact = div.localEnemyStrength < 8f && distToVisibleEnemy >= closeUpSafeClearance;
+        float closeUpContactCap = (div.inRangeFirepowerScore <= 2f && div.incomingInRangeFirepower <= 5f)
+                ? Math.max(11f, div.getLiveTsfPower() * 0.22f)
+                : 8f;
+        boolean outOfEnemyContact = div.localEnemyStrength < closeUpContactCap && distToVisibleEnemy >= closeUpSafeClearance;
         if ((enterCloseUp || stayClosingUp) && div.coreMemberCount >= 2 && outOfEnemyContact) {
             if (div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk()
                     && !div.detachedStragglerIds.contains(div.flagship.getId())) {
@@ -1695,7 +1845,7 @@ public class DivisionCommanderAI {
         // inside an active North/South-Center Enemy Reinforcement Gate under heavy local TSF overmatch, slow reverse
         // backing (HAUL_OUT_TO_VENT) or wide 1,800u out-of-contact detours are fatal. Instead, punch bow-first at full
         // forward burn + mobility ship systems straight through the lowest-lethality TSF seam toward friendly Space!
-        boolean isHeavyBattleAnchor = (div == myGroup.mainEffortDivision && div.totalFpStrength >= 45f)
+        boolean isHeavyBattleAnchor = (div == myGroup.mainEffortDivision && div.getLiveTsfPower() >= 45f)
                 || (div.archetype != null && div.archetype.isBattleshipArchetype());
         if (!div.archetype.isCarrierArchetype()
                 && div.archetype != DivisionArchetype.SERVICE_GROUP
@@ -1840,7 +1990,7 @@ public class DivisionCommanderAI {
                     && (div.archetype.isFrigateArchetype()
                     || div.archetype.isDestroyerArchetype()
                     || div.archetype.isLightSkirmisherArchetype())
-                    && div.totalFpStrength < 26f;
+                    && div.getLiveTsfPower() < 26f;
             boolean candIsLightOrDd = candidateFriend != null && candidateFriend.archetype != null
                     && (candidateFriend.archetype.isFrigateArchetype()
                     || candidateFriend.archetype.isDestroyerArchetype()
@@ -1888,7 +2038,11 @@ public class DivisionCommanderAI {
             boolean isCapitalAnvilDiv = div.isDurableLineAnvil()
                     && div.archetype != null
                     && (div.archetype.isBattleshipArchetype() || div.archetype.isBattlecarrierArchetype());
+            boolean activelyCoveredLinePass = div.underCoverByFriend
+                    && div.linePassActive
+                    && now < div.linePassUntil;
             if (ventBehindFriend == null
+                    && !activelyCoveredLinePass
                     && !isLightOrRamDiv
                     && !fightingRetirementVent
                     && div.crossfireCordonIndex < (isCapitalAnvilDiv ? 0.58f : 0.42f)
@@ -1948,6 +2102,15 @@ public class DivisionCommanderAI {
                     escDirY /= nLen;
                 }
                 float escDist = 1350f * rScale;
+                if (!isLightOrRamDiv
+                        && (Math.abs(div.safeZonePoint.x) > 1f || Math.abs(div.safeZonePoint.y) > 1f)
+                        && distance(div.safeZonePoint, ePos) > elen + 260f) {
+                    BattlefieldFirepowerEvaluator.PointFirepowerEval szEval =
+                            BattlefieldFirepowerEvaluator.evaluatePoint(engine, div.side, div.safeZonePoint, 180f);
+                    if (szEval.effectiveDanger < 85f && szEval.cordonIndex < 0.25f) {
+                        escDist = Math.max(680f * rScale, Math.min(940f * rScale, div.reliefRankDepth + 240f * rScale));
+                    }
+                }
                 div.stationPoint.set(
                         div.centroid.x + escDirX * escDist,
                         div.centroid.y + escDirY * escDist);
@@ -1988,7 +2151,7 @@ public class DivisionCommanderAI {
             boolean escalateToFeignedRetreat = prevIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                     && !isRearguardEscape
                     && (now - div.tradeSpaceStartTime) >= 4.5f
-                    && (div.getAliveMembers().size() >= 3 || div.totalFpStrength >= 28f)
+                    && (div.getAliveMembers().size() >= 3 || div.getLiveTsfPower() >= 28f)
                     && div.avgFluxLevel >= 0.28f && div.avgFluxLevel < 0.52f
                     && seqHammer != null
                     && nearestEnemyDiv.closingSpeedToEnemy > 12f
@@ -2020,9 +2183,9 @@ public class DivisionCommanderAI {
                             && (div.incomingInRangeFirepower > 20f || distance(div.centroid, OtcAI.getVisibleCentroidForSide(engine, div.side, nearestEnemyDiv)) <= 1650f))
                     || (div.avgFluxLevel >= 0.52f
                             && div.avgFluxLevel < div.commander.rotationFluxThreshold
-                            && div.incomingInRangeFirepower > 45f
+                            && (div.incomingInRangeFirepower > 45f || div.smoothedDangerScore > 115f || div.incomingShortDotThreat > 55f)
                             && div.firepowerExchangeRatio < 0.72f
-                            && div.localForceRatio < 0.78f));
+                            && (div.localForceRatio < 0.78f || (div.netSpaceControl < -6f && div.friendlySpaceSupport < 4f))));
             if ((continuingTradeSpace && !friendlyExposedAhead) || startTradeSpace) {
                 div.targetEnemyDivision = nearestEnemyDiv;
                 BattlefieldFirepowerEvaluator.computeTradeSpaceForTimeOffset(
@@ -2068,7 +2231,26 @@ public class DivisionCommanderAI {
             DivisionState endangeredFriendlyDiv) {
         List<DivisionState> allEffectiveEnemies = OtcAI.getEffectiveEnemyDivisions(engine, enemyGroup);
         DivisionState carrierTargetDiv = nearestEnemyDiv;
-        if (scMission == StrikeCraftMissionType.ALPHA_STRIKE
+        int friendlyCarrierDivCount = 0;
+        if (myGroup != null && myGroup.divisions != null) {
+            for (DivisionState fd : myGroup.divisions) {
+                if (fd != null && fd.isAbleCombatEffective() && hasDivisionStrikeCraftCapability(fd)) {
+                    friendlyCarrierDivCount++;
+                }
+            }
+        }
+        boolean splitMultiDivTargets = !div.useConvergence
+                && friendlyCarrierDivCount >= 2
+                && scMission != StrikeCraftMissionType.ALPHA_STRIKE
+                && div.voidstrikeSplitMode == PermanentDivisionManager.VoidstrikeSplitMode.SPLIT_TARGETS
+                && allEffectiveEnemies.size() >= 2;
+        if (splitMultiDivTargets && myGroup != null) {
+            DivisionState distributed = pickDistributedStrikeCraftTargetDivision(
+                    engine, div, myGroup, allEffectiveEnemies, prevCarrierTarget, nearestEnemyDiv);
+            if (distributed != null) {
+                carrierTargetDiv = distributed;
+            }
+        } else if (scMission == StrikeCraftMissionType.ALPHA_STRIKE
                 && myGroup != null
                 && myGroup.primaryThreatEnemyDivision != null
                 && OtcAI.isDivisionVisibleToSide(engine, div.side, myGroup.primaryThreatEnemyDivision)
@@ -2146,7 +2328,7 @@ public class DivisionCommanderAI {
                 boolean alreadyInTerminalEnvelope = VoidstrikeCoordinator.hasStrikeCraftInTerminalEnvelope(
                         div, prevCarrierTarget, 1250f * CombatPhysicsProfile.getMissileRangeScale(engine));
                 boolean upgradeOffLightScout = prevIsLightSkirmisher
-                        && prevCarrierTarget.totalFpStrength < 18f
+                        && prevCarrierTarget.getLiveTsfPower() < 18f
                         && newOutranksUnderBias
                         && !alreadyInTerminalEnvelope;
                 if (upgradeOffLightScout) {
@@ -2173,6 +2355,50 @@ public class DivisionCommanderAI {
             }
         }
         return carrierTargetDiv;
+    }
+
+    private static DivisionState pickDistributedStrikeCraftTargetDivision(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            List<DivisionState> allEffectiveEnemies,
+            DivisionState prevCarrierTarget,
+            DivisionState fallback) {
+        if (div == null || myGroup == null || allEffectiveEnemies == null || allEffectiveEnemies.isEmpty()) {
+            return fallback;
+        }
+        DivisionState best = null;
+        float bestScore = -Float.MAX_VALUE;
+        for (int i = 0; i < allEffectiveEnemies.size(); i++) {
+            DivisionState cand = allEffectiveEnemies.get(i);
+            if (cand == null || !cand.isAbleCombatEffective() || !OtcAI.isDivisionVisibleToSide(engine, div.side, cand)) {
+                continue;
+            }
+            int assignedOtherCarrierDivs = 0;
+            for (int j = 0; j < myGroup.divisions.size(); j++) {
+                DivisionState peer = myGroup.divisions.get(j);
+                if (peer == null || peer == div || !peer.isAbleCombatEffective() || !hasDivisionStrikeCraftCapability(peer)) {
+                    continue;
+                }
+                if (peer.getEffectiveStrikeCraftTargetEnemyDivision() == cand) {
+                    assignedOtherCarrierDivs++;
+                }
+            }
+            Vector2f cPos = OtcAI.getVisibleCentroidForSide(engine, div.side, cand);
+            float d = distance(div.centroid, cPos);
+            int biasTier = getVoidstrikeTargetBiasTier(engine, div.side, div, cand);
+            float eTsfc = Math.max(8f, OtcAI.getVisibleTsfPowerForSide(engine, div.side, cand));
+            float saturationPenalty = assignedOtherCarrierDivs * Math.max(28f, 95f - eTsfc * 0.45f);
+            float aaPenalty = Math.min(32f,
+                    BattlefieldFirepowerEvaluator.evaluateEnemyDivisionAntiAirSaturation(engine, div.side, cand, div.centroid) * 0.11f);
+            float stickyBonus = (cand == prevCarrierTarget) ? 24f : 0f;
+            float score = biasTier * 55f + Math.min(85f, eTsfc * 0.70f) - d * 0.018f - saturationPenalty - aaPenalty + stickyBonus;
+            if (score > bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+        return best != null ? best : fallback;
     }
 
     /**
@@ -2334,20 +2560,20 @@ public class DivisionCommanderAI {
         if ((mask & (1 | 2 | 4)) != 0) {
             return false;
         }
-        float targetVisFp = OtcAI.getVisibleFpForSide(engine, myGroup.side, target);
+        float targetVisFp = OtcAI.getVisibleTsfPowerForSide(engine, myGroup.side, target);
         boolean isLightScout = (target.archetype != null && target.archetype.isLightSkirmisherArchetype())
                 || target.archetype == DivisionArchetype.SERVICE_GROUP
                 || targetVisFp < 16f;
         if (!isLightScout || targetVisFp >= 18f) {
             return false;
         }
-        float myFleetFp = myGroup.friendlyIndependentFp;
+        float myFleetFp = myGroup.friendlyIndependentTsf;
         Vector2f tPos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, target);
         float minDistToFriend = Float.MAX_VALUE;
         for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
             DivisionState f = myGroup.divisions.get(i);
             if (f == null || !f.isAbleCombatEffective()) continue;
-            myFleetFp += f.totalFpStrength;
+            myFleetFp += f.getLiveTsfPower();
             if (tPos != null && f.centroid != null) {
                 float d = distance(f.centroid, tPos);
                 if (d < minDistToFriend) minDistToFriend = d;
@@ -2366,7 +2592,7 @@ public class DivisionCommanderAI {
                 if ((em & (1 | 2 | 4)) != 0) {
                     return false;
                 }
-                totalVisEnemyFp += OtcAI.getVisibleFpForSide(engine, myGroup.side, e);
+                totalVisEnemyFp += OtcAI.getVisibleTsfPowerForSide(engine, myGroup.side, e);
             }
         }
         return totalVisEnemyFp < myFleetFp * 0.42f;
@@ -2644,13 +2870,64 @@ public class DivisionCommanderAI {
 
         if (activeMission == DivisionMissionType.SCREEN && heavyFriendlyToScreen != null) {
             div.targetFriendlyDivision = heavyFriendlyToScreen;
-            div.targetEnemyDivision = nearestEnemyDiv;
-            DivisionFormationNavigator.computeScreeningStation(engine, div, heavyFriendlyToScreen, nearestEnemyDiv, div.stationPoint, div.side);
+            div.targetEnemyDivision = resolveEnemyDivisionContainingShip(
+                    heavyFriendlyToScreen.rearInfiltratorEnemyShip, enemyGroup, nearestEnemyDiv);
+            DivisionFormationNavigator.computeScreeningStation(
+                    engine, div, heavyFriendlyToScreen, div.targetEnemyDivision, div.stationPoint, div.side);
             return commitIntent(engine, div, DivisionIntentType.TAKE_SCREENING_STATION,
                     heavyFriendlyToScreen.displayName, missionPhaseTag + activeMission.shortName, now);
         }
 
+        // Anti-Blink Rear-Guard & Adrift Heavy-Line Rescue Diversion (Spec 01 C2-INV-17):
+        // When a nearby friendly heavy/cruiser line division suffers rear-engine blink infiltration or an adrift
+        // flamed-out hull and currently has no screening division, nearby light screening divisions (Frigates/Destroyers)
+        // that are not pinned in heavy close combat peel back to clear the heavy division's exposed stern!
+        if (!martyrdom
+                && div.isScreenCapable
+                && div.archetype != null
+                && !div.archetype.isHeavyLineArchetype()
+                && !div.archetype.isCarrierArchetype()
+                && !div.archetype.isMissileArchetype()
+                && div.avgFluxLevel < 0.52f
+                && heavyFriendlyToScreen != null
+                && (heavyFriendlyToScreen.hasAdriftMember || heavyFriendlyToScreen.hasRearBlinkOrFlankInfiltration)) {
+            float rScale = Math.max(1.0f, CombatPhysicsProfile.getWeaponRangeScale(engine));
+            float distToHeavy = distance(div.centroid, heavyFriendlyToScreen.centroid);
+            if (distToHeavy <= 2500f * rScale
+                    && (div.localEnemyStrength < 14f || distToHeavy <= 1450f * rScale)) {
+                div.targetFriendlyDivision = heavyFriendlyToScreen;
+                div.targetEnemyDivision = resolveEnemyDivisionContainingShip(
+                        heavyFriendlyToScreen.rearInfiltratorEnemyShip, enemyGroup, nearestEnemyDiv);
+                DivisionFormationNavigator.computeScreeningStation(
+                        engine, div, heavyFriendlyToScreen, div.targetEnemyDivision, div.stationPoint, div.side);
+                String rescueReason = heavyFriendlyToScreen.hasAdriftMember
+                        ? (missionPhaseTag + "adrift line-hull rescue screen")
+                        : (missionPhaseTag + "anti-blink rear-guard screen");
+                return commitIntent(engine, div, DivisionIntentType.TAKE_SCREENING_STATION,
+                        heavyFriendlyToScreen.displayName, rescueReason, now);
+            }
+        }
+
         if (activeMission == DivisionMissionType.ENVELOPMENT && nearestEnemyDiv != null) {
+            boolean holdOperationalStandoffOrCellGunline = myGroup != null
+                    && myGroup.authority != null
+                    && myGroup.authority.allowsPositioning()
+                    && (div.wolfpackLureRole
+                            || div.isRefusedWingScreen
+                            || (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                                    && div.wolfpackCellIndex >= 0
+                                    && !div.isFastFlanker));
+            if (holdOperationalStandoffOrCellGunline) {
+                div.targetEnemyDivision = nearestEnemyDiv;
+                DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
+                String cellOrScreenReason = div.wolfpackLureRole
+                        ? ("OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " lure-and-kite")
+                        : (div.isRefusedWingScreen
+                                ? "OTC: refused flank screen"
+                                : ("OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " crossfire gunline"));
+                return commitIntent(engine, div, DivisionIntentType.CLOSE_AND_ENGAGE,
+                        nearestEnemyDiv.displayName, cellOrScreenReason, now);
+            }
             if (div.archetype != null
                     && div.archetype.isFrigateArchetype()
                     && div.localForceRatio < 0.68f
@@ -2693,7 +2970,7 @@ public class DivisionCommanderAI {
                 || activeMission == DivisionMissionType.SCOUTING)
                 && nearestEnemyDiv != null) {
             div.targetEnemyDivision = nearestEnemyDiv;
-            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, div.stationPoint);
+            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
             String reason = String.format("%s%s (standoff range %.0fu)", missionPhaseTag, activeMission.shortName, div.standoffRange);
             return commitIntent(engine, div, DivisionIntentType.CLOSE_AND_ENGAGE,
                     nearestEnemyDiv.displayName, reason, now);
@@ -2729,11 +3006,21 @@ public class DivisionCommanderAI {
             // into the enemy's lateral/stern blind spot BEFORE falling back to passive standoff!
             boolean enemyOutmatchesEhp = div.localForceRatio < 0.85f
                     || (nearestEnemyDiv.totalEffectiveHp > div.totalEffectiveHp * 1.38f);
-            boolean hasTimeAdvantage = div.weightedTimeSpeed > Math.max(40f, nearestEnemyDiv.weightedTimeSpeed * 1.08f);
+            float bearToNearestEnemy = (float) Math.toDegrees(
+                    Math.atan2(visEnemyPos.y - div.centroid.y, visEnemyPos.x - div.centroid.x));
+            float ownDirTimeR = BattlefieldFirepowerEvaluator.getDirectionalTimeRadius(div, bearToNearestEnemy);
+            float enemyDirTimeR = BattlefieldFirepowerEvaluator.getDirectionalTimeRadius(
+                    nearestEnemyDiv, BattlefieldFirepowerEvaluator.normalizeAngle360(bearToNearestEnemy + 180f));
+            boolean dirTimeUnpinched = !div.directionalTimeInitialized
+                    || !nearestEnemyDiv.directionalTimeInitialized
+                    || ownDirTimeR > enemyDirTimeR * 1.05f;
+            boolean hasTimeAdvantage = div.weightedTimeSpeed > Math.max(40f, nearestEnemyDiv.weightedTimeSpeed * 1.08f)
+                    && dirTimeUnpinched;
             if (fragileFrigate && shouldStandOffDueToTsfOvermatch(engine, div, nearestEnemyDiv, myGroup, now)) {
                 return applyTsfOvermatchResponse(engine, div, nearestEnemyDiv, myGroup, prevIntent, strikeCooldownElapsed, missionPhaseTag, now);
             }
             if (isLightOrDestroyer
+                    && !BattlefieldFirepowerEvaluator.isStationBastionDivision(nearestEnemyDiv)
                     && enemyOutmatchesEhp
                     && hasTimeAdvantage
                     && div.avgFluxLevel < 0.56f
@@ -2751,15 +3038,24 @@ public class DivisionCommanderAI {
             if (shouldStandOffDueToTsfOvermatch(engine, div, nearestEnemyDiv, myGroup, now)) {
                 return applyTsfOvermatchResponse(engine, div, nearestEnemyDiv, myGroup, prevIntent, strikeCooldownElapsed, missionPhaseTag, now);
             }
-            float pressRatioReq = isLightOrDestroyer ? 1.45f : 1.28f;
+            float cmdCommit = (div.commander != null) ? div.commander.commitForceRatio : 1.02f;
+            float pressRatioReq = Math.max(isLightOrDestroyer ? 1.45f : 1.28f, cmdCommit * 1.20f);
             boolean ehpReadyToPress = div.effectiveHpRatio >= (isLightOrDestroyer ? 0.75f : 0.65f);
             boolean realLocalOvermatch = div.localEnemyStrength >= 12f
                     && div.localForceRatio >= pressRatioReq
-                    && (myGroup.forceRatio >= 1.25f || myGroup.currentPhase == BattlePhase.GENERAL_CHASE);
-            DivisionIntentType intent = (realLocalOvermatch && ehpReadyToPress && distToVisibleEnemy < 2200f)
+                    && (myGroup.forceRatio >= 1.25f || myGroup.currentPhase == BattlePhase.GENERAL_CHASE)
+                    && BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                            engine, div, myGroup, div.flagship, visEnemyPos, null, nearestEnemyDiv, false);
+            boolean adriftAnchorHold = div.hasAdriftMember
+                    && !martyrdom
+                    && !div.isEliminateEnemyOrder();
+            DivisionIntentType intent = (!adriftAnchorHold && realLocalOvermatch && ehpReadyToPress && distToVisibleEnemy < 2200f)
                     ? DivisionIntentType.PRESS_HOME
                     : DivisionIntentType.CLOSE_AND_ENGAGE;
-            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, div.stationPoint);
+            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
+            if (adriftAnchorHold) {
+                anchorStationToAdriftMemberIfUnderFire(engine, div, nearestEnemyDiv, div.stationPoint);
+            }
             return commitIntent(engine, div, intent,
                     nearestEnemyDiv.displayName, missionPhaseTag + activeMission.shortName, now);
         }
@@ -2808,8 +3104,19 @@ public class DivisionCommanderAI {
             boolean cruiserNeedsScreen = !div.isFastFlanker
                     || nearestEnemyDiv == null
                     || (heavyFriendlyToScreen.localEnemyStrength > 14f && heavyFriendlyToScreen.localForceRatio < 0.90f);
-            boolean heavyNeedsScreen = isCapitalOrCarrier
-                    || (cruiserNeedsScreen && (heavyFriendlyToScreen.localEnemyStrength > 10f || distToHeavy < 2400f));
+            // Spec 01 C2-INV-18: Do not implode outer Grand Formation wings inward onto Capitals/Carriers at t=0.5s
+            // in total Fog of War when this division's mission is NOT Screen and zero enemies are visible or threatening!
+            boolean preContactGrandWingLane = nearestEnemyDiv == null
+                    && now < 35f
+                    && div.hasFleetFormationOffset
+                    && div.consentedWingSide != 0
+                    && resolveActiveMission(div, now) != DivisionMissionType.SCREEN
+                    && heavyFriendlyToScreen.localEnemyStrength <= 2f
+                    && !heavyFriendlyToScreen.hasAdriftMember
+                    && !heavyFriendlyToScreen.hasRearBlinkOrFlankInfiltration;
+            boolean heavyNeedsScreen = !preContactGrandWingLane
+                    && (isCapitalOrCarrier
+                    || (cruiserNeedsScreen && (heavyFriendlyToScreen.localEnemyStrength > 10f || distToHeavy < 2400f)));
 
             if (heavyNeedsScreen) {
                 div.targetFriendlyDivision = heavyFriendlyToScreen;
@@ -2889,6 +3196,8 @@ public class DivisionCommanderAI {
         // and when the enemy is not broken into >= 4 dispersed clusters (where wide solo flanks lose gun uptime!).
         if (strikeCooldownElapsed
                 && div.isFastFlanker
+                && !(myGroup != null && myGroup.authority != null && myGroup.authority.allowsPositioning()
+                        && (div.wolfpackLureRole || div.isRefusedWingScreen))
                 && nearestEnemyDiv != null
                 && distToVisibleEnemy <= 4500f
                 && (div.inRangeFirepowerScore <= 25f || distToVisibleEnemy > div.avgEngageRange * 1.15f)
@@ -2916,7 +3225,7 @@ public class DivisionCommanderAI {
                 && nearestEnemyDiv != null
                 && nearestEnemyDiv.isAbleCombatEffective()
                 && !BattlefieldFirepowerEvaluator.isStationBastionDivision(nearestEnemyDiv)
-                && (div.getAliveMembers().size() >= 4 || div.totalFpStrength >= 32f)) {
+                && (div.getAliveMembers().size() >= 4 || div.getLiveTsfPower() >= 32f)) {
             DivisionState validHammer = OtcBattlePlanner.findValidFeignedRetreatHammer(
                     engine, myGroup, div, nearestEnemyDiv);
             boolean friendlyExposed = OtcBattlePlanner.hasFriendlyDivisionLeftBehindOrExposed(
@@ -2982,16 +3291,22 @@ public class DivisionCommanderAI {
                 return;
             }
             div.targetEnemyDivision = nearestEnemyDiv;
-            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, div.stationPoint);
+            DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
 
+            DivisionMissionType fallbackMission = resolveActiveMission(div, now);
+            boolean standoffOrScoutFallback = fallbackMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                    || fallbackMission == DivisionMissionType.SCOUTING;
             DivisionIntentType intent;
             String reason;
-            if (nearestEnemyDiv.enemyFeignedRetreatSuspicion < 0.60f
+            if (!standoffOrScoutFallback
+                    && nearestEnemyDiv.enemyFeignedRetreatSuspicion < 0.60f
                     && div.localEnemyStrength >= 12f
                     && div.localForceRatio >= Math.max(1.38f, div.commander.commitForceRatio * 1.25f)
                     && (myGroup.forceRatio >= 1.25f || myGroup.currentPhase == BattlePhase.GENERAL_CHASE)
                     && div.effectiveHpRatio >= 0.68f
-                    && distToVisibleEnemy < 2200f) {
+                    && distToVisibleEnemy < 2200f
+                    && BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                            engine, div, myGroup, div.flagship, null, null, nearestEnemyDiv, false)) {
                 intent = DivisionIntentType.PRESS_HOME;
                 reason = String.format("local advantage %.2fx", div.localForceRatio);
             } else {
@@ -3007,10 +3322,16 @@ public class DivisionCommanderAI {
             commitIntent(engine, div, intent, nearestEnemyDiv.displayName, reason, now);
         } else if (uncapturedObj != null
                 && !isHeavyLineOrCarrier
+                && !div.isDurableLineAnvil()
+                && !(myGroup != null
+                        && myGroup.authority != OtcAuthority.FIRE_DISTRIBUTION_ONLY
+                        && OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
+                        && resolveActiveMission(div, now) != DivisionMissionType.SCOUTING)
                 && canDivisionAutonomouslyCaptureObjective(
                         engine, div, myGroup, uncapturedObj, resolveActiveMission(div, now), nearestEnemyDiv, distToVisibleEnemy)) {
             div.targetObjective = uncapturedObj;
-            div.stationPoint.set(uncapturedObj.getLocation());
+            updateDesignatedObjectiveCapper(engine, div, uncapturedObj);
+            computeActiveObjectiveFormationStation(engine, div, uncapturedObj, myGroup, null, div.stationPoint);
             commitIntent(engine, div, DivisionIntentType.TAKE_AND_HOLD,
                     uncapturedObj.getDisplayName(), "advancing without contact", now);
         } else {
@@ -3019,16 +3340,7 @@ public class DivisionCommanderAI {
             if (isPursuitBattle) {
                 computePursuitBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
             } else {
-                float scoutDirY = (div.side == 0) ? 1400f : -1400f;
-                if (myGroup != null && myGroup.mainEffortDivision != null
-                        && div != myGroup.mainEffortDivision
-                        && myGroup.mainEffortDivision.isCombatEffective()) {
-                    div.stationPoint.set(
-                            myGroup.mainEffortDivision.centroid.x + div.fleetFormationOffset.x,
-                            myGroup.mainEffortDivision.centroid.y + scoutDirY + div.fleetFormationOffset.y * 0.65f);
-                } else {
-                    div.stationPoint.set(div.centroid.x * 0.85f, div.centroid.y + scoutDirY);
-                }
+                computeEchelonBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
             }
             if (oldFallbackIntent != DivisionIntentType.CLOSE_AND_ENGAGE || div.lastIntentChangeTime <= 0f) {
                 div.lastIntentChangeTime = now;
@@ -3115,6 +3427,21 @@ public class DivisionCommanderAI {
         }
         boolean targetValid = target != null && target.isCombatEffective()
                 && OtcAI.isDivisionVisibleToSide(engine, div.side, target);
+        // Spec 01 C2-INV-14: Under Fire Distribution Only, OTC shares target locks ONLY and hands 100% of maneuver
+        // and intent authority to the division leader (except explicit Martyrdom play).
+        if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
+            if (targetValid && activeMission == DivisionMissionType.MARTYRDOM) {
+                div.currentIntent = DivisionIntentType.PRESS_HOME;
+                div.targetEnemyDivision = target;
+                div.stationPoint.set(OtcAI.getVisibleCentroidForSide(engine, div.side, target));
+                return commitIntent(engine, div, div.currentIntent, target.displayName,
+                        "OTC: martyrdom charge on \"" + target.displayName + "\"", now);
+            }
+            if (targetValid) {
+                div.targetEnemyDivision = target;
+            }
+            return false;
+        }
         boolean binding = auth.isBinding();
         String reason = task.reason;
 
@@ -3125,6 +3452,8 @@ public class DivisionCommanderAI {
                 // gun fire in range — sitting at a staging point with DO_NOT_PURSUE wastes firepower-in-range uptime!
                 if (!div.archetype.isCarrierArchetype()
                         && (div.inRangeFirepowerScore > 0f
+                        || div.firepowerInRangeUptime >= 0.10f
+                        || div.effectiveEngagementLevel >= 0.16f
                         || div.incomingInRangeFirepower > 25f)) {
                     return false;
                 }
@@ -3202,7 +3531,8 @@ public class DivisionCommanderAI {
             case REINFORCE: {
                 DivisionState friend = task.targetFriendly;
                 if (friend == null || !friend.isCombatEffective() || friend == div) return false;
-                if (!binding && !(div.avgFluxLevel < 0.58f && (div.localEnemyStrength < 15f || div.localForceRatio >= 1.0f))) {
+                float reinforceDetachCap = Math.max(15f, div.getLiveTsfPower() * 0.30f);
+                if (!binding && !(div.avgFluxLevel < 0.58f && (div.localEnemyStrength < reinforceDetachCap || div.localForceRatio >= 1.0f))) {
                     return false;
                 }
                 div.targetFriendlyDivision = friend;
@@ -3213,9 +3543,12 @@ public class DivisionCommanderAI {
                 // Item C: Veto HOLD_RESERVE if this division already has enemies in range or the battle line is engaged
                 // and needs gun uptime on the front!
                 if (div.inRangeFirepowerScore > 0f
+                        || div.firepowerInRangeUptime >= 0.10f
+                        || div.effectiveEngagementLevel >= 0.16f
                         || div.incomingInRangeFirepower > 20f
                         || div.localEnemyStrength >= 6f
-                        || (myGroup != null && myGroup.engagedDivisionCount >= 1 && myGroup.fleetFirepowerUptime < 0.58f)) {
+                        || (myGroup != null && myGroup.engagedDivisionCount >= 1
+                        && (myGroup.fleetFirepowerUptime < 0.58f || myGroup.otcEngagedMassFraction < 0.48f))) {
                     return false;
                 }
                 div.stationPoint.set(myGroup.reserveStation);
@@ -3231,6 +3564,7 @@ public class DivisionCommanderAI {
                     return false;
                 }
                 if (!isPursuitInterception && !OtcAI.isFullAssaultActive(engine, myGroup)) {
+                    if (BattlefieldFirepowerEvaluator.isStationBastionDivision(target)) return false;
                     if (div.localEnemyStrength > 6f && div.localForceRatio < 0.78f) return false;
                     if (div.inEnemyReinforcementHazard || div.crossfireCordonIndex >= 0.40f) return false;
                     Vector2f tPos = OtcAI.getVisibleCentroidForSide(engine, div.side, target);
@@ -3327,14 +3661,17 @@ public class DivisionCommanderAI {
                 Vector2f visEnemyPos = OtcAI.getVisibleCentroidForSide(engine, div.side, target);
                 float dist = distance(div.centroid, visEnemyPos);
                 div.targetEnemyDivision = target;
-                DivisionFormationNavigator.computeStandoffStation(engine, div, target, div.stationPoint);
+                DivisionFormationNavigator.computeStandoffStation(engine, div, target, myGroup, div.stationPoint);
                 if (activeMission != DivisionMissionType.STANDOFF_ENGAGEMENT
+                        && activeMission != DivisionMissionType.SCOUTING
                         && target.enemyFeignedRetreatSuspicion < 0.60f
                         && div.localEnemyStrength >= 12f
                         && div.localForceRatio >= Math.max(1.35f, div.commander.commitForceRatio * 1.2f)
                         && (myGroup.forceRatio >= 1.25f || myGroup.currentPhase == BattlePhase.GENERAL_CHASE)
                         && div.effectiveHpRatio >= 0.68f
-                        && dist < 2200f) {
+                        && dist < 2200f
+                        && BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                                engine, div, myGroup, div.flagship, visEnemyPos, null, target, false)) {
                     div.currentIntent = DivisionIntentType.PRESS_HOME;
                 } else {
                     div.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
@@ -3377,6 +3714,30 @@ public class DivisionCommanderAI {
                             div.centroid.y + div.spaceOffsetVector.y);
                 }
                 break;
+            }
+            case MARCH_IN_ZONE: {
+                if (div.archetype != null && (div.archetype.isCarrierArchetype() || div.archetype == DivisionArchetype.SERVICE_GROUP)) {
+                    return false;
+                }
+                // If an enemy is already inside local engagement horizon, yield immediately to combat tasking!
+                if (div.inRangeFirepowerScore > 0f
+                        || div.incomingInRangeFirepower > 15f
+                        || div.effectiveEngagementLevel >= 0.14f
+                        || div.localEnemyStrength >= Math.max(10f, div.getLiveTsfPower() * 0.25f)) {
+                    return false;
+                }
+                div.targetEnemyDivision = null;
+                div.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+                if (task.hasStation) {
+                    div.stationPoint.set(task.station);
+                } else {
+                    computeEchelonBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
+                }
+                if (div.currentIntent != prevIntent) {
+                    div.lastIntentChangeTime = now;
+                    DivisionCombatLog.logDivisionIntent(engine, div, "", reason, now);
+                }
+                return true;
             }
             default:
                 return false;
@@ -3597,7 +3958,18 @@ public class DivisionCommanderAI {
     static String flankSideTag(DivisionState div, DivisionState enemyDiv, BattleGroupState myGroup) {
         float side = assignedFlankSide(div, enemyDiv, myGroup);
         if (side == 0f) return "";
-        return side > 0f ? " [OTC: port flank]" : " [OTC: starboard flank]";
+        String sideWord = side > 0f ? "port" : "starboard";
+        if (myGroup != null && div != null) {
+            if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                    && div.wolfpackCellIndex >= 0) {
+                return " [OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " " + sideWord + " crossfire]";
+            }
+            if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE
+                    && div.isCrushedWingStrike) {
+                return " [OTC: crushed wing " + sideWord + " flank]";
+            }
+        }
+        return " [OTC: " + sideWord + " flank]";
     }
 
     /** The OTC-assigned flank side for this target, or 0 if the OTC has not assigned one. */
@@ -3638,14 +4010,7 @@ public class DivisionCommanderAI {
                 if (div == main && !enemyTrackable
                         && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
                         && !div.isUnderAnyPlayerCommandOrder()) {
-                    float fwdDirY = (div.side == 0) ? 1f : -1f;
-                    float mScale = CombatPhysicsProfile.getMapScale(engine);
-                    float maxAbsY = (engine != null && engine.getMapHeight() > 0f)
-                            ? (engine.getMapHeight() * 0.36f)
-                            : 5400f * mScale;
-                    float marchStep = 950f * Math.max(1.0f, Math.max(mScale, CombatPhysicsProfile.getWeaponRangeScale(engine) * 0.80f));
-                    float targetY = Math.max(-maxAbsY, Math.min(maxAbsY, div.centroid.y + fwdDirY * marchStep));
-                    div.stationPoint.set(myGroup.fleetCentroid.x + div.fleetFormationOffset.x, targetY);
+                    computeEchelonBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
                 }
             }
             applyFleetLateralStationKeeping(engine, div, myGroup, now);
@@ -3657,18 +4022,29 @@ public class DivisionCommanderAI {
         if (!fullAssault) {
             applyOpeningBattlelineDepthPacing(engine, div, myGroup, enemy, enemyTrackable, now);
         }
+        applyOtcAuthoritySpatialPrimitives(engine, div, myGroup, enemyGroup, enemy, enemyTrackable, fullAssault, now);
 
         if (isCarrierStandoffPosture(div, now)
                 && myGroup != null
                 && myGroup.mainEffortDivision != null
                 && myGroup.mainEffortDivision != div
-                && myGroup.mainEffortDivision.isCombatEffective()) {
+                && myGroup.mainEffortDivision.isCombatEffective()
+                && div.centroid != null
+                && myGroup.mainEffortDivision.centroid != null) {
+            float fwdDirY = OtcAI.getBattleGroupForwardDirY(myGroup);
             float mainY = myGroup.mainEffortDivision.centroid.y;
-            float retreatDirY = OtcAI.getBattleGroupRetreatDirY(myGroup);
-            if (retreatDirY < 0f) {
-                div.stationPoint.y = Math.min(div.stationPoint.y, mainY - 450f);
+            float maxCvY = mainY - fwdDirY * 450f;
+            boolean outOfDanger = (now < 10f || computeDivisionForwardSpeed(div, 0f, fwdDirY) > 105f)
+                    && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT
+                    && myGroup.missionContext != DivisionModel.MissionContextType.REARGUARD_ACTION
+                    && div.localEnemyStrength < 6f
+                    && div.incomingInRangeFirepower <= 0f;
+            if (fwdDirY >= 0f) {
+                float capY = outOfDanger ? Math.max(maxCvY, div.centroid.y) : maxCvY;
+                div.stationPoint.y = Math.min(div.stationPoint.y, capY);
             } else {
-                div.stationPoint.y = Math.max(div.stationPoint.y, mainY + 450f);
+                float capY = outOfDanger ? Math.min(maxCvY, div.centroid.y) : maxCvY;
+                div.stationPoint.y = Math.max(div.stationPoint.y, capY);
             }
         }
 
@@ -3692,26 +4068,32 @@ public class DivisionCommanderAI {
                     float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
                     if (div.underDirectObjectiveOrder
                             && !div.isAssaultObjectiveOrder()
-                            && div.targetObjective.getOwner() != div.side
                             && isObjectiveHeldBySuperiorEnemy(engine, div, div.targetObjective, myGroup, enemyGroup)) {
                         div.designatedCapperShipId = "";
                         DivisionState padEnemy = findEnemyDivisionNearPoint(
-                                engine, div.side, enemyGroup, div.targetObjective.getLocation(), 1450f * rScale);
+                                engine, div.side, enemyGroup, div.targetObjective.getLocation(), 1500f * rScale);
                         div.targetEnemyDivision = padEnemy;
                         computeCautiousObjectiveStandoffPoint(engine, div, div.targetObjective, myGroup, padEnemy, div.stationPoint);
                     } else {
-                        if (div.targetObjective.getOwner() != div.side) {
+                        boolean needCapper = div.targetObjective.getOwner() != div.side
+                                || (div.underDirectObjectiveOrder
+                                && isEnemyInsideObjectiveCaptureRing(engine, div.side, div.targetObjective, 780f * rScale));
+                        if (needCapper) {
                             updateDesignatedObjectiveCapper(engine, div, div.targetObjective);
                         } else {
                             div.designatedCapperShipId = "";
                         }
+                        boolean isContestMode = div.directObjectiveOrderType == CombatAssignmentType.CONTROL
+                                || div.directObjectiveOrderType == CombatAssignmentType.DEFEND
+                                || div.targetObjective.getOwner() == div.side;
                         if (!div.isAssaultObjectiveOrder()
+                                && !isContestMode
                                 && div.targetObjective.getOwner() != div.side
                                 && distance(div.centroid, div.targetObjective.getLocation()) > 950f * rScale) {
                             div.targetEnemyDivision = null;
                         } else if (div.targetEnemyDivision == null || !div.targetEnemyDivision.isCombatEffective()) {
                             div.targetEnemyDivision = findEnemyDivisionNearPoint(
-                                    engine, div.side, enemyGroup, div.targetObjective.getLocation(), 1350f * rScale);
+                                    engine, div.side, enemyGroup, div.targetObjective.getLocation(), 1500f * rScale);
                         }
                         computeActiveObjectiveFormationStation(
                                 engine, div, div.targetObjective, myGroup, div.targetEnemyDivision, div.stationPoint);
@@ -3735,8 +4117,20 @@ public class DivisionCommanderAI {
                 }
                 break;
             case WORK_FLANK:
-                if (enemyTrackable) {
+                if (div.otcOrder.isActive(now)
+                        && div.otcOrder.hasStation
+                        && myGroup != null
+                        && myGroup.authority.allowsPositioning()
+                        && (myGroup.operationalAnchor == PermanentDivisionManager.OperationalAnchor.CARRIER_SCREEN
+                                || myGroup.engagementDiscipline == PermanentDivisionManager.EngagementDiscipline.CLOSE_SCREEN
+                                || isCarrierHeavyTaskForceWithoutBattleLine(myGroup))
+                        && resolveActiveMission(div, now) != DivisionMissionType.SCOUTING
+                        && myGroup.currentPhase != BattlePhase.GENERAL_CHASE
+                        && div.localForceRatio < 1.30f) {
+                    div.stationPoint.set(div.otcOrder.station);
+                } else if (enemyTrackable) {
                     DivisionFormationNavigator.computeFlankStation(engine, div, enemy, div.stationPoint, myGroup);
+                    clampCarrierTaskForceEscortAdvance(engine, div, myGroup);
                 } else if (div.underDirectEnemyOrder
                         && div.directTargetEnemyShip != null
                         && OtcAI.isShipVisibleToSide(engine, div.side, div.directTargetEnemyShip)) {
@@ -3818,21 +4212,13 @@ public class DivisionCommanderAI {
                         && div.otcOrder.type == DivisionModel.OtcOrderType.ENGAGE_ASSIGNED) {
                     div.stationPoint.set(div.otcOrder.station);
                 } else if (enemyTrackable) {
-                    DivisionFormationNavigator.computeStandoffStation(engine, div, enemy, div.stationPoint);
+                    DivisionFormationNavigator.computeStandoffStation(engine, div, enemy, myGroup, div.stationPoint);
+                    clampCarrierTaskForceEscortAdvance(engine, div, myGroup);
                 } else if (div.targetEnemyDivision == null) {
                     if (OtcAI.isPursuitBattle(engine, myGroup)) {
                         computePursuitBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
                     } else {
-                        float scoutDirY = (div.side == 0) ? 1400f : -1400f;
-                        if (myGroup != null && myGroup.mainEffortDivision != null
-                                && div != myGroup.mainEffortDivision
-                                && myGroup.mainEffortDivision.isCombatEffective()) {
-                            div.stationPoint.set(
-                                    myGroup.mainEffortDivision.centroid.x + div.fleetFormationOffset.x,
-                                    myGroup.mainEffortDivision.centroid.y + scoutDirY + div.fleetFormationOffset.y * 0.65f);
-                        } else {
-                            div.stationPoint.set(div.centroid.x * 0.85f, div.centroid.y + scoutDirY);
-                        }
+                        computeEchelonBlindAdvanceStation(engine, div, myGroup, div.stationPoint);
                     }
                 }
                 break;
@@ -3840,7 +4226,8 @@ public class DivisionCommanderAI {
                 if (div.otcOrder.isActive(now) && div.otcOrder.hasStation) {
                     div.stationPoint.set(div.otcOrder.station);
                 } else if (enemyTrackable) {
-                    DivisionFormationNavigator.computeStandoffStation(engine, div, enemy, div.stationPoint);
+                    DivisionFormationNavigator.computeStandoffStation(engine, div, enemy, myGroup, div.stationPoint);
+                    clampCarrierTaskForceEscortAdvance(engine, div, myGroup);
                 }
                 break;
             case MARSHAL_FOR_STRIKE:
@@ -3892,6 +4279,70 @@ public class DivisionCommanderAI {
                 break;
             default:
                 break;
+        }
+    }
+
+    static boolean isCarrierHeavyTaskForceWithoutBattleLine(BattleGroupState myGroup) {
+        if (myGroup == null || myGroup.divisions == null || myGroup.divisions.isEmpty()) return false;
+        int totalCarrierBays = 0;
+        for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+            DivisionState d = myGroup.divisions.get(i);
+            if (d == null || !d.isCombatEffective() || d.archetype == null) continue;
+            if (d.archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                    || d.archetype == DivisionArchetype.MISSILE_BATTLESHIP_DIVISION
+                    || d.archetype == DivisionArchetype.BATTLECRUISER_DIVISION
+                    || d.archetype == DivisionArchetype.BATTLECARRIER_DIVISION) {
+                return false;
+            }
+            if (d.archetype.isCarrierArchetype()) {
+                for (ShipAPI ms : d.getAliveMembers()) {
+                    if (ms != null && !ms.isFighter()) {
+                        totalCarrierBays += Math.max(0, ms.getNumFighterBays());
+                    }
+                }
+            }
+        }
+        return totalCarrierBays >= 12;
+    }
+
+    private static void clampCarrierTaskForceEscortAdvance(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup) {
+        if (div == null || myGroup == null || div.archetype == null || div.archetype.isCarrierArchetype()) return;
+        if (myGroup.currentPhase == BattlePhase.GENERAL_CHASE
+                || OtcAI.isPursuitBattle(engine, myGroup)
+                || div.underDirectEnemyOrder
+                || div.underDirectObjectiveOrder
+                || div.localForceRatio >= 1.30f) {
+            return;
+        }
+        if (!isCarrierHeavyTaskForceWithoutBattleLine(myGroup)) return;
+
+        DivisionState bestCarrierAnchor = null;
+        float bestCvFp = -1f;
+        for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+            DivisionState d = myGroup.divisions.get(i);
+            if (d != null && d.isCombatEffective() && d.archetype != null
+                    && d.archetype.isCarrierArchetype() && d.centroid != null
+                    && d.getLiveTsfPower() > bestCvFp) {
+                bestCvFp = d.getLiveTsfPower();
+                bestCarrierAnchor = d;
+            }
+        }
+        if (bestCarrierAnchor == null || bestCarrierAnchor.centroid == null) return;
+
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float maxLead = ((myGroup.engagementDiscipline == PermanentDivisionManager.EngagementDiscipline.CLOSE_SCREEN)
+                ? 1180f
+                : 1420f) * rScale;
+        float dx = div.stationPoint.x - bestCarrierAnchor.centroid.x;
+        float dy = div.stationPoint.y - bestCarrierAnchor.centroid.y;
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
+        if (dist > maxLead && dist > 1f) {
+            div.stationPoint.set(
+                    bestCarrierAnchor.centroid.x + (dx / dist) * maxLead,
+                    bestCarrierAnchor.centroid.y + (dy / dist) * maxLead);
         }
     }
 
@@ -4001,6 +4452,84 @@ public class DivisionCommanderAI {
         }
     }
 
+    /**
+     * Advances a division without a visible enemy target along the OTC's 2D Oriented Fleet Echelon Frame
+     * (VAN / CENTER / REAR spatial bands x persistent lateral lanes), preventing divisions in Fog-of-War or
+     * Open Flotilla from funneling onto X = 0 or overtaking the Main Body into a centerline clump.
+     */
+    static void computeEchelonBlindAdvanceStation(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            Vector2f outStation) {
+        float mScale = CombatPhysicsProfile.getMapScale(engine);
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float iScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalDivisionIntervalMult());
+        float maxAbsX = (engine != null && engine.getMapWidth() > 0f)
+                ? (engine.getMapWidth() * 0.40f)
+                : (5800f * mScale);
+        float maxAbsY = (engine != null && engine.getMapHeight() > 0f)
+                ? (engine.getMapHeight() * 0.36f)
+                : (5400f * mScale);
+
+        float marchStep = 1350f * Math.max(1.0f, Math.max(mScale, rScale * 0.80f));
+        float ax = (myGroup != null && myGroup.echelonFrameInitialized)
+                ? myGroup.echelonAxisX
+                : 0f;
+        float ay = (myGroup != null && myGroup.echelonFrameInitialized)
+                ? myGroup.echelonAxisY
+                : ((div.side == 0) ? 1f : -1f);
+        float px = ay;
+        float py = -ax;
+
+        LineStation st = (div.lineStation != null) ? div.lineStation : LineStation.CENTER;
+        float effInter = Math.max(750f * iScale, div.divisionInterval);
+        float bandDepthBias = (myGroup != null && myGroup.useConvergence)
+                ? 0f
+                : ((st == LineStation.VAN)
+                        ? (0.58f * effInter)
+                        : (st == LineStation.REAR ? (-0.58f * effInter) : 0f));
+
+        if (myGroup != null && myGroup.mainEffortDivision != null && myGroup.mainEffortDivision.isCombatEffective()) {
+            DivisionState main = myGroup.mainEffortDivision;
+            float tx;
+            float ty;
+            if (myGroup.useConvergence) {
+                if (div != main) {
+                    tx = main.centroid.x + div.fleetFormationOffset.x;
+                    ty = main.centroid.y + ((div.side == 0) ? marchStep : -marchStep) + div.fleetFormationOffset.y * 0.65f;
+                } else {
+                    tx = div.centroid.x * 0.85f;
+                    ty = div.centroid.y + ((div.side == 0) ? marchStep : -marchStep);
+                }
+            } else if (div.hasFleetFormationOffset && main.hasFleetFormationOffset) {
+                float rx = div.fleetFormationOffset.x - main.fleetFormationOffset.x;
+                float ry = div.fleetFormationOffset.y - main.fleetFormationOffset.y;
+                float relFwd = rx * ax + ry * ay;
+                float relLat = rx * px + ry * py;
+                tx = main.centroid.x + ax * (marchStep + relFwd * 0.68f) + px * relLat;
+                ty = main.centroid.y + ay * (marchStep + relFwd * 0.68f) + py * relLat;
+            } else {
+                Vector2f baseRef = (myGroup.echelonFrameInitialized) ? myGroup.echelonAnchor : main.centroid;
+                float relFwd = (div == main) ? 0f : bandDepthBias;
+                float relLat = div.echelonLaneInitialized
+                        ? div.echelonLateralOffset
+                        : ((div.centroid.x - baseRef.x) * px + (div.centroid.y - baseRef.y) * py);
+                tx = baseRef.x + ax * (marchStep + relFwd) + px * relLat;
+                ty = baseRef.y + ay * (marchStep + relFwd) + py * relLat;
+            }
+            outStation.set(
+                    Math.max(-maxAbsX, Math.min(maxAbsX, tx)),
+                    Math.max(-maxAbsY, Math.min(maxAbsY, ty)));
+        } else {
+            float tx = div.centroid.x + ax * (marchStep + bandDepthBias);
+            float ty = div.centroid.y + ay * (marchStep + bandDepthBias);
+            outStation.set(
+                    Math.max(-maxAbsX, Math.min(maxAbsX, tx)),
+                    Math.max(-maxAbsY, Math.min(maxAbsY, ty)));
+        }
+    }
+
     private static void applyOpeningBattlelineDepthPacing(
             CombatEngineAPI engine,
             DivisionState div,
@@ -4011,10 +4540,13 @@ public class DivisionCommanderAI {
         if (OtcAI.isPursuitBattle(engine, myGroup)
                 || now >= 75f
                 || myGroup == null
+                || myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY
                 || myGroup.mainEffortDivision == null
                 || myGroup.mainEffortDivision == div
                 || !myGroup.mainEffortDivision.isCombatEffective()
-                || myGroup.mainEffortDivision.inRangeFirepowerScore > 0f) {
+                || myGroup.mainEffortDivision.inRangeFirepowerScore > 0f
+                || div.centroid == null
+                || myGroup.mainEffortDivision.centroid == null) {
             return;
         }
         if (div.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE
@@ -4027,14 +4559,32 @@ public class DivisionCommanderAI {
                 && div.currentIntent != DivisionIntentType.TAKE_SCREENING_STATION) {
             return;
         }
-        float mainY = myGroup.mainEffortDivision.centroid.y;
+        Vector2f mainPos = myGroup.mainEffortDivision.centroid;
         if (enemyTrackable) {
             Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemy);
             float mainEngageThreshold = Math.max(1650f, myGroup.mainEffortDivision.standoffRange * 1.25f);
-            if (distance(myGroup.mainEffortDivision.centroid, ePos) <= mainEngageThreshold) {
+            if (distance(mainPos, ePos) <= mainEngageThreshold) {
                 return;
             }
         }
+        // Spec 01 C2-INV-18: Keep opening battleline depth-pacing symmetric along the fleet's forward advance axis
+        // (0, fwdDirY) so an off-center contact never skews one wing +250u ahead and the other -250u behind, and
+        // enforce a non-reversing monotonic ratchet during post-deploy / travel-drive coast (now < 10s or fwdSpeed > 105)!
+        float ax = 0f;
+        float ay = OtcAI.getBattleGroupForwardDirY(myGroup);
+        float px = ay;
+        float py = -ax;
+        float curRelS = (div.centroid.x - mainPos.x) * ax + (div.centroid.y - mainPos.y) * ay;
+        float stRelS = (div.stationPoint.x - mainPos.x) * ax + (div.stationPoint.y - mainPos.y) * ay;
+        float stRelU = (div.stationPoint.x - mainPos.x) * px + (div.stationPoint.y - mainPos.y) * py;
+        float fwdEntrySpeed = computeDivisionForwardSpeed(div, ax, ay);
+        boolean monotonicDeployCoast = (now < 10f || fwdEntrySpeed > 105f)
+                && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT
+                && myGroup.missionContext != DivisionModel.MissionContextType.REARGUARD_ACTION
+                && div.localEnemyStrength < 6f
+                && div.incomingInRangeFirepower <= 0f;
+        float minMonotonicRelS = monotonicDeployCoast ? curRelS : -Float.MAX_VALUE;
+
         boolean deepWedgeActive = now < 24f
                 && (myGroup.activeFleetWideFormation == PermanentDivisionManager.FleetWideFormation.GRAND_WEDGE_SPEARHEAD
                 || myGroup.activeFleetWideFormation == PermanentDivisionManager.FleetWideFormation.REVERSE_WEDGE
@@ -4045,17 +4595,48 @@ public class DivisionCommanderAI {
                 && !div.isFastFlanker
                 && div.hasFleetFormationOffset
                 && myGroup.mainEffortDivision.hasFleetFormationOffset;
-        float relY = deepWedgeActive
-                ? (div.fleetFormationOffset.y - myGroup.mainEffortDivision.fleetFormationOffset.y) * 0.45f
-                : 0f;
-        float leadAllowance = deepWedgeActive
-                ? (relY + (div.side == 0 ? 180f : -180f))
-                : (div.side == 0 ? 280f : -280f);
-        if (div.side == 0) {
-            div.stationPoint.y = Math.min(div.stationPoint.y, mainY + leadAllowance);
+        float maxAllowedRelS;
+        if (deepWedgeActive) {
+            float rx = div.fleetFormationOffset.x - myGroup.mainEffortDivision.fleetFormationOffset.x;
+            float ry = div.fleetFormationOffset.y - myGroup.mainEffortDivision.fleetFormationOffset.y;
+            float relWedgeS = rx * ax + ry * ay;
+            if (relWedgeS < -80f) {
+                maxAllowedRelS = relWedgeS + 120f;
+            } else {
+                maxAllowedRelS = 280f;
+            }
         } else {
-            div.stationPoint.y = Math.max(div.stationPoint.y, mainY + leadAllowance);
+            LineStation lst = (div.lineStation != null) ? div.lineStation : LineStation.CENTER;
+            float iScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalDivisionIntervalMult());
+            float effInter = Math.max(750f * iScale, div.divisionInterval);
+            if (lst == LineStation.VAN) {
+                maxAllowedRelS = 0.38f * effInter;
+            } else if (lst == LineStation.REAR) {
+                maxAllowedRelS = -0.35f * effInter;
+            } else {
+                maxAllowedRelS = 280f;
+            }
         }
+        float targetMaxRelS = Math.max(minMonotonicRelS, maxAllowedRelS);
+        if (stRelS > targetMaxRelS) {
+            div.stationPoint.set(
+                    mainPos.x + ax * targetMaxRelS + px * stRelU,
+                    mainPos.y + ay * targetMaxRelS + py * stRelU);
+        }
+    }
+
+    private static float computeDivisionForwardSpeed(DivisionState div, float ax, float ay) {
+        if (div == null || div.members == null || div.members.isEmpty()) return 0f;
+        float sum = 0f;
+        int cnt = 0;
+        for (int i = 0, n = div.members.size(); i < n; i++) {
+            ShipAPI s = div.members.get(i);
+            if (s != null && s.isAlive() && !s.isHulk() && s.getVelocity() != null) {
+                sum += s.getVelocity().x * ax + s.getVelocity().y * ay;
+                cnt++;
+            }
+        }
+        return (cnt > 0) ? (sum / cnt) : 0f;
     }
 
     /**
@@ -4081,7 +4662,8 @@ public class DivisionCommanderAI {
         if (div.isCoveringFriend
                 || div.underDirectObjectiveOrder
                 || div.underDirectWaypointOrder
-                || div.currentIntent == DivisionIntentType.TAKE_AND_HOLD) return;
+                || div.currentIntent == DivisionIntentType.TAKE_AND_HOLD
+                || myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY) return;
         boolean orchAdvance = OtcAI.isOrchestratedAdvanceActive(engine, myGroup, null);
         if (!orchAdvance) {
             if (div.isFastFlanker) return;
@@ -4131,6 +4713,20 @@ public class DivisionCommanderAI {
         boolean inCombatContact = div.inRangeFirepowerScore > 0f
                 || div.incomingInRangeFirepower > 0f
                 || div.localEnemyStrength >= 6f;
+        // Spec 01 C2-INV-20: Convergent Wolfpacks break out of the single-bar linear tether once contact develops
+        // so Task Cells maneuver independently on convergent crossfire bearings!
+        if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                && (inCombatContact
+                        || (myGroup.mainBodyContactDeveloped && myGroup.authority != OtcAuthority.POSITIVE_CONTROL))) {
+            return;
+        }
+        if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE) {
+            if (div.isRefusedWingScreen) {
+                desiredFwd -= 340f;
+            } else if (div.isCrushedWingStrike) {
+                desiredFwd += 210f;
+            }
+        }
         float approachWeight;
         float contactWeight;
         switch (myGroup.authority) {
@@ -4174,6 +4770,211 @@ public class DivisionCommanderAI {
         float fwdCorrection = Math.max(-maxFwdCorrection, Math.min(maxFwdCorrection, fwdErr * weight));
         div.stationPoint.x += latX * latCorrection + fwdX * fwdCorrection;
         div.stationPoint.y += latY * latCorrection + fwdY * fwdCorrection;
+        // Spec 01 C2-INV-18: Post-Deployment Travel-Drive Coast Non-Reversing Ratchet in 2-Axis Station Keeping —
+        // never pull stationPoint behind the division's own centroid while coasting forward at Travel-Drive momentum!
+        if (!inCombatContact
+                && !myGroup.fleetFeignedRetreatActive
+                && !myGroup.fleetTradeSpaceActive
+                && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT
+                && myGroup.missionContext != DivisionModel.MissionContextType.REARGUARD_ACTION
+                && div.centroid != null
+                && computeDivisionForwardSpeed(div, fwdX, fwdY) > 105f) {
+            float divFwd = div.centroid.x * fwdX + div.centroid.y * fwdY;
+            float stnFwd = div.stationPoint.x * fwdX + div.stationPoint.y * fwdY;
+            if (stnFwd < divFwd) {
+                float stnLat = div.stationPoint.x * latX + div.stationPoint.y * latY;
+                div.stationPoint.set(
+                        latX * stnLat + fwdX * divFwd,
+                        latY * stnLat + fwdY * divFwd);
+            }
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-20: Executes authority-distinct C2 spatial primitives and geometry discipline:
+     *  - Wolfpack Lure Kiting / Refused-Wing Standoff Refusal
+     *  - {@code COMMAND_BY_NEGATION} ({@code VETO_ENVELOPES}): Zero positive leash in contact; triggers Keep-Out
+     *    veto vectors ONLY on Pocket Crossfire, Threatened Carrier Screen Breach, or Deep Outnumbered Isolation.
+     *  - {@code FIRE_DISTRIBUTION_ONLY} ({@code FIRE_CONTROL_SECTORS}): Zero movement leash; applies +-18 deg
+     *    angular firing-lane deconfliction around shared targets solely when friendly hulls shadow our line of fire.
+     */
+    private static void applyOtcAuthoritySpatialPrimitives(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            BattleGroupState enemyGroup,
+            DivisionState enemy,
+            boolean enemyTrackable,
+            boolean fullAssault,
+            float now) {
+        if (div == null) return;
+        div.activeNegationVetoTag = null;
+        div.fireSectorDeconflictDeg = 0f;
+        if (myGroup == null || fullAssault || div.centroid == null || div.isUnderAnyPlayerCommandOrder()) return;
+
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+
+        // 1. Wolfpack Lure-and-Kite / Refused-Wing Standoff Delay
+        if ((div.wolfpackLureRole || div.isRefusedWingScreen)
+                && enemyTrackable
+                && div.localForceRatio < 1.18f
+                && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
+                && div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE) {
+            Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemy);
+            if (ePos != null) {
+                float dx = div.stationPoint.x - ePos.x;
+                float dy = div.stationPoint.y - ePos.y;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                float minHold = Math.max(820f * rScale, div.standoffRange * (div.wolfpackLureRole ? 1.12f : 1.02f));
+                if (div.avgEngageRange > 350f) {
+                    minHold = Math.min(minHold, div.avgEngageRange * 0.94f);
+                }
+                if (dist < minHold) {
+                    if (dist < 1f) {
+                        dx = div.centroid.x - ePos.x;
+                        dy = div.centroid.y - ePos.y;
+                        dist = Math.max(1f, (float) Math.sqrt(dx * dx + dy * dy));
+                    }
+                    div.stationPoint.set(ePos.x + (dx / dist) * minHold, ePos.y + (dy / dist) * minHold);
+                }
+            }
+        }
+
+        // 2. COMMAND BY NEGATION -> VETO ENVELOPES (Command by Exception)
+        if (myGroup.authority == OtcAuthority.COMMAND_BY_NEGATION) {
+            // (a) POCKET VETO: caught inside a multi-bearing enemy crossfire concavity (>= 0.56) without local overmatch
+            if (div.crossfireCordonIndex >= 0.56f && div.localForceRatio < 1.18f && enemyTrackable) {
+                Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemy);
+                if (ePos != null) {
+                    float rx = div.centroid.x - ePos.x;
+                    float ry = div.centroid.y - ePos.y;
+                    float rl = (float) Math.sqrt(rx * rx + ry * ry);
+                    if (rl < 1f) {
+                        rx = 0f;
+                        ry = OtcAI.getBattleGroupRetreatDirY(myGroup);
+                        rl = 1f;
+                    }
+                    float pull = 520f * rScale;
+                    div.negationVetoTarget.set(div.centroid.x + (rx / rl) * pull, div.centroid.y + (ry / rl) * pull);
+                    div.stationPoint.set(div.negationVetoTarget);
+                    div.activeNegationVetoTag = "POCKET VETO";
+                    logThrottledNegationVeto(engine, myGroup, div, "veto:pocket:" + div.id,
+                            "Veto - \"" + div.displayName + "\" abort advance, clear enemy crossfire pocket.", now);
+                    return;
+                }
+            }
+            // (b) SCREEN VETO: Carrier-Guided Breakwater carrier under active threat while this escort drifted > 1750u away
+            if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER
+                    && div.archetype != null && !div.archetype.isCarrierArchetype()
+                    && div.archetype != DivisionArchetype.SERVICE_GROUP) {
+                DivisionState cvAnchor = OtcAI.findPrimaryCarrierAnchorDivision(myGroup);
+                if (cvAnchor != null && cvAnchor != div && cvAnchor.centroid != null
+                        && (cvAnchor.localEnemyStrength >= 10f || cvAnchor.incomingInRangeFirepower > 0f)) {
+                    float dCv = distance(div.centroid, cvAnchor.centroid);
+                    if (dCv > 1750f * rScale) {
+                        float hdgRad = (float) Math.toRadians(myGroup.carrierBreakwaterHeadingDeg);
+                        float cordR = Math.max(950f * rScale, myGroup.carrierBreakwaterRadius);
+                        div.negationVetoTarget.set(
+                                cvAnchor.centroid.x + (float) Math.cos(hdgRad) * cordR,
+                                cvAnchor.centroid.y + (float) Math.sin(hdgRad) * cordR);
+                        div.stationPoint.set(div.negationVetoTarget);
+                        div.activeNegationVetoTag = "SCREEN VETO";
+                        logThrottledNegationVeto(engine, myGroup, div, "veto:screen:" + div.id,
+                                "Veto - \"" + div.displayName + "\" close breakwater gap, carrier lee exposed.", now);
+                        return;
+                    }
+                }
+            }
+            // (c) ISOLATION VETO: Non-scout surface division > 2750u from fleet anchor while locally outnumbered
+            if (myGroup.echelonFrameInitialized
+                    && div.archetype != null && !div.archetype.isFrigateArchetype()
+                    && !div.archetype.isCarrierArchetype()
+                    && resolveActiveMission(div, now) != DivisionMissionType.SCOUTING
+                    && div.localEnemyStrength > Math.max(16f, div.getLiveTsfPower() * 1.15f)
+                    && div.localForceRatio < 0.88f) {
+                float adx = myGroup.echelonAnchor.x - div.centroid.x;
+                float ady = myGroup.echelonAnchor.y - div.centroid.y;
+                float aDist = (float) Math.sqrt(adx * adx + ady * ady);
+                if (aDist > 2750f * rScale) {
+                    float pull = 520f * rScale;
+                    div.negationVetoTarget.set(div.centroid.x + (adx / aDist) * pull, div.centroid.y + (ady / aDist) * pull);
+                    div.stationPoint.set(div.negationVetoTarget);
+                    div.activeNegationVetoTag = "ISOLATION VETO";
+                    logThrottledNegationVeto(engine, myGroup, div, "veto:iso:" + div.id,
+                            "Veto - \"" + div.displayName + "\" unsupported beyond support envelope, fall back.", now);
+                }
+            }
+            return;
+        }
+
+        // 3. FIRE DISTRIBUTION ONLY -> ANGULAR FIRING-SECTOR DECONFLICTION (Unmask shadowed guns without formation leashes)
+        if (myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY
+                && enemyTrackable
+                && div.archetype != null
+                && !div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP) {
+            Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemy);
+            if (ePos == null) return;
+            float vx = div.centroid.x - ePos.x;
+            float vy = div.centroid.y - ePos.y;
+            float myDist = (float) Math.sqrt(vx * vx + vy * vy);
+            if (myDist < 220f || myDist > 2600f * rScale) return;
+            float myAng = CombatPhysicsProfile.fastAtan2Deg(vy, vx);
+
+            DivisionState blockingAlly = null;
+            float blockingDiff = 0f;
+            for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+                DivisionState ally = myGroup.divisions.get(i);
+                if (ally == null || ally == div || !ally.isCombatEffective() || ally.centroid == null) continue;
+                float ax = ally.centroid.x - ePos.x;
+                float ay = ally.centroid.y - ePos.y;
+                float allyDist = (float) Math.sqrt(ax * ax + ay * ay);
+                if (allyDist < 120f || allyDist >= myDist - 120f) continue;
+                float allyAng = CombatPhysicsProfile.fastAtan2Deg(ay, ax);
+                float diff = myAng - allyAng;
+                while (diff > 180f) diff -= 360f;
+                while (diff < -180f) diff += 360f;
+                if (Math.abs(diff) <= 15.0f) {
+                    blockingAlly = ally;
+                    blockingDiff = diff;
+                    break;
+                }
+            }
+            if (blockingAlly != null) {
+                float stepSign;
+                if (Math.abs(blockingDiff) > 1.0f) {
+                    stepSign = Math.signum(blockingDiff);
+                } else {
+                    stepSign = (div.consentedWingSide != 0) ? -div.consentedWingSide : ((div.divisionNumber % 2 == 0) ? 1f : -1f);
+                }
+                float shiftDeg = 18f * stepSign;
+                float stDx = div.stationPoint.x - ePos.x;
+                float stDy = div.stationPoint.y - ePos.y;
+                float stR = (float) Math.sqrt(stDx * stDx + stDy * stDy);
+                if (stR > 200f) {
+                    float curStAng = CombatPhysicsProfile.fastAtan2Deg(stDy, stDx);
+                    float newStAng = curStAng + shiftDeg;
+                    div.stationPoint.set(
+                            ePos.x + CombatPhysicsProfile.fastCosDeg(newStAng) * stR,
+                            ePos.y + CombatPhysicsProfile.fastSinDeg(newStAng) * stR);
+                    div.fireSectorDeconflictDeg = shiftDeg;
+                }
+            }
+        }
+    }
+
+    private static void logThrottledNegationVeto(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            DivisionState div,
+            String key,
+            String msg,
+            float now) {
+        if (engine == null || myGroup == null || div == null) return;
+        Float last = myGroup.orderLogTimes.get(key);
+        if (last != null && (now - last) < 28.0f) return;
+        myGroup.orderLogTimes.put(key, now);
+        DivisionCombatLog.logOtcOrder(engine, myGroup, msg);
     }
 
     /**
@@ -4468,7 +5269,7 @@ public class DivisionCommanderAI {
 
         ShipAPI focusEnemyShip = pickFocusEnemyShip(
                 engine, div.side, div.targetEnemyDivision, div.centroid,
-                div.useConvergence || (myGroup != null && myGroup.useConvergence), myGroup);
+                div.useConvergence || (myGroup != null && myGroup.useConvergence), myGroup, div);
         if (div.underDirectEnemyOrder
                 && div.directTargetEnemyShip != null
                 && div.directTargetEnemyShip.isAlive()
@@ -4505,7 +5306,8 @@ public class DivisionCommanderAI {
                         scTargetEnemyDiv,
                         div.centroid,
                         div.useConvergence || (myGroup != null && myGroup.useConvergence),
-                        myGroup);
+                        myGroup,
+                        div);
             }
             if (plan != null && plan.committed && plan.focusShip != null
                     && plan.focusShip.isAlive() && !plan.focusShip.isHulk()
@@ -4545,12 +5347,21 @@ public class DivisionCommanderAI {
                 && maxMemberSpeed > minSustainableSpeed * 1.18f
                 && (minSustainableSpeed < 105f || maxMemberSpeed > minSustainableSpeed * 1.38f);
 
-        // Pre-scan for any division member requiring immediate extraction so healthy division mates can step onto
-        // the interposing line-of-fire chord to cover and screen its withdrawal!
-        ShipAPI extractingTeamMember = null;
-        for (int i = 0; i < alive.size(); i++) {
+        // Pre-scan for any division member requiring immediate extraction or adrift shield-screening so healthy division
+        // mates step onto the interposing line-of-fire chord to cover and screen their vulnerable sister hull!
+        ShipAPI extractingTeamMember = (div.hasAdriftMember
+                && div.adriftMember != null
+                && div.adriftMember.isAlive()
+                && !div.adriftMember.isHulk())
+                ? div.adriftMember
+                : null;
+        for (int i = 0; i < alive.size() && extractingTeamMember == null; i++) {
             ShipAPI cand = alive.get(i);
             if (cand == null || !cand.isAlive() || cand.isHulk()) continue;
+            if (BattlefieldFirepowerEvaluator.isShipEnginesAdriftOrCrippled(cand)) {
+                extractingTeamMember = cand;
+                break;
+            }
             if (div.detachedStragglerIds != null && div.detachedStragglerIds.contains(cand.getId())) continue;
             boolean ovl = cand.getFluxTracker() != null && cand.getFluxTracker().isOverloadedOrVenting();
             ShipSystemCoordinator.ShipSkillProfile csp = ShipSystemCoordinator.getSkillProfile(cand);
@@ -4681,9 +5492,35 @@ public class DivisionCommanderAI {
                     && div.targetObjective.getOwner() != div.side;
             boolean uncapturedAssaultObjMarch = div.isAssaultObjectiveOrder()
                     && uncapturedDirectObjMarch;
+            boolean shipAdrift = BattlefieldFirepowerEvaluator.isShipEnginesAdriftOrCrippled(ship);
+            boolean slowFrontShieldAdriftUnderFire = shipAdrift
+                    && BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship)
+                    && (div.localEnemyStrength >= 5f || div.hasRearBlinkOrFlankInfiltration || focusEnemyShip != null);
             boolean shipInPersonalCrisis = isShipInPersonalCrisis(
                     ship, alive.size(), div, focusEnemyShip, shipSkillProf,
                     shipInRamCharge, martyrdom, uncapturedAssaultObjMarch, shipEhpRatio, hardFluxFrac);
+            if (slowFrontShieldAdriftUnderFire || (shipInPersonalCrisis && shipAdrift && BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship))) {
+                // Spec 01 C2-INV-17: NEVER command a flamed-out / engine-crippled slow FRONT-shield hull (e.g. Champion)
+                // to unset MANEUVER_TARGET and execute a RUN_QUICKLY tail-turn sprint — turning its unshielded stern
+                // toward enemy guns while thrust is crippled is fatal! Keep its FRONT shield & guns trained onto the
+                // highest-lethality attacker while backing out once nozzles reignite.
+                ShipAPI adriftThreat = resolveShipAntiBlinkFocusOverride(ship, focusEnemyShip, div);
+                flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+                flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+                flags.unsetFlag(AIFlags.PURSUING);
+                flags.unsetFlag(AIFlags.RUN_QUICKLY);
+                flags.unsetFlag(AIFlags.MOVEMENT_DEST);
+                flags.setFlag(AIFlags.BACK_OFF, FLAG_TTL * 1.4f);
+                flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL * 1.4f);
+                if (adriftThreat != null && adriftThreat.isAlive() && !adriftThreat.isHulk()) {
+                    directShipAndFightersOntoTarget(ship, flags, adriftThreat, div);
+                }
+                ShipCaptainAI.applyCombatBearingDiscipline(engine, ship, div, flags);
+                if (ship.getAllWings() != null && !ship.getAllWings().isEmpty()) {
+                    VoidstrikeCoordinator.dressShipStrikeCraftInFormation(ship, shipIdx, strikeFocusEnemyShip, div, myGroup, now);
+                }
+                continue;
+            }
             if (shipInPersonalCrisis) {
                 Vector2f extractGoal = computePersonalExtractionPoint(engine, ship, div, myGroup, focusEnemyShip);
                 flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
@@ -4704,24 +5541,54 @@ public class DivisionCommanderAI {
             }
 
             Vector2f slotPos = DivisionFormationNavigator.computeShipFormationSlot(engine, ship, shipIdx, alive, div, myGroup);
-            // Intra-Division Covering Screen: if a teammate in this division is actively extracting (`extractingTeamMember`),
-            // healthy peers with low flux step onto the interposing line-of-fire between the enemy and the extracting ship!
+            // Intra-Division Covering Screen (Spec 01 C2-INV-17): if a teammate in this division is adrift or actively
+            // extracting (`extractingTeamMember`), healthy peers step onto the interposing line-of-fire chord between
+            // the primary/stern threat and their endangered sister hull so their shields physically screen her!
+            boolean mateIsAdrift = extractingTeamMember != null
+                    && BattlefieldFirepowerEvaluator.isShipEnginesAdriftOrCrippled(extractingTeamMember);
+            ShipAPI coverThreatRef = (mateIsAdrift
+                    && div.rearInfiltratorEnemyShip != null
+                    && div.rearInfiltratorEnemyShip.isAlive()
+                    && !div.rearInfiltratorEnemyShip.isHulk())
+                    ? div.rearInfiltratorEnemyShip
+                    : focusEnemyShip;
+            float maxCoverFlux = mateIsAdrift ? 0.62f : 0.46f;
+            float minCoverHull = mateIsAdrift ? 0.55f : 0.68f;
+            float maxCoverRadius = mateIsAdrift ? 1180f : 680f;
             if (extractingTeamMember != null
                     && extractingTeamMember != ship
-                    && focusEnemyShip != null
-                    && ship.getFluxLevel() < 0.46f
-                    && ship.getHullLevel() >= 0.68f
-                    && distance(ship.getLocation(), extractingTeamMember.getLocation()) <= 680f) {
+                    && coverThreatRef != null
+                    && ship.getFluxLevel() < maxCoverFlux
+                    && ship.getHullLevel() >= minCoverHull
+                    && distance(ship.getLocation(), extractingTeamMember.getLocation()) <= maxCoverRadius) {
                 Vector2f exLoc = extractingTeamMember.getLocation();
-                Vector2f enLoc = focusEnemyShip.getLocation();
+                Vector2f enLoc = coverThreatRef.getLocation();
                 float cdx = enLoc.x - exLoc.x;
                 float cdy = enLoc.y - exLoc.y;
                 float clen = (float) Math.sqrt(cdx * cdx + cdy * cdy);
-                if (clen > 180f) {
-                    float coverDist = Math.min(260f, clen * 0.35f);
-                    float coverX = exLoc.x + (cdx / clen) * coverDist;
-                    float coverY = exLoc.y + (cdy / clen) * coverDist;
-                    slotPos = new Vector2f(slotPos.x * 0.40f + coverX * 0.60f, slotPos.y * 0.40f + coverY * 0.60f);
+                if (clen > 140f) {
+                    float minHullClear = mateIsAdrift
+                            ? Math.min(clen * 0.68f,
+                                    DivisionFormationNavigator.resolveEffectiveHullCollisionRadius(extractingTeamMember)
+                                    + DivisionFormationNavigator.resolveEffectiveHullCollisionRadius(ship) + 35f)
+                            : 0f;
+                    float coverDist = mateIsAdrift
+                            ? Math.max(minHullClear, Math.min(320f, clen * 0.52f))
+                            : Math.min(260f, clen * 0.38f);
+                    float latSign = ((shipIdx & 1) == 0) ? 1f : -1f;
+                    float latSpread = mateIsAdrift ? (Math.min(130f, ship.getCollisionRadius() * 0.85f) * latSign) : 0f;
+                    float ux = cdx / clen;
+                    float uy = cdy / clen;
+                    float coverX = exLoc.x + ux * coverDist + (-uy) * latSpread;
+                    float coverY = exLoc.y + uy * coverDist + ux * latSpread;
+                    float blend = mateIsAdrift ? 0.92f : 0.60f;
+                    slotPos = new Vector2f(slotPos.x * (1f - blend) + coverX * blend, slotPos.y * (1f - blend) + coverY * blend);
+                    if (mateIsAdrift) {
+                        flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
+                        if (distance(ship.getLocation(), slotPos) > 95f) {
+                            flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
+                        }
+                    }
                 }
             }
             boolean crowdedByPeer = isShipCrowdedByDivisionPeer(ship, alive, div.stationSpacing * 0.72f);
@@ -4774,7 +5641,8 @@ public class DivisionCommanderAI {
                 continue;
             }
 
-            applyIntentFlagsToShip(engine, ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div, myGroup, enemyGroup, now);
+            ShipAPI shipFocusEnemy = resolveShipAntiBlinkFocusOverride(ship, focusEnemyShip, div);
+            applyIntentFlagsToShip(engine, ship, shipIdx, flags, slotPos, crowdedByPeer, shipFocusEnemy, div, myGroup, enemyGroup, now);
             applyIndependentStrikeCraftTargetFlags(ship, flags, strikeFocusEnemyShip, div);
             VoidstrikeCoordinator.dressShipStrikeCraftInFormation(ship, shipIdx, strikeFocusEnemyShip, div, myGroup, now);
         }
@@ -4927,7 +5795,7 @@ public class DivisionCommanderAI {
         switch (div.currentIntent) {
             case FORM_LINE_AND_FIX:
                 applyFormLineAndFixFlags(
-                        ship, flags, slotPos, crowdedByPeer, focusEnemyShip, div,
+                        engine, ship, flags, slotPos, crowdedByPeer, focusEnemyShip, div, myGroup,
                         structuredFormation, dressTol, combatSlotLeash, effectiveContactDist);
                 break;
 
@@ -4986,22 +5854,35 @@ public class DivisionCommanderAI {
                 }
                 break;
 
-            case TAKE_SCREENING_STATION:
+            case TAKE_SCREENING_STATION: {
                 flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
-                if (focusEnemyShip != null
-                        && distance(ship.getLocation(), focusEnemyShip.getLocation()) < Math.max(1650f, div.avgEngageRange * 1.25f)) {
-                    directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
+                ShipAPI screenTarget = (div.targetFriendlyDivision != null
+                        && div.targetFriendlyDivision.rearInfiltratorEnemyShip != null
+                        && div.targetFriendlyDivision.rearInfiltratorEnemyShip.isAlive()
+                        && !div.targetFriendlyDivision.rearInfiltratorEnemyShip.isHulk())
+                        ? div.targetFriendlyDivision.rearInfiltratorEnemyShip
+                        : focusEnemyShip;
+                if (screenTarget != null
+                        && distance(ship.getLocation(), screenTarget.getLocation()) < Math.max(1850f, div.avgEngageRange * 1.30f)) {
+                    directShipAndFightersOntoTarget(ship, flags, screenTarget, div);
                 }
                 if (distance(ship.getLocation(), slotPos) > (structuredFormation ? dressTol : Math.max(260f, div.stationSpacing * 0.55f))
-                        || (!structuredFormation && crowdedByPeer && (focusEnemyShip == null || distance(ship.getLocation(), focusEnemyShip.getLocation()) > 1300f))) {
+                        || (!structuredFormation && crowdedByPeer && (screenTarget == null || distance(ship.getLocation(), screenTarget.getLocation()) > 1300f))) {
                     flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
                 }
                 break;
+            }
 
-            case REINFORCE_DIVISION:
-                if (focusEnemyShip != null
-                        && distance(ship.getLocation(), focusEnemyShip.getLocation()) < Math.max(1750f, div.avgEngageRange * 1.25f)) {
-                    directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
+            case REINFORCE_DIVISION: {
+                ShipAPI reinforceTarget = (div.targetFriendlyDivision != null
+                        && div.targetFriendlyDivision.rearInfiltratorEnemyShip != null
+                        && div.targetFriendlyDivision.rearInfiltratorEnemyShip.isAlive()
+                        && !div.targetFriendlyDivision.rearInfiltratorEnemyShip.isHulk())
+                        ? div.targetFriendlyDivision.rearInfiltratorEnemyShip
+                        : focusEnemyShip;
+                if (reinforceTarget != null
+                        && distance(ship.getLocation(), reinforceTarget.getLocation()) < Math.max(1850f, div.avgEngageRange * 1.30f)) {
+                    directShipAndFightersOntoTarget(ship, flags, reinforceTarget, div);
                 }
                 if (div.targetFriendlyDivision != null && div.targetFriendlyDivision.shipNeedingHelp != null
                         && div.targetFriendlyDivision.shipNeedingHelp.isAlive()
@@ -5011,6 +5892,7 @@ public class DivisionCommanderAI {
                     flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
                 }
                 break;
+            }
 
             case WORK_FLANK:
                 applyWorkFlankFlags(
@@ -5021,7 +5903,8 @@ public class DivisionCommanderAI {
             case TAKE_AND_HOLD:
                 applyTakeAndHoldFlags(
                         engine, ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip,
-                        div, myGroup, enemyGroup, structuredFormation, dressTol);
+                        div, myGroup, enemyGroup, structuredFormation, dressTol,
+                        individualEngageHorizon, combatSlotLeash, effectiveContactDist, now);
                 break;
 
             case HOLD_IN_RESERVE:
@@ -5050,7 +5933,7 @@ public class DivisionCommanderAI {
             case CLOSE_AND_ENGAGE:
             default:
                 applyCloseAndEngageFlags(
-                        ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div,
+                        engine, ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div, myGroup,
                         structuredFormation, dressTol, individualEngageHorizon, combatSlotLeash, effectiveContactDist, now);
                 break;
         }
@@ -5199,7 +6082,11 @@ public class DivisionCommanderAI {
             BattleGroupState myGroup,
             BattleGroupState enemyGroup,
             boolean structuredFormation,
-            float dressTol) {
+            float dressTol,
+            float individualEngageHorizon,
+            float combatSlotLeash,
+            float effectiveContactDist,
+            float now) {
         boolean cautiousAdvance = !div.isAssaultObjectiveOrder()
                 && !div.underDirectWaypointOrder
                 && shouldAdvanceCautiouslyOnObjective(engine, div, myGroup, enemyGroup);
@@ -5211,15 +6098,21 @@ public class DivisionCommanderAI {
                 && div.activeWaypoint != null
                 && div.activeWaypoint.getLocation() != null;
         float captureEngageHorizon = Math.max(1350f, CombatPhysicsProfile.computeShipMaxStoppingDistance(ship) * 1.45f + 420f);
-        boolean isDesignatedCapper = objectiveStillUncaptured
+        boolean isDesignatedCapper = div.targetObjective != null
                 && (div.underDirectObjectiveOrder || distToGoal <= captureEngageHorizon)
                 && isDesignatedObjectiveCapper(engine, div, ship);
+        boolean activelyContestingEnemyOnPad = !div.isAssaultObjectiveOrder()
+                && !marchingToPlayerWaypoint
+                && div.targetObjective != null
+                && div.targetEnemyDivision != null
+                && div.targetEnemyDivision.isCombatEffective();
         if (isDesignatedCapper) {
             Vector2f objLoc = div.targetObjective.getLocation();
+            Vector2f padGoal = computeObjectiveCapperGoalPoint(engine, div, div.targetObjective, myGroup);
             float distShipToObjNow = distance(ship.getLocation(), objLoc);
             Vector2f capGoal = (div.hasRouteWaypoint && distShipToObjNow > 1250f && div.routeWaypoint != null)
                     ? div.routeWaypoint
-                    : objLoc;
+                    : padGoal;
             flags.unsetFlag(AIFlags.BACK_OFF);
             if (div.isAssaultObjectiveOrder()
                     || ship.getFluxLevel() < 0.56f
@@ -5276,6 +6169,13 @@ public class DivisionCommanderAI {
             } else if (focusEnemyShip != null && distance(ship.getLocation(), focusEnemyShip.getLocation()) <= 1450f) {
                 directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
             }
+        } else if (activelyContestingEnemyOnPad && focusEnemyShip != null
+                && distance(ship.getLocation(), focusEnemyShip.getLocation()) <= Math.max(1650f, div.avgEngageRange * 1.35f)) {
+            // Contesting an enemy division on/around a CONTROL/DEFEND/CAPTURE point: fight the enemy cappers with
+            // full combat maneuvering rather than parking passively on a static buoy location!
+            applyCloseAndEngageFlags(
+                    engine, ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div, myGroup,
+                    structuredFormation, dressTol, individualEngageHorizon, combatSlotLeash, effectiveContactDist, now);
         } else if (!cautiousAdvance && distToGoal > 850f) {
             flags.unsetFlag(AIFlags.BACK_OFF);
             flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_TTL);
@@ -5403,20 +6303,24 @@ public class DivisionCommanderAI {
     }
 
     private static void applyFormLineAndFixFlags(
+            CombatEngineAPI engine,
             ShipAPI ship,
             ShipwideAIFlags flags,
             Vector2f slotPos,
             boolean crowdedByPeer,
             ShipAPI focusEnemyShip,
             DivisionState div,
+            BattleGroupState myGroup,
             boolean structuredFormation,
             float dressTol,
             float combatSlotLeash,
             float distToEnemy) {
         float distToSlot = distance(ship.getLocation(), slotPos);
-        float now = (com.fs.starfarer.api.Global.getCombatEngine() != null)
-                ? com.fs.starfarer.api.Global.getCombatEngine().getTotalElapsedTime(false)
-                : 0f;
+        float now = (engine != null)
+                ? engine.getTotalElapsedTime(false)
+                : ((com.fs.starfarer.api.Global.getCombatEngine() != null)
+                        ? com.fs.starfarer.api.Global.getCombatEngine().getTotalElapsedTime(false)
+                        : 0f);
         boolean closeActionLine = div.archetype != null
                 && !div.archetype.isCarrierArchetype()
                 && !div.archetype.isMissileArchetype()
@@ -5425,26 +6329,34 @@ public class DivisionCommanderAI {
                 ? PermanentDivisionManager.resolveEffectiveCombatGunStandoff(div, now)
                 : div.standoffRange;
         boolean inActiveGunRange = distToEnemy <= Math.max(1550f, effLineStandoff * 1.30f);
+        Vector2f chaseTargetLoc = (focusEnemyShip != null && focusEnemyShip.getLocation() != null)
+                ? focusEnemyShip.getLocation()
+                : div.stationPoint;
+        boolean pursuitPermissible = BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                engine, div, myGroup, ship, chaseTargetLoc, focusEnemyShip, div.targetEnemyDivision, !closeActionLine);
         boolean targetActivelyKiting = div.targetEnemyDivision != null
                 && (div.targetEnemyDivision.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                 || div.targetEnemyDivision.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                 || div.targetEnemyDivision.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
                 || div.targetEnemyDivision.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET)
-                && distToEnemy > effLineStandoff * 0.92f;
+                && distToEnemy > effLineStandoff * 0.92f
+                && pursuitPermissible;
         boolean targetCorneredOrWeak = div.targetEnemyDivision != null
-                && (div.targetEnemyDivision.edgeProximityPinch >= 0.28f
+                && ((div.targetEnemyDivision.edgeProximityPinch >= 0.28f && pursuitPermissible)
                 || div.targetEnemyDivision.isUnableDivision
                 || div.targetEnemyDivision.retreatingFraction >= 0.35f
-                || DivisionState.isDivisionEscapingInPursuit(com.fs.starfarer.api.Global.getCombatEngine(), div.targetEnemyDivision)
-                || div.targetEnemyDivision.combatThreatWeight <= 0.60f
+                || DivisionState.isDivisionEscapingInPursuit(engine, div.targetEnemyDivision)
+                || (div.targetEnemyDivision.combatThreatWeight <= 0.60f && pursuitPermissible)
                 || targetActivelyKiting);
         boolean uprangeMarchToLine = closeActionLine
-                ? (distToEnemy > Math.max(650f, effLineStandoff * 1.06f) && ship.getFluxLevel() < 0.60f)
+                ? (distToEnemy > Math.max(650f, effLineStandoff * 1.06f)
+                        && ship.getFluxLevel() < 0.60f
+                        && (distToEnemy > Math.max(2100f, div.standoffRange * 1.55f) || pursuitPermissible))
                 : (distToEnemy > Math.max(2100f, div.standoffRange * 1.75f));
         if (uprangeMarchToLine) {
             flags.unsetFlag(AIFlags.DO_NOT_PURSUE);
             flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_TTL);
-            if (closeActionLine && distToEnemy <= effLineStandoff * 1.65f && ship.getFluxLevel() < 0.50f) {
+            if (closeActionLine && distToEnemy <= effLineStandoff * 1.65f && ship.getFluxLevel() < 0.50f && pursuitPermissible) {
                 flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
             }
         } else if (!targetCorneredOrWeak) {
@@ -5459,7 +6371,7 @@ public class DivisionCommanderAI {
             boolean enemyCollapsed = (focusEnemyShip.getFluxTracker() != null && focusEnemyShip.getFluxTracker().isOverloadedOrVenting())
                     || focusEnemyShip.getFluxLevel() >= 0.78f
                     || (focusEnemyShip.getHullLevel() < 0.45f && focusEnemyShip.getFluxLevel() >= 0.50f);
-            if (ship.getFluxLevel() < 0.56f && enemyCollapsed) {
+            if (ship.getFluxLevel() < 0.56f && enemyCollapsed && pursuitPermissible) {
                 flags.unsetFlag(AIFlags.DO_NOT_PURSUE);
                 flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
                 flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_TTL);
@@ -5553,8 +6465,26 @@ public class DivisionCommanderAI {
                 return;
             }
         }
-        if (ship.getFluxLevel() < 0.55f && !isPhaseMissileBoat) {
+        boolean targetPdSaturatedOnBearing = (div != null && (div.incomingPdThreat + div.incomingHybridThreat * 1.15f) >= 115f);
+        if (!targetPdSaturatedOnBearing && focusEnemyShip != null && focusEnemyShip.getLocation() != null && ship.getLocation() != null) {
+            boolean tgtOvl = focusEnemyShip.getFluxTracker() != null && focusEnemyShip.getFluxTracker().isOverloadedOrVenting();
+            if (!tgtOvl && focusEnemyShip.getFluxLevel() < 0.55f) {
+                BattlefieldFirepowerEvaluator.ShipFirepowerRose fRose =
+                        BattlefieldFirepowerEvaluator.getShipRose(focusEnemyShip);
+                if (fRose != null && fRose.initialized) {
+                    float bearEnemyToShip = BattlefieldFirepowerEvaluator.normalizeAngle360((float) Math.toDegrees(
+                            Math.atan2(ship.getLocation().y - focusEnemyShip.getLocation().y,
+                                    ship.getLocation().x - focusEnemyShip.getLocation().x)));
+                    float bearingPd = fRose.samplePdAtWorldAngle(bearEnemyToShip)
+                            + fRose.sampleHybridAtWorldAngle(bearEnemyToShip) * 1.15f;
+                    targetPdSaturatedOnBearing = bearingPd >= 145f;
+                }
+            }
+        }
+        if (ship.getFluxLevel() < 0.55f && !isPhaseMissileBoat && !targetPdSaturatedOnBearing) {
             flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL * 1.5f);
+        } else if (targetPdSaturatedOnBearing && !isPhaseMissileBoat) {
+            flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
         }
         if (focusEnemyShip != null) {
             directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
@@ -5721,7 +6651,7 @@ public class DivisionCommanderAI {
         boolean targetVulnerableForPush = div.targetEnemyDivision == null
                 || div.targetEnemyDivision.avgFluxLevel >= 0.55f
                 || div.targetEnemyDivision.avgHullLevel < 0.60f
-                || div.targetEnemyDivision.totalFpStrength < 40f;
+                || div.targetEnemyDivision.getLiveTsfPower() < 40f;
         boolean lowFluxForAlphaPush = ship.getFluxLevel() < 0.52f
                 && (div.localForceRatio >= 0.82f || (targetVulnerableForPush && ship.getFluxLevel() < 0.38f));
         if (lowFluxForAlphaPush) {
@@ -5993,6 +6923,7 @@ public class DivisionCommanderAI {
     }
 
     private static void applyCloseAndEngageFlags(
+            CombatEngineAPI engine,
             ShipAPI ship,
             int shipIdx,
             ShipwideAIFlags flags,
@@ -6000,6 +6931,7 @@ public class DivisionCommanderAI {
             boolean crowdedByPeer,
             ShipAPI focusEnemyShip,
             DivisionState div,
+            BattleGroupState myGroup,
             boolean structuredFormation,
             float dressTol,
             float individualEngageHorizon,
@@ -6025,50 +6957,63 @@ public class DivisionCommanderAI {
             flags.setFlag(AIFlags.ESCORT_OTHER_SHIP, FLAG_TTL, div.flagship);
         } else if (standoffPosture && focusEnemyShip != null) {
             applyStandoffEngageFlags(
-                    ship, flags, slotPos, focusEnemyShip, div, isLightOrDestroyerDiv,
+                    engine, ship, flags, slotPos, focusEnemyShip, div, myGroup, isLightOrDestroyerDiv,
                     structuredFormation, dressTol, individualEngageHorizon, combatSlotLeash, nearestEnemyDist);
         } else if (focusEnemyShip != null) {
             applyDirectCloseEngageFlags(
-                    ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div, activeMission,
+                    engine, ship, shipIdx, flags, slotPos, crowdedByPeer, focusEnemyShip, div, myGroup, activeMission,
                     structuredFormation, dressTol, individualEngageHorizon, combatSlotLeash, nearestEnemyDist);
-        } else if (div.targetEnemyDivision != null && (distance(ship.getLocation(), slotPos) > (structuredFormation ? dressTol : 950f) || crowdedByPeer)) {
+        } else if (slotPos != null
+                && (div.targetEnemyDivision != null
+                        || (structuredFormation
+                                && (div.id == null || !div.id.startsWith("unassigned_"))
+                                && div.avgFluxLevel <= 0.05f
+                                && div.inRangeFirepowerScore <= 0f
+                                && (myGroup == null
+                                        || (!myGroup.useConvergence
+                                                && myGroup.primaryThreatEnemyDivision == null))))
+                && (distance(ship.getLocation(), slotPos) > (structuredFormation ? dressTol : 950f)
+                        || crowdedByPeer)) {
             flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
         }
     }
 
     private static void applyStandoffEngageFlags(
+            CombatEngineAPI engine,
             ShipAPI ship,
             ShipwideAIFlags flags,
             Vector2f slotPos,
             ShipAPI focusEnemyShip,
             DivisionState div,
+            BattleGroupState myGroup,
             boolean isLightOrDdDiv,
             boolean structuredFormation,
             float dressTol,
             float individualEngageHorizon,
             float combatSlotLeash,
             float nearestEnemyDist) {
+        CombatEngineAPI effEng = (engine != null) ? engine : com.fs.starfarer.api.Global.getCombatEngine();
         if (ShipCapabilityProfile.hasTruePhaseCloak(ship)
                 && (div.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION
                 || div.primaryMissileLoadoutRatio >= 0.50f)
-                && com.fs.starfarer.api.Global.getCombatEngine() != null) {
+                && effEng != null) {
             if (coordinatePhaseMissileSalvoWindow(
-                    ship, flags, slotPos, focusEnemyShip, div, com.fs.starfarer.api.Global.getCombatEngine().getTotalElapsedTime(false))) {
+                    ship, flags, slotPos, focusEnemyShip, div, effEng.getTotalElapsedTime(false))) {
                 return;
             }
         }
-        directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
         float distToFocus = distance(ship.getLocation(), focusEnemyShip.getLocation());
         float contactDist = Math.min(distToFocus, nearestEnemyDist);
         float distToSlot = distance(ship.getLocation(), slotPos);
         int divAliveCount = div.getAliveMembers().size();
-        boolean outmatchedInEhp = isLightOrDdDiv
-                && (div.localForceRatio < 0.95f
+        boolean outmatchedInTsfc = div.localForceRatio < 0.95f
                 || div.effectiveHpRatio < 0.72f
+                || div.crossfireCordonIndex >= 0.30f
                 || (div.targetEnemyDivision != null
                 && div.targetEnemyDivision.totalEffectiveHp > div.totalEffectiveHp * 1.35f
-                && div.totalEffectiveHp > 100f));
-        float wScale = CombatPhysicsProfile.getWeaponRangeScale(null);
+                && div.totalEffectiveHp > 100f);
+        boolean outmatchedInEhp = isLightOrDdDiv && outmatchedInTsfc;
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(effEng);
         float enemyRangeRef = (div.targetEnemyDivision != null)
                 ? div.targetEnemyDivision.avgEngageRange
                 : div.standoffRange;
@@ -6077,10 +7022,22 @@ public class DivisionCommanderAI {
                 : div.standoffRange;
         boolean isLoneOrOutnumberedFrigOrDd = (ship.isFrigate() || ship.isDestroyer())
                 && (divAliveCount == 1 || outmatchedInEhp);
-        if (isLoneOrOutnumberedFrigOrDd) {
+
+        // Hull-size-agnostic TSFC + Officer-Personality Pursuit Gate:
+        // A Steady/Cautious Standoff hull (whether Frigate, Cruiser, or Freebooter Battlecruiser!) MUST keep
+        // DO_NOT_PURSUE ON when its target retreats behind enemy lines or when stepping forward violates its
+        // counter-attack survival horizon / crossfire limit — never dropping DO_NOT_PURSUE just because the
+        // retreating enemy backed past 1.08x standoff!
+        boolean pursuitPermissible = !isLoneOrOutnumberedFrigOrDd
+                && BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                        effEng, div, myGroup, ship, focusEnemyShip.getLocation(),
+                        focusEnemyShip, div.targetEnemyDivision, true);
+        if (!pursuitPermissible) {
             flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
         }
-        boolean safeToNudgeIn = !isLoneOrOutnumberedFrigOrDd && ship.getFluxLevel() < 0.35f;
+        directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
+
+        boolean safeToNudgeIn = pursuitPermissible && ship.getFluxLevel() < 0.35f;
         float hullContactClearance = (focusEnemyShip != null)
                 ? (DivisionFormationNavigator.resolveEffectiveHullCollisionRadius(focusEnemyShip)
                 + DivisionFormationNavigator.resolveEffectiveHullCollisionRadius(ship) + 195f)
@@ -6092,9 +7049,10 @@ public class DivisionCommanderAI {
                 + DivisionFormationNavigator.resolveEffectiveHullCollisionRadius(ship)
                 + (focusEnemyShip.isCapital() ? 480f : 310f) * blastMult)
                 : 0f;
-        float backOffThreshold = Math.max(
-                Math.max(hullContactClearance, deathBlastSafeDist),
-                outmatchedInEhp ? (effectiveStandoff * 0.92f) : (effectiveStandoff * 0.82f));
+        float cordonBackOffFloor = (div.crossfireCordonIndex >= 0.34f && !pursuitPermissible)
+                ? (effectiveStandoff * 0.95f)
+                : (outmatchedInEhp ? (effectiveStandoff * 0.92f) : (effectiveStandoff * 0.82f));
+        float backOffThreshold = Math.max(Math.max(hullContactClearance, deathBlastSafeDist), cordonBackOffFloor);
         if (deathBlastHazard && distToFocus < deathBlastSafeDist) {
             Vector2f clearPt = computeRadialStandClearPoint(ship, focusEnemyShip, deathBlastSafeDist + 90f);
             flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
@@ -6111,26 +7069,40 @@ public class DivisionCommanderAI {
             flags.setFlag(AIFlags.BACK_OFF, FLAG_TTL);
             flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
         } else if (contactDist > individualEngageHorizon) {
-            if (distToSlot > dressTol) {
+            if (!pursuitPermissible) {
+                flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+                flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
+                if (distToSlot > Math.min(dressTol, combatSlotLeash)) {
+                    flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
+                }
+            } else if (distToSlot > dressTol) {
                 flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
             } else if (safeToNudgeIn && div.engagementLevel >= 0.25f) {
                 flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
             }
         } else if (contactDist > effectiveStandoff * 1.08f) {
-            if (safeToNudgeIn && (contactDist > effectiveStandoff * 1.18f || div.engagementLevel >= 0.25f)) {
-                flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
-            }
-            if (structuredFormation && distToSlot > combatSlotLeash) {
-                flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
+            if (!pursuitPermissible) {
+                flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+                flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
+                if (distToSlot > Math.min(combatSlotLeash, Math.max(240f, dressTol * 0.90f))) {
+                    flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
+                }
+            } else {
+                if (safeToNudgeIn && (contactDist > effectiveStandoff * 1.18f || div.engagementLevel >= 0.25f)) {
+                    flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
+                }
+                if (structuredFormation && distToSlot > combatSlotLeash) {
+                    flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
+                }
             }
         } else {
             // Maintaining contact in the standoff band: hold formation station and forbid solo forward lunges
             flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
             flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL);
-            float inBandLeash = outmatchedInEhp
+            float inBandLeash = (outmatchedInTsfc || !pursuitPermissible)
                     ? Math.max(combatSlotLeash, 420f)
                     : Math.max(combatSlotLeash * 1.45f, 560f);
-            if ((structuredFormation || isLoneOrOutnumberedFrigOrDd)
+            if ((structuredFormation || isLoneOrOutnumberedFrigOrDd || !pursuitPermissible)
                     && distToSlot > inBandLeash) {
                 flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL, slotPos);
             }
@@ -6138,6 +7110,7 @@ public class DivisionCommanderAI {
     }
 
     private static void applyDirectCloseEngageFlags(
+            CombatEngineAPI engine,
             ShipAPI ship,
             int shipIdx,
             ShipwideAIFlags flags,
@@ -6145,6 +7118,7 @@ public class DivisionCommanderAI {
             boolean crowdedByPeer,
             ShipAPI focusEnemyShip,
             DivisionState div,
+            BattleGroupState myGroup,
             DivisionMissionType activeMission,
             boolean structuredFormation,
             float dressTol,
@@ -6201,7 +7175,11 @@ public class DivisionCommanderAI {
                 && !pressuredDestroyer
                 && !flakDangerToLightHull
                 && div.localForceRatio >= 1.15f
-                && ship.getFluxLevel() < 0.46f;
+                && ship.getFluxLevel() < 0.46f
+                && BattlefieldFirepowerEvaluator.isPursuitIntoEnemySpacePermissible(
+                        engine != null ? engine : com.fs.starfarer.api.Global.getCombatEngine(),
+                        div, myGroup, ship, focusEnemyShip.getLocation(),
+                        focusEnemyShip, div.targetEnemyDivision, false);
 
         if (deathBlastHazard && distToFocus < deathBlastSafeDist) {
             Vector2f clearPt = computeRadialStandClearPoint(ship, focusEnemyShip, deathBlastSafeDist + 90f);
@@ -6995,12 +7973,34 @@ public class DivisionCommanderAI {
 
             boolean isStationBastion = BattlefieldFirepowerEvaluator.isStationBastionDivision(eDiv);
             Vector2f visCentroid = OtcAI.getVisibleCentroidForSide(engine, myDiv.side, eDiv);
-            float rawVisFp = OtcAI.getVisibleFpForSide(engine, myDiv.side, eDiv);
+            float rawVisFp = OtcAI.getVisibleTsfPowerForSide(engine, myDiv.side, eDiv);
             float threatW = Math.max(0.28f, eDiv.combatThreatWeight);
             float visFp = (isStationBastion ? Math.min(rawVisFp, 75f) : rawVisFp) * threatW;
             float dist = distance(myDiv.centroid, visCentroid);
             float normDist = dist / rScale;
             float score = -normDist * (normDist > 1500f ? 0.68f : 0.42f);
+            // Target-engagement stickiness & anti-straggler-churn guard (especially under Fire Distribution Only /
+            // autonomous Envelopment where re-indexing "Independent Contact 1..7" frigate stragglers otherwise cause
+            // divisions to whip targets every few seconds while organized enemy combat divisions are in range).
+            if (eDiv == previousTarget
+                    && !eDiv.isOverkilled
+                    && !eDiv.isUnableDivision
+                    && !myDiv.hasAdriftMember
+                    && !myDiv.hasRearBlinkOrFlankInfiltration) {
+                if (dist <= 2200f * rScale) {
+                    score += 85f;
+                }
+                if (myDiv.archetype != null && !myDiv.archetype.isCarrierArchetype()
+                        && dist <= Math.max(1250f * rScale, myDiv.avgEngageRange * 1.08f)) {
+                    score += 75f;
+                }
+            }
+            if (anyAbleVisibleOrganizedCombatEnemy
+                    && (myGroup == null || eDiv != myGroup.primaryThreatEnemyDivision)
+                    && eDiv.id != null && eDiv.id.startsWith("unassigned_")
+                    && dist > 950f * rScale) {
+                score -= (rawVisFp < 26f) ? 520f : 280f;
+            }
             if (myGroup != null && myDiv.side == 0 && !myGroup.isAlliedAi) {
                 if (isEnemyDivisionAllIgnoredOrAvoided(engine, myGroup, eDiv)) {
                     if (dist > 900f * rScale) {
@@ -7044,7 +8044,7 @@ public class DivisionCommanderAI {
 
             // OTC Force-Distribution Overkill awareness for Division Commanders & Carriers:
             // Count friendly FP from OTHER friendly divisions already targeting eDiv; if eDiv has reached its
-            // overkillCapFp and another visible able enemy division is not overkilled, redirect onto the CoG!
+            // overkillCapTsf and another visible able enemy division is not overkilled, redirect onto the CoG!
             if (myGroup != null && anyAbleVisibleEnemy) {
                 float peerCommittedFp = 0f;
                 for (DivisionState peer : myGroup.divisions) {
@@ -7053,7 +8053,7 @@ public class DivisionCommanderAI {
                             ? peer.otcOrder.targetEnemy
                             : peer.targetEnemyDivision;
                     if (peerTgt == eDiv) {
-                        peerCommittedFp += peer.totalFpStrength;
+                        peerCommittedFp += peer.getLiveTsfPower();
                     }
                 }
                 boolean otherUnderCapExists = false;
@@ -7070,7 +8070,7 @@ public class DivisionCommanderAI {
                         && !hasEqualOrHigherUnderCapBiasAlternative(engine, myDiv.side, myDiv, eDiv, enemyDivs);
                 if (otherUnderCapExists
                         && !skipCarrierBiasOverkillPenalty
-                        && (peerCommittedFp >= eDiv.overkillCapFp || eDiv.isOverkilled)) {
+                        && (peerCommittedFp >= eDiv.overkillCapTsf || eDiv.isOverkilled)) {
                     score -= 1150f;
                 }
                 // Enemy Center of Gravity & Beleaguered Friendly Line Relief
@@ -7086,12 +8086,12 @@ public class DivisionCommanderAI {
                     if (friendIsLightFrigate && !friendDiv.hasShipNeedingHelp && friendDiv.avgFluxLevel < 0.62f) {
                         continue;
                     }
-                    if (friendDiv.totalFpStrength >= 18f
+                    if (friendDiv.getLiveTsfPower() >= 18f
                             && friendDiv.localEnemyStrength >= 12f
                             && friendDiv.localForceRatio < 0.88f) {
                         float dFriend = distance(friendDiv.centroid, visCentroid) / rScale;
                         if (dFriend <= 2000f) {
-                            float massShare = Math.min(1.0f, Math.max(0.30f, friendDiv.totalFpStrength / friendRefMass));
+                            float massShare = Math.min(1.0f, Math.max(0.30f, friendDiv.getLiveTsfPower() / friendRefMass));
                             friendReliefAccum += (2000f - dFriend) * 0.25f * massShare;
                         }
                     }
@@ -7109,7 +8109,7 @@ public class DivisionCommanderAI {
             // Item D (Independent Ship Disposition Alignment):
             // In disorganized/semi-organized fleets (organizationRatio < 0.75), strongly prefer enemy divisions
             // near our friendly independent ships' projected centroid so our divisions fight alongside our independents!
-            if (myGroup != null && myGroup.friendlyIndependentFp >= 12f && myGroup.organizationRatio < 0.75f) {
+            if (myGroup != null && myGroup.friendlyIndependentTsf >= 12f && myGroup.organizationRatio < 0.75f) {
                 float dIndep = distance(myGroup.independentProjectedCentroid, visCentroid) / rScale;
                 if (dIndep <= 1800f) {
                     score += (1800f - dIndep) * 0.28f * (1f - myGroup.organizationRatio);
@@ -7121,16 +8121,53 @@ public class DivisionCommanderAI {
                 score -= 260f;
             }
 
-            // Defeat-in-Detail: prefer isolated / collapsing enemy divisions (separated from mutual support or flux-locked)
-            if (eDiv.stationKeepingRatio > 1.45f) {
+            boolean isCarrierDiv = (myDiv.archetype != null && myDiv.archetype.isCarrierArchetype())
+                    || (preferMissilePrey && hasDivisionStrikeCraftCapability(myDiv));
+            float evalNow = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
+            DivisionMissionType myActiveMission = resolveActiveMission(myDiv, evalNow);
+            boolean isStandoffSurfaceDiv = !isCarrierDiv
+                    && (myActiveMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                    || myActiveMission == DivisionMissionType.SCOUTING);
+            boolean screenedByCloserEnemy = !isPursuitInterception
+                    && anyAbleVisibleMobileCombatEnemy
+                    && isEnemyDivisionScreenedByCloserEnemy(engine, myDiv, eDiv, enemyDivs);
+            boolean eDivBackingIntoOwnLine = eDiv.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                    || eDiv.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                    || eDiv.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE;
+
+            // Defeat-in-Detail: prefer isolated / collapsing enemy divisions (separated from mutual support or flux-locked),
+            // UNLESS the high-flux enemy division has withdrawn behind fresh screening enemy divisions!
+            if (eDiv.stationKeepingRatio > 1.45f && !screenedByCloserEnemy) {
                 score += 320f;
             }
             if (visFp >= 18f) {
-                score += eDiv.avgFluxLevel * 380f + (1.0f - eDiv.avgHullLevel) * 380f;
+                float fluxBonusScale = (screenedByCloserEnemy && !isCarrierDiv)
+                        ? (eDivBackingIntoOwnLine ? 0.10f : 0.35f)
+                        : 1.0f;
+                score += (eDiv.avgFluxLevel * 380f + (1.0f - eDiv.avgHullLevel) * 380f) * fluxBonusScale;
+            }
+
+            // Surface/Standoff Salient Screening Penalty: when an enemy division pulls back behind closer able enemy
+            // warships, non-Reckless surface/standoff divisions switch targets onto the forward enemy jaw rather than
+            // chasing into the throat of a U-shaped crossfire!
+            if (!isCarrierDiv && screenedByCloserEnemy) {
+                float effAgg = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(
+                        myDiv.flagship, myDiv, isStandoffSurfaceDiv);
+                float strictness = (myDiv.commander != null) ? myDiv.commander.stationKeepingStrictness : 1.10f;
+                if (effAgg <= 1.40f) {
+                    float baseScreenPen = isStandoffSurfaceDiv ? 720f : 500f;
+                    if (eDivBackingIntoOwnLine) {
+                        baseScreenPen += 240f;
+                    }
+                    score -= baseScreenPen * Math.max(0.75f, Math.min(1.35f, strictness));
+                } else {
+                    score -= 210f;
+                }
             }
 
             // Sticky target bonus prevents divisions from flip-flopping between two enemy divisions every few seconds
-            if (eDiv == previousTarget && dist <= 1850f * rScale) {
+            // (released when previousTarget has withdrawn behind a closer screening enemy division!)
+            if (eDiv == previousTarget && dist <= 1850f * rScale && !(screenedByCloserEnemy && eDivBackingIntoOwnLine && !isCarrierDiv)) {
                 score += 280f;
             }
 
@@ -7172,8 +8209,6 @@ public class DivisionCommanderAI {
                     && (myDiv.archetype.isDestroyerArchetype()
                     || myDiv.archetype.isFrigateArchetype()
                     || myDiv.archetype.isPhaseArchetype());
-            boolean isCarrierDiv = (myDiv.archetype != null && myDiv.archetype.isCarrierArchetype())
-                    || (preferMissilePrey && hasDivisionStrikeCraftCapability(myDiv));
 
             if (isCarrierDiv) {
                 PermanentDivisionManager.VoidstrikeTargetingBias vsBias = myDiv.voidstrikeTargetingBias != null
@@ -7189,6 +8224,9 @@ public class DivisionCommanderAI {
                     }
                 }
                 score += computeVoidstrikeTargetBiasAdjustment(engine, myDiv.side, myDiv, eDiv, enemyDivs);
+                float carrierAaSat = BattlefieldFirepowerEvaluator.evaluateEnemyDivisionAntiAirSaturation(
+                        engine, myDiv.side, eDiv, myDiv.centroid);
+                score -= Math.min(260f, carrierAaSat * 0.36f);
                 boolean enemyIsLightSkirmisher = eDiv.archetype != null && eDiv.archetype.isLightSkirmisherArchetype();
                 boolean isUnassignedStragglerForAir = isUnassignedContactGroup
                         && eDiv.getAliveMembers().size() <= 2
@@ -7240,7 +8278,9 @@ public class DivisionCommanderAI {
                 // Uses non-linear Phase-Space Convergence (Time + Space + Firepower rolled into one)
                 score += BattlefieldFirepowerEvaluator.computeConvergenceTargetScore(engine, myDiv, eDiv, myGroup) * 0.55f;
                 if (preferMissilePrey) {
-                    score += eDiv.avgFluxLevel * 450f;
+                    float mslAaSat = BattlefieldFirepowerEvaluator.evaluateEnemyDivisionAntiAirSaturation(
+                            engine, myDiv.side, eDiv, myDiv.centroid);
+                    score += eDiv.avgFluxLevel * 450f - Math.min(220f, mslAaSat * 0.32f);
                 } else if (isLightDiv && myDiv.totalEffectiveHp > 100f && eDiv.totalEffectiveHp > 100f) {
                     if (eDiv.totalEffectiveHp <= myDiv.totalEffectiveHp * 1.30f) {
                         score += 220f;
@@ -7263,7 +8303,9 @@ public class DivisionCommanderAI {
                             || eDiv.archetype.isCarrierArchetype())) {
                         score += 420f;
                     }
-                    score += eDiv.avgFluxLevel * 600f;
+                    float mslAaSat = BattlefieldFirepowerEvaluator.evaluateEnemyDivisionAntiAirSaturation(
+                            engine, myDiv.side, eDiv, myDiv.centroid);
+                    score += eDiv.avgFluxLevel * 600f - Math.min(220f, mslAaSat * 0.32f);
                 } else {
                     if (isLightDiv && myDiv.totalEffectiveHp > 100f && eDiv.totalEffectiveHp > 100f) {
                         // Light/Destroyer divisions prefer targets they can match or overmatch in Effective HP,
@@ -7363,12 +8405,21 @@ public class DivisionCommanderAI {
         ShipAPI currTarget = ship.getShipTarget();
         float distFocus = distance(ship.getLocation(), focusEnemyShip.getLocation());
         float shipReach = resolveShipDirectFireReach(ship, div);
+        boolean doNotPursueActive = flags != null && flags.hasFlag(AIFlags.DO_NOT_PURSUE);
         boolean wingmanKeepCloserInRangeTarget = currTarget != null
                 && currTarget != focusEnemyShip
                 && currTarget.isAlive()
                 && !currTarget.isHulk()
-                && distFocus > shipReach * 1.18f
-                && distance(ship.getLocation(), currTarget.getLocation()) <= shipReach * 1.02f;
+                && ((distFocus > shipReach * 1.18f
+                        && distance(ship.getLocation(), currTarget.getLocation()) <= shipReach * 1.02f)
+                || (doNotPursueActive
+                        && distFocus > shipReach * 1.03f
+                        && distance(ship.getLocation(), currTarget.getLocation()) <= shipReach * 1.03f));
+        if (wingmanKeepCloserInRangeTarget && doNotPursueActive && flags != null) {
+            flags.setFlag(AIFlags.MANEUVER_TARGET, FLAG_TTL, currTarget);
+            clearBasicShipAiTargetOverride(ship);
+            return;
+        }
         float focusLockDist = (div != null && div.useConvergence)
                 ? Math.max(1850f, shipReach * 1.22f)
                 : Math.max(1550f, shipReach * 1.08f);
@@ -7389,6 +8440,13 @@ public class DivisionCommanderAI {
         // even when Autopilot is enabled (since players frequently use R to aim manual missile groups or inspect flux).
         if (preferFocus && !isPlayerShip) {
             ship.setShipTarget(focusEnemyShip);
+        }
+        // When DO_NOT_PURSUE is active and focusEnemyShip has retreated outside direct-fire gun reach, NEVER stamp
+        // BasicShipAI.setTargetOverride onto that out-of-range ship — vanilla BasicShipAI otherwise triggers an
+        // unrestrainable forward finish-him lunge (including Maneuvering Jets) straight into enemy screening lines!
+        if (doNotPursueActive && distFocus > shipReach * 1.04f) {
+            clearBasicShipAiTargetOverride(ship);
+            return;
         }
         float overrideMaxDist = Math.max(2200f, shipReach * 1.28f);
         if (!wingmanKeepCloserInRangeTarget
@@ -7639,9 +8697,11 @@ public class DivisionCommanderAI {
         float bestUrgency = 0f;
         for (DivisionState other : myGroup.divisions) {
             if (other == myDiv || !other.isAbleCombatEffective()) continue;
-            if (other.localEnemyStrength < 12f) continue;
-            // Do not relieve a division that already has local overmatch advantage (>= 0.85)
-            if (other.localForceRatio >= 0.85f) continue;
+            boolean geometricRearOrAdriftCrisis = other.hasAdriftMember || other.hasRearBlinkOrFlankInfiltration;
+            if (other.localEnemyStrength < (geometricRearOrAdriftCrisis ? 8f : 12f)) continue;
+            // Do not relieve a division that already has local overmatch advantage (>= 0.85), UNLESS it suffers a
+            // flamed-out/adrift hull or rear-engine blink infiltration (< 1.18x)!
+            if (other.localForceRatio >= (geometricRearOrAdriftCrisis ? 1.18f : 0.85f)) continue;
             // Never relieve the division that is on its way to relieve us (mutual-relief ping-pong)
             if (other.currentIntent == DivisionIntentType.REINFORCE_DIVISION && other.targetFriendlyDivision == myDiv) continue;
 
@@ -7657,13 +8717,20 @@ public class DivisionCommanderAI {
             }
             if (alreadyReinforced) continue;
 
-            float urgency = (1.0f - other.localForceRatio) * 1000f;
+            float urgency = Math.max(0f, 1.0f - other.localForceRatio) * 1000f;
             if (other.hasShipNeedingHelp) {
                 urgency += 300f;
+            }
+            if (other.hasAdriftMember) {
+                urgency += 380f;
+            } else if (other.hasRearBlinkOrFlankInfiltration) {
+                urgency += 320f;
             }
             if (other.archetype.isCarrierArchetype()
                     || other.archetype.isBattleshipArchetype()) {
                 urgency += 200f;
+            } else if (other.archetype == DivisionArchetype.CRUISER_DIVISION) {
+                urgency += 120f;
             }
 
             float dist = distance(myDiv.centroid, other.centroid);
@@ -7700,7 +8767,9 @@ public class DivisionCommanderAI {
             // screening division if it is under local enemy pressure or lost its escorts.
             if (other.archetype == DivisionArchetype.CARRIER_GROUP
                     && other.getAliveMembers().size() >= 2
-                    && other.localEnemyStrength < 15f) {
+                    && other.localEnemyStrength < 15f
+                    && !other.hasAdriftMember
+                    && !other.hasRearBlinkOrFlankInfiltration) {
                 continue;
             }
 
@@ -7721,11 +8790,16 @@ public class DivisionCommanderAI {
                     && myDiv.targetFriendlyDivision == other) ? 350f : 0f;
 
             float dist = distance(myDiv.centroid, other.centroid);
-            float score = other.totalFpStrength * 10f - dist * 0.3f + stickyBonus;
+            float score = other.getLiveTsfPower() * 10f - dist * 0.3f + stickyBonus;
             if (other.archetype.isBattleshipArchetype()) {
                 score += 650f;
             } else if (other.archetype.isCarrierArchetype()) {
                 score += 450f;
+            }
+            if (other.hasAdriftMember) {
+                score += 580f;
+            } else if (other.hasRearBlinkOrFlankInfiltration) {
+                score += 440f;
             }
             if (score > bestScore) {
                 bestScore = score;
@@ -7733,6 +8807,123 @@ public class DivisionCommanderAI {
             }
         }
         return best;
+    }
+
+    static DivisionState resolveEnemyDivisionContainingShip(
+            ShipAPI enemyShip,
+            BattleGroupState enemyGroup,
+            DivisionState fallbackEnemyDiv) {
+        if (enemyShip != null && enemyShip.isAlive() && !enemyShip.isHulk() && enemyGroup != null) {
+            for (int i = 0, n = enemyGroup.divisions.size(); i < n; i++) {
+                DivisionState ed = enemyGroup.divisions.get(i);
+                if (ed != null && ed.members.contains(enemyShip)) {
+                    return ed;
+                }
+            }
+        }
+        return fallbackEnemyDiv;
+    }
+
+    /**
+     * Anchors a line division's {@code outStation} around an engine-flamed-out ("adrift") sister hull under live enemy
+     * threat (Spec 01 C2-INV-17) so healthy divisionmates hold an interposing shield screen around their crippled
+     * teammate rather than marching forward and leaving her orphaned in the wake.
+     */
+    static void anchorStationToAdriftMemberIfUnderFire(
+            CombatEngineAPI engine,
+            DivisionState div,
+            DivisionState enemyDiv,
+            Vector2f outStation) {
+        if (div == null || outStation == null || !div.hasAdriftMember) return;
+        if (div.underDirectObjectiveOrder || div.underDirectWaypointOrder) return;
+        ShipAPI adrift = div.adriftMember;
+        if (adrift == null || !adrift.isAlive() || adrift.isHulk() || adrift.getLocation() == null) return;
+        if (div.localEnemyStrength < 5f && !div.hasRearBlinkOrFlankInfiltration && enemyDiv == null) return;
+
+        Vector2f aLoc = adrift.getLocation();
+        Vector2f threatPt = (div.rearInfiltratorEnemyShip != null
+                && div.rearInfiltratorEnemyShip.isAlive()
+                && !div.rearInfiltratorEnemyShip.isHulk()
+                && div.rearInfiltratorEnemyShip.getLocation() != null)
+                ? div.rearInfiltratorEnemyShip.getLocation()
+                : (enemyDiv != null ? OtcAI.getVisibleCentroidForSide(engine, div.side, enemyDiv) : null);
+
+        float maxAdvanceFromAdrift = Math.max(260f, Math.min(420f, div.stationSpacing * 0.85f));
+        if (threatPt != null) {
+            float tdx = threatPt.x - aLoc.x;
+            float tdy = threatPt.y - aLoc.y;
+            float tlen = (float) Math.sqrt(tdx * tdx + tdy * tdy);
+            if (tlen > 1f) {
+                float coverStep = Math.min(maxAdvanceFromAdrift, Math.max(160f, tlen * 0.32f));
+                outStation.set(aLoc.x + (tdx / tlen) * coverStep, aLoc.y + (tdy / tlen) * coverStep);
+                return;
+            }
+        }
+        float sdx = outStation.x - aLoc.x;
+        float sdy = outStation.y - aLoc.y;
+        float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+        if (slen > maxAdvanceFromAdrift) {
+            outStation.set(aLoc.x + (sdx / slen) * maxAdvanceFromAdrift, aLoc.y + (sdy / slen) * maxAdvanceFromAdrift);
+        }
+    }
+
+    /**
+     * Intra-Division Wingman "Clear-My-Six" Focus Override (Spec 01 C2-INV-17):
+     * When a Remnant blinker or flanker jumps behind a teammate's unshielded stern cone (or attacks an adrift sister),
+     * adjacent healthy wingmen whose guns can reach the assassin—and who do not have to turn their own unshielded
+     * sterns to a point-blank frontal enemy—immediately redirect focus fire onto that stern assassin to strip/destroy
+     * it before it disables their neighbor's engines!
+     */
+    public static ShipAPI resolveShipAntiBlinkFocusOverride(
+            ShipAPI ship,
+            ShipAPI defaultFocusEnemy,
+            DivisionState div) {
+        if (ship == null || div == null || !div.hasRearBlinkOrFlankInfiltration) {
+            return defaultFocusEnemy;
+        }
+        if (div.underDirectEnemyOrder && div.directTargetEnemyShip != null && div.directTargetEnemyShip.isAlive()) {
+            return defaultFocusEnemy;
+        }
+        ShipAPI assassin = div.rearInfiltratorEnemyShip;
+        if (assassin == null || !assassin.isAlive() || assassin.isHulk() || assassin.getLocation() == null) {
+            return defaultFocusEnemy;
+        }
+        if (ship.getLocation() == null) {
+            return defaultFocusEnemy;
+        }
+        float distAssassin = distance(ship.getLocation(), assassin.getLocation());
+        float shipReach = resolveShipDirectFireReach(ship, div);
+        if (distAssassin > Math.max(1150f, shipReach * 1.12f)) {
+            return defaultFocusEnemy;
+        }
+        float distDefault = (defaultFocusEnemy != null && defaultFocusEnemy.isAlive() && defaultFocusEnemy.getLocation() != null)
+                ? distance(ship.getLocation(), defaultFocusEnemy.getLocation())
+                : Float.MAX_VALUE;
+        boolean slowFront = BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship);
+
+        if (ship != div.rearThreatProtectedMember) {
+            // Wingman cross-cover: adjacent line-abreast sister ship clears her neighbor's exposed tail!
+            if (slowFront && distDefault < 640f) {
+                float dx = assassin.getLocation().x - ship.getLocation().x;
+                float dy = assassin.getLocation().y - ship.getLocation().y;
+                float fx = CombatPhysicsProfile.fastCosDeg(ship.getFacing());
+                float fy = CombatPhysicsProfile.fastSinDeg(ship.getFacing());
+                float cosToAssassin = (distAssassin > 1f) ? ((dx * fx + dy * fy) / distAssassin) : 1.0f;
+                // Cos(118 deg) = -0.47: if a heavy enemy is < 640u off our bow and the assassin is also deep behind our
+                // OWN stern, don't expose our own rear to a point-blank bow capital
+                if (cosToAssassin < -0.47f) {
+                    return defaultFocusEnemy;
+                }
+            }
+            return assassin;
+        }
+
+        // Victim self-defense: pivot shield & guns onto the stern assassin unless pinned by a closer point-blank bow enemy
+        if (BattlefieldFirepowerEvaluator.isShipEnginesAdriftOrCrippled(ship)
+                || distDefault > Math.max(580f, distAssassin + 240f)) {
+            return assassin;
+        }
+        return defaultFocusEnemy;
     }
 
     public static ShipAPI pickFocusEnemyShip(
@@ -7759,12 +8950,52 @@ public class DivisionCommanderAI {
             Vector2f fromPoint,
             boolean useConvergence,
             BattleGroupState myGroup) {
+        return pickFocusEnemyShip(engine, observerSide, enemyDiv, fromPoint, useConvergence, myGroup, null);
+    }
+
+    public static ShipAPI pickFocusEnemyShip(
+            CombatEngineAPI engine,
+            int observerSide,
+            DivisionState enemyDiv,
+            Vector2f fromPoint,
+            boolean useConvergence,
+            BattleGroupState myGroup,
+            DivisionState attackerDiv) {
         if (enemyDiv == null) return null;
+        boolean pdSensitiveAttacker = attackerDiv != null
+                && ((attackerDiv.archetype != null
+                        && (attackerDiv.archetype.isMissileArchetype() || attackerDiv.archetype.isCarrierArchetype()))
+                || attackerDiv.primaryMissileLoadoutRatio >= 0.45f
+                || attackerDiv.currentIntent == DivisionIntentType.TOT_MISSILE_STRIKE
+                || attackerDiv.currentIntent == DivisionIntentType.HARASSING_MISSILE_ATTACK);
         List<ShipAPI> enemies = enemyDiv.getAliveMembers();
         boolean isStationBastion = BattlefieldFirepowerEvaluator.isStationBastionDivision(enemyDiv);
         boolean hasVisibleArmedStationModule = false;
         boolean hasUnignoredVisibleEnemy = false;
         boolean checkPlayerFilters = (myGroup != null && observerSide == 0 && !myGroup.isAlliedAi);
+        boolean isCarrierAttacker = attackerDiv != null
+                && attackerDiv.archetype != null
+                && attackerDiv.archetype.isCarrierArchetype();
+        boolean checkSurfacePocketScreening = attackerDiv != null
+                && !isCarrierAttacker
+                && !isStationBastion
+                && engine != null
+                && !OtcAI.isFullAssaultActive(engine, myGroup)
+                && !attackerDiv.isEliminateEnemyOrder();
+        float maxFocusPocketDepth = Float.MAX_VALUE;
+        boolean hasUnscreenedVisibleCandidate = false;
+        Vector2f refPt = (fromPoint != null) ? fromPoint : enemyDiv.centroid;
+        if (checkSurfacePocketScreening && refPt != null) {
+            float fNow = engine.getTotalElapsedTime(false);
+            DivisionMissionType attMission = resolveActiveMission(attackerDiv, fNow);
+            boolean standoffAttacker = attMission == DivisionMissionType.STANDOFF_ENGAGEMENT
+                    || attMission == DivisionMissionType.SCOUTING
+                    || attackerDiv.localForceRatio < 0.95f;
+            float effAgg = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(
+                    attackerDiv.flagship, attackerDiv, standoffAttacker);
+            float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+            maxFocusPocketDepth = (effAgg <= 0.82f ? 180f : (effAgg <= 1.12f ? (standoffAttacker ? 240f : 340f) : (effAgg <= 1.40f ? 480f : 820f))) * rScale;
+        }
         for (int i = 0; i < enemies.size(); i++) {
             ShipAPI e = enemies.get(i);
             if (e == null || !OtcAI.isShipVisibleToSide(engine, observerSide, e)) continue;
@@ -7775,10 +9006,16 @@ public class DivisionCommanderAI {
             if (checkPlayerFilters && !isShipIgnoredOrAvoidedByPlayer(myGroup, e)) {
                 hasUnignoredVisibleEnemy = true;
             }
+            if (checkSurfacePocketScreening && refPt != null && e.getLocation() != null) {
+                float pDepth = BattlefieldFirepowerEvaluator.computeEnemyScreeningPocketDepth(
+                        engine, observerSide, refPt, e.getLocation(), e, enemyDiv);
+                if (pDepth <= maxFocusPocketDepth) {
+                    hasUnscreenedVisibleCandidate = true;
+                }
+            }
         }
         ShipAPI best = null;
         float bestScore = -Float.MAX_VALUE;
-        Vector2f refPt = (fromPoint != null) ? fromPoint : enemyDiv.centroid;
         for (ShipAPI e : enemies) {
             if (!OtcAI.isShipVisibleToSide(engine, observerSide, e)) continue;
             float d = (refPt != null) ? distance(refPt, e.getLocation()) : 1000f;
@@ -7814,11 +9051,38 @@ public class DivisionCommanderAI {
             }
             boolean ovl = e.getFluxTracker() != null && e.getFluxTracker().isOverloadedOrVenting();
             float hardFrac = getHardFluxFraction(e);
-            float score = (useConvergence
-                    ? (-d * 0.72f + inRangeBonus + stationModAdjust + (ovl ? 750f : 0f)
-                            + e.getFluxLevel() * 680f + hardFrac * 380f + (1f - e.getHullLevel()) * 540f)
-                    : (-d * 0.74f + inRangeBonus + stationModAdjust + (ovl ? 720f : 0f)
-                            + e.getFluxLevel() * 620f + hardFrac * 320f + (1f - e.getHullLevel()) * 480f))
+            float pdBearingAdjust = 0f;
+            if (pdSensitiveAttacker && !ovl && refPt != null && e.getLocation() != null) {
+                BattlefieldFirepowerEvaluator.ShipFirepowerRose eRose = BattlefieldFirepowerEvaluator.getShipRose(e);
+                if (eRose != null && eRose.initialized) {
+                    float bearEnemyToAttacker = BattlefieldFirepowerEvaluator.normalizeAngle360(
+                            (float) Math.toDegrees(Math.atan2(refPt.y - e.getLocation().y, refPt.x - e.getLocation().x)));
+                    float dirPd = eRose.samplePdAtWorldAngle(bearEnemyToAttacker) * 0.85f
+                            + eRose.sampleHybridAtWorldAngle(bearEnemyToAttacker) * 1.05f;
+                    pdBearingAdjust = -Math.min(240f, dirPd * 0.45f * (1.05f - 0.55f * e.getFluxLevel()));
+                }
+            }
+            float fluxBloodlustScale = 1.0f;
+            float pocketScreenPenalty = 0f;
+            if (checkSurfacePocketScreening && refPt != null && e.getLocation() != null && playerCmdAdjust <= 0f) {
+                float pDepth = BattlefieldFirepowerEvaluator.computeEnemyScreeningPocketDepth(
+                        engine, observerSide, refPt, e.getLocation(), e, enemyDiv);
+                if (pDepth > maxFocusPocketDepth) {
+                    // Target has fallen back behind forward/flanking enemy hulls: suppress high-flux bloodlust so
+                    // Standoff/Steady warships shift fire onto the forward jaws instead of chasing into a U-pocket!
+                    fluxBloodlustScale = hasUnscreenedVisibleCandidate ? 0.12f : 0.40f;
+                    pocketScreenPenalty = -Math.min(1150f, (pDepth - maxFocusPocketDepth * 0.50f) * 1.45f);
+                }
+            }
+            float vulnTerm = useConvergence
+                    ? ((ovl ? 750f : 0f) + e.getFluxLevel() * 680f + hardFrac * 380f + (1f - e.getHullLevel()) * 540f)
+                    : ((ovl ? 720f : 0f) + e.getFluxLevel() * 620f + hardFrac * 320f + (1f - e.getHullLevel()) * 480f);
+            float score = (useConvergence ? (-d * 0.72f) : (-d * 0.74f))
+                    + inRangeBonus
+                    + stationModAdjust
+                    + pdBearingAdjust
+                    + vulnTerm * fluxBloodlustScale
+                    + pocketScreenPenalty
                     + playerCmdAdjust;
             if (score > bestScore) {
                 bestScore = score;
@@ -8065,7 +9329,6 @@ public class DivisionCommanderAI {
     private static float getEffectiveDivisionTsfc(DivisionState d) {
         if (d == null) return 0f;
         if (d.tsfCombatPower > 0.5f) return d.tsfCombatPower;
-        if (d.totalFpStrength > 0.5f) return d.totalFpStrength;
         float sum = 0f;
         for (ShipAPI s : d.getAliveMembers()) {
             sum += Math.max(2f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s));
@@ -8186,15 +9449,17 @@ public class DivisionCommanderAI {
                 }
             }
             if (directObj != null) {
-                boolean isFriendlyHold = directObj.getOwner() == 0
-                        && (directType == CombatAssignmentType.CONTROL || directType == CombatAssignmentType.DEFEND);
-                boolean alreadyHoldingThisObj = d.underDirectObjectiveOrder && d.targetObjective == directObj;
-                float holdRadius = (alreadyHoldingThisObj ? 3650f : 3200f) * rScale;
+                boolean isOwnedNonAssault = directObj.getOwner() == 0 && directType != CombatAssignmentType.ASSAULT;
+                boolean alreadyContestingThisObj = d.underDirectObjectiveOrder && d.targetObjective == directObj;
+                float contestRadius = (alreadyContestingThisObj
+                        ? OBJECTIVE_CONTEST_RELEASE_RADIUS
+                        : OBJECTIVE_CONTEST_TRIGGER_RADIUS) * rScale;
                 float threatTsfc = (directObj.getLocation() != null)
-                        ? computeHostileTsfcNearPoint(engine, 0, directObj.getLocation(), holdRadius, directObj.getOwner() == 0)
+                        ? computeHostileTsfcNearPoint(engine, 0, directObj.getLocation(), contestRadius, directObj.getOwner() == 0)
                         : 0f;
-                // Rule A: On a friendly CONTROL/DEFEND objective, garrison while threatened; release to combat missions when clear!
-                if (isFriendlyHold && threatTsfc <= 0.5f) {
+                // Rule A (CONTROL = Contest): On an already-owned objective, only contest while an enemy ship actually
+                // enters the pad-contest zone (1,200u entry / 1,500u hysteresis); never park a garrison when clear!
+                if (isOwnedNonAssault && threatTsfc <= 0.5f) {
                     continue;
                 }
                 result.put(d, directObj);
@@ -8244,10 +9509,10 @@ public class DivisionCommanderAI {
             }
             BattleObjectiveAPI obj = (BattleObjectiveAPI) info.getTarget();
             if (claimedObjectives.contains(obj)) continue;
-            boolean anyAlreadyHoldingObj = isObjectiveClaimedByAnyDivision(obj, myGroup);
+            boolean anyAlreadyContestingObj = isObjectiveClaimedByAnyDivision(obj, myGroup);
             float threatRadius = ((t == CombatAssignmentType.ASSAULT)
                     ? 2650f
-                    : (anyAlreadyHoldingObj ? 3650f : 3200f)) * rScale;
+                    : (anyAlreadyContestingObj ? OBJECTIVE_CONTEST_RELEASE_RADIUS : OBJECTIVE_CONTEST_TRIGGER_RADIUS)) * rScale;
             float threatTsfc = (obj.getLocation() != null)
                     ? computeHostileTsfcNearPoint(engine, 0, obj.getLocation(), threatRadius, obj.getOwner() == 0)
                     : 0f;
@@ -8258,14 +9523,11 @@ public class DivisionCommanderAI {
                 }
                 continue;
             }
-            // Rule A: Friendly CONTROL / DEFEND objectives garrison when threatened (threatTsfc > 0) and release when clear!
-            if (obj.getOwner() == 0) {
-                if (t == CombatAssignmentType.CONTROL || t == CombatAssignmentType.DEFEND) {
-                    if (threatTsfc <= 0.5f) {
-                        continue;
-                    }
-                } else if (t != CombatAssignmentType.ASSAULT
-                        && isObjectiveSecuredByOtherDivisions(engine, obj, null, myGroup)) {
+            // Rule A (CONTROL = Contest): Already-owned non-ASSAULT objectives require contesting ONLY while a visible
+            // enemy ship actually enters the pad-contest perimeter (1,200u entry / 1,500u hysteresis). Never pull
+            // divisions out of the main battle to "garrison" an uncontested friendly point!
+            if (obj.getOwner() == 0 && t != CombatAssignmentType.ASSAULT) {
+                if (threatTsfc <= 0.5f) {
                     continue;
                 }
             }
@@ -8275,6 +9537,12 @@ public class DivisionCommanderAI {
         }
 
         while (!pooledObjs.isEmpty() && !availDivs.isEmpty()) {
+            int availLightOrDdCount = 0;
+            for (int dIdx = 0; dIdx < availDivs.size(); dIdx++) {
+                if (isLightOrDestroyerContestDivision(availDivs.get(dIdx))) {
+                    availLightOrDdCount++;
+                }
+            }
             DivisionState bestDiv = null;
             int bestObjIdx = -1;
             int bestDivIdx = -1;
@@ -8283,20 +9551,36 @@ public class DivisionCommanderAI {
             for (int oIdx = 0; oIdx < pooledObjs.size(); oIdx++) {
                 BattleObjectiveAPI obj = pooledObjs.get(oIdx);
                 CombatAssignmentType objType = pooledTypes.get(oIdx);
-                float threatTsfc = pooledThreatTsfc.get(oIdx);
-                boolean heavyThreatHold = (objType == CombatAssignmentType.CONTROL || objType == CombatAssignmentType.DEFEND)
-                        && threatTsfc >= 30f;
-                CombatAssignmentType scoreRoleType = heavyThreatHold ? CombatAssignmentType.ASSAULT : objType;
+                boolean isAssault = (objType == CombatAssignmentType.ASSAULT);
                 for (int dIdx = 0; dIdx < availDivs.size(); dIdx++) {
                     DivisionState d = availDivs.get(dIdx);
-                    if (objType != CombatAssignmentType.ASSAULT
-                            && !heavyThreatHold
-                            && (d.archetype != null && d.archetype.isBattleshipArchetype())
-                            && liveEnemiesOnField
-                            && (nonBattleshipNonCarrierDivCount > 0 || unassignedShipsExist)) {
-                        continue;
+                    if (!isAssault && liveEnemiesOnField) {
+                        // Never pull the fleet's Main Effort or a division actively covering a friendly withdrawal onto a pooled buoy!
+                        if ((d == myGroup.mainEffortDivision || d.isCoveringFriend
+                                || (d.otcOrder != null && d.otcOrder.type == OtcOrderType.REINFORCE))
+                                && (availDivs.size() > 1 || obj.getOwner() == 0)) {
+                            continue;
+                        }
+                        if (d.archetype != null
+                                && (d.archetype.isBattleshipArchetype() || d.archetype.isBattlecarrierArchetype())
+                                && (nonBattleshipNonCarrierDivCount > 0 || unassignedShipsExist || obj.getOwner() == 0)) {
+                            continue;
+                        }
+                        // Protect Line Cruisers, Battlecruisers, and Durable Line Anvils from CONTROL/DEFEND poaching:
+                        // Standing CONTROL / DEFEND orders (whether the point is owned OR enemy-flipped!) must NEVER pull
+                        // heavy battleline divisions away from the fleet fight when light/DD divisions or unassigned hulls exist,
+                        // or whenever the heavy division is engaged in active combat!
+                        boolean isControlOrOwnedContest = obj.getOwner() == 0
+                                || objType == CombatAssignmentType.CONTROL
+                                || objType == CombatAssignmentType.DEFEND;
+                        if (isControlOrOwnedContest && isHeavyBattlelineDivision(d)) {
+                            boolean committedInBattle = isDivisionCommittedInActiveCombat(d, myGroup);
+                            if (availLightOrDdCount > 0 || unassignedShipsExist || committedInBattle) {
+                                continue;
+                            }
+                        }
                     }
-                    float s = scoreDivisionForObjectiveCapture(d, obj, d.targetObjective, true, scoreRoleType);
+                    float s = scoreDivisionForObjectiveCapture(d, obj, d.targetObjective, true, objType);
                     if (s > bestScore) {
                         bestScore = s;
                         bestDiv = d;
@@ -9039,14 +10323,105 @@ public class DivisionCommanderAI {
      * Selects and caches a single healthy, able AI ship ({@code div.designatedCapperShipId}) to step onto the buoy pad
      * while all other wingmen hold full combat formation spacing around/ahead of it.
      */
+    private static final float OBJECTIVE_CONTEST_TRIGGER_RADIUS = 1200f;
+    private static final float OBJECTIVE_CONTEST_RELEASE_RADIUS = 1500f;
+
+    private static boolean isLightOrDestroyerContestDivision(DivisionState d) {
+        if (d == null || d.archetype == null) return false;
+        return d.archetype.isFrigateArchetype()
+                || d.archetype.isPhaseArchetype()
+                || d.archetype.isDestroyerArchetype();
+    }
+
+    private static boolean isHeavyBattlelineDivision(DivisionState d) {
+        if (d == null || isLightOrDestroyerContestDivision(d)) return false;
+        if (d.isDurableLineAnvil()) return true;
+        if (d.archetype == null) return false;
+        return d.archetype.isBattleshipArchetype()
+                || d.archetype.isBattlecarrierArchetype()
+                || d.archetype == DivisionArchetype.CRUISER_DIVISION
+                || d.archetype.isFastStrikeArchetype();
+    }
+
+    private static boolean isDivisionCommittedInActiveCombat(DivisionState d, BattleGroupState myGroup) {
+        if (d == null) return false;
+        if (myGroup != null && d == myGroup.mainEffortDivision) return true;
+        if (d.isCoveringFriend) return true;
+        if (d.otcOrder != null && d.otcOrder.type == OtcOrderType.REINFORCE) return true;
+        if (d.inRangeFirepowerScore > 4f || d.incomingInRangeFirepower > 12f) return true;
+        if (d.effectiveEngagementLevel >= 0.14f) return true;
+        return d.localEnemyStrength >= Math.max(14f, d.getLiveTsfPower() * 0.18f) && d.targetEnemyDivision != null;
+    }
+
+    static boolean isEnemyInsideObjectiveCaptureRing(
+            CombatEngineAPI engine,
+            int friendlySide,
+            BattleObjectiveAPI obj,
+            float ringRadius) {
+        if (engine == null || obj == null || obj.getLocation() == null || engine.getShips() == null) return false;
+        Vector2f objLoc = obj.getLocation();
+        float rSq = ringRadius * ringRadius;
+        List<ShipAPI> ships = engine.getShips();
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI s = ships.get(i);
+            if (s == null || !s.isAlive() || s.isHulk() || s.isFighter() || s.isShuttlePod()) continue;
+            if (s.getOwner() == friendlySide || s.getOwner() == 100) continue;
+            Vector2f loc = s.getLocation();
+            if (loc == null) continue;
+            float dx = loc.x - objLoc.x;
+            float dy = loc.y - objLoc.y;
+            if (dx * dx + dy * dy <= rSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Vector2f computeObjectiveCapperGoalPoint(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleObjectiveAPI obj,
+            BattleGroupState myGroup) {
+        Vector2f objLoc = obj.getLocation();
+        if (div == null || objLoc == null || div.isAssaultObjectiveOrder()) {
+            return objLoc;
+        }
+        boolean isContestOrder = div.directObjectiveOrderType == CombatAssignmentType.CONTROL
+                || div.directObjectiveOrderType == CombatAssignmentType.DEFEND
+                || obj.getOwner() == div.side;
+        if (isContestOrder && div.targetEnemyDivision != null && div.targetEnemyDivision.isCombatEffective()) {
+            // Rim-touch contest point: stay inside Starsector's 700 su capture circle (~430u from center) on the
+            // friendly side opposite the enemy cappers, freezing/flipping the capture bar without sitting at (0,0)!
+            Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
+            if (ePos != null) {
+                float dx = objLoc.x - ePos.x;
+                float dy = objLoc.y - ePos.y;
+                float len = (float) Math.sqrt(dx * dx + dy * dy);
+                if (len < 1f) {
+                    Vector2f ref = (myGroup != null) ? myGroup.fleetCentroid : div.centroid;
+                    dx = (ref != null ? ref.x : 0f) - objLoc.x;
+                    dy = (ref != null ? ref.y : (div.side == 0 ? -1000f : 1000f)) - objLoc.y;
+                    len = Math.max(1f, (float) Math.sqrt(dx * dx + dy * dy));
+                }
+                return new Vector2f(objLoc.x + (dx / len) * 430f, objLoc.y + (dy / len) * 430f);
+            }
+        }
+        return objLoc;
+    }
+
     public static boolean isDesignatedObjectiveCapper(
             CombatEngineAPI engine,
             DivisionState div,
             ShipAPI ship) {
         if (div == null || ship == null || !ship.isAlive() || ship.isHulk() || ship.isFighter()) return false;
-        if (div.targetObjective == null || div.targetObjective.getOwner() == div.side) return false;
+        if (div.targetObjective == null) return false;
         if ("".equals(div.designatedCapperShipId)) {
-            // Explicitly suppressed (e.g. non-ASSAULT CAPTURE order standing off an enemy-held pad)
+            // Explicitly suppressed (e.g. non-ASSAULT stand-off or owned objective with no enemy inside the 780u ring)
+            return false;
+        }
+        if (div.targetObjective.getOwner() == div.side
+                && (div.designatedCapperShipId == null || !isEnemyInsideObjectiveCaptureRing(
+                        engine, div.side, div.targetObjective, 780f * CombatPhysicsProfile.getWeaponRangeScale(engine)))) {
             return false;
         }
         ShipAPI capper = updateDesignatedObjectiveCapper(engine, div, div.targetObjective);
@@ -9127,7 +10502,7 @@ public class DivisionCommanderAI {
                 if (fog != null && !fog.isVisible(s)) continue;
                 if (distance(s.getLocation(), objLoc) <= enemyHoldRadius) {
                     float padPower = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
-                    enemyPadStrength += Math.max(2f, padPower > 0.5f ? padPower : ShipCapabilityProfile.resolveShipFpStrength(s));
+                    enemyPadStrength += Math.max(2f, padPower);
                     if (s.isCruiser() || s.isCapital() || s.isStation()) {
                         heavyEnemyOnPad = true;
                     }
@@ -9139,7 +10514,7 @@ public class DivisionCommanderAI {
                 if (!OtcAI.isDivisionVisibleToSide(engine, div.side, eDiv)) continue;
                 Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, eDiv);
                 if (ePos != null && distance(ePos, objLoc) <= enemyHoldRadius) {
-                    enemyPadStrength = Math.max(enemyPadStrength, eDiv.totalFpStrength);
+                    enemyPadStrength = Math.max(enemyPadStrength, eDiv.getLiveTsfPower());
                     if (eDiv.archetype != null
                             && (eDiv.archetype == DivisionArchetype.CRUISER_DIVISION
                             || eDiv.archetype.isBattleshipArchetype())) {
@@ -9152,14 +10527,14 @@ public class DivisionCommanderAI {
             return false;
         }
 
-        float friendlySupportStrength = Math.max(2f, div.totalFpStrength);
+        float friendlySupportStrength = Math.max(2f, div.getLiveTsfPower());
         if (myGroup != null && myGroup.divisions != null) {
             for (int i = 0; i < myGroup.divisions.size(); i++) {
                 DivisionState ally = myGroup.divisions.get(i);
                 if (ally == null || ally == div || !ally.isCombatEffective()) continue;
                 if (ally.currentIntent != null && ally.currentIntent.isWithdrawalOrBreakout()) continue;
                 if (ally.centroid != null && distance(ally.centroid, objLoc) <= friendlySupportRadius) {
-                    friendlySupportStrength += ally.totalFpStrength;
+                    friendlySupportStrength += ally.getLiveTsfPower();
                 }
             }
         }
@@ -9172,7 +10547,7 @@ public class DivisionCommanderAI {
         // heavy support should stand off rather than diving inside `< 700 su` cruiser kill-zones at near-parity FP!
         boolean lightCapDiv = div.archetype != null
                 && (div.archetype.isFrigateArchetype() || div.archetype.isPhaseArchetype());
-        if (lightCapDiv && heavyEnemyOnPad && friendlySupportStrength <= div.totalFpStrength * 1.15f && padRatio < 1.15f) {
+        if (lightCapDiv && heavyEnemyOnPad && friendlySupportStrength <= div.getLiveTsfPower() * 1.15f && padRatio < 1.15f) {
             return true;
         }
         if (padRatio < 1.05f
@@ -9183,21 +10558,6 @@ public class DivisionCommanderAI {
             return true;
         }
         return false;
-    }
-
-    private static float getApproxHullFp(ShipAPI s) {
-        if (s == null || s.getHullSize() == null) return 5f;
-        switch (s.getHullSize()) {
-            case CAPITAL_SHIP:
-                return 24f;
-            case CRUISER:
-                return 14f;
-            case DESTROYER:
-                return 9f;
-            case FRIGATE:
-            default:
-                return 5f;
-        }
     }
 
     private static void computeActiveObjectiveFormationStation(
@@ -9211,25 +10571,68 @@ public class DivisionCommanderAI {
         Vector2f objLoc = obj.getLocation();
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float distToObj = (div.centroid != null) ? distance(div.centroid, objLoc) : 0f;
-        if (div.isAssaultObjectiveOrder() || distToObj <= 1150f * rScale || obj.getOwner() == div.side) {
+        boolean isContestMode = !div.isAssaultObjectiveOrder()
+                && (div.directObjectiveOrderType == CombatAssignmentType.CONTROL
+                || div.directObjectiveOrderType == CombatAssignmentType.DEFEND
+                || obj.getOwner() == div.side);
+        if (div.isAssaultObjectiveOrder() || isContestMode || distToObj <= 1250f * rScale) {
             div.targetEnemyDivision = padEnemy;
         } else {
             div.targetEnemyDivision = null;
         }
-        // Single-ship division or already captured: stationPoint sits directly on objLoc
-        if (obj.getOwner() == div.side
-                || div.getAliveMembers().size() <= 1
+
+        // Contest positioning against an enemy division on/around a CONTROL / DEFEND / owned objective:
+        // NEVER park the division dead-center on `objLoc`! Fight `padEnemy` in open space at combat weapon standoff
+        // on the friendly side of the engagement (while at most 1 rim-touch ship freezes the 700 su ring if needed).
+        if (isContestMode && padEnemy != null && padEnemy.isCombatEffective()) {
+            Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, div.side, padEnemy);
+            if (ePos != null) {
+                float rawStandoff = div.standoffRange > 100f ? div.standoffRange * 0.90f : div.avgEngageRange * 0.85f;
+                float combatStandoff = Math.max(680f * rScale, Math.min(1280f * rScale, rawStandoff));
+                Vector2f friendlyRef = (div.centroid != null && distance(div.centroid, ePos) > 150f)
+                        ? div.centroid
+                        : ((myGroup != null && myGroup.fleetCentroid != null) ? myGroup.fleetCentroid : objLoc);
+                float ax = friendlyRef.x - ePos.x;
+                float ay = friendlyRef.y - ePos.y;
+                float aLen = (float) Math.sqrt(ax * ax + ay * ay);
+                if (aLen < 1f) {
+                    ax = 0f;
+                    ay = (div.side == 0) ? -1f : 1f;
+                    aLen = 1f;
+                }
+                float sx = ePos.x + (ax / aLen) * combatStandoff;
+                float sy = ePos.y + (ay / aLen) * combatStandoff;
+                // Keep the division formation off dead-center `objLoc` (>= 420u clear of the buoy center)
+                float odx = sx - objLoc.x;
+                float ody = sy - objLoc.y;
+                float oLen = (float) Math.sqrt(odx * odx + ody * ody);
+                float minClear = 420f * rScale;
+                if (oLen < minClear) {
+                    if (oLen < 1f) {
+                        odx = ax / aLen;
+                        ody = ay / aLen;
+                        oLen = 1f;
+                    }
+                    sx = objLoc.x + (odx / oLen) * minClear;
+                    sy = objLoc.y + (ody / oLen) * minClear;
+                }
+                out.set(sx, sy);
+                return;
+            }
+        }
+
+        // Uncontested 1-ship CAPTURE / ASSAULT: single capper steps onto `objLoc` ONLY while uncaptured (`owner != div.side`)
+        if (obj.getOwner() != div.side
+                && (div.getAliveMembers().size() <= 1
                 || div.designatedCapperShipId == null
-                || div.designatedCapperShipId.isEmpty()) {
+                || div.designatedCapperShipId.isEmpty())) {
             out.set(objLoc);
             return;
         }
-        // Multi-ship division with a single designated capper:
-        // The designated capper steps directly onto `objLoc` (`< 220u`), while the wingmen's combat formation
-        // (`div.stationPoint`) anchors `max(500f, stationSpacing * 1.15f)` behind `objLoc` (or forward toward nearby
-        // enemies on ASSAULT / contact) so slot 0 of the formation never collides with the capper on `objLoc`!
-        float offsetDist = (div.getAliveMembers().size() == 2)
-                ? Math.max(240f, div.stationSpacing * 0.50f)
+
+        // Multi-ship division (or already-owned brief hysteresis tick): anchor combat formation clear of `objLoc`!
+        float offsetDist = (div.getAliveMembers().size() == 2 && obj.getOwner() != div.side)
+                ? Math.max(260f, div.stationSpacing * 0.55f)
                 : Math.max(480f, div.stationSpacing * 1.10f);
         float dx;
         float dy;
@@ -9239,7 +10642,6 @@ public class DivisionCommanderAI {
             dy = ePos.y - objLoc.y;
             float eLen = (float) Math.sqrt(dx * dx + dy * dy);
             if (eLen > 1f) {
-                // Screen slightly forward between the capper on `objLoc` and the approaching enemy!
                 float screenStep = Math.min(offsetDist, Math.max(420f, eLen * 0.42f));
                 out.set(objLoc.x + (dx / eLen) * screenStep, objLoc.y + (dy / eLen) * screenStep);
                 return;
@@ -9326,9 +10728,13 @@ public class DivisionCommanderAI {
                 : 3000f;
         boolean alreadyExecutingOnThisObj = (d.underDirectObjectiveOrder && (d.targetObjective == obj || prevObj == obj))
                 || (d.currentIntent == DivisionIntentType.TAKE_AND_HOLD && (d.targetObjective == obj || prevObj == obj));
-        float sticky = alreadyExecutingOnThisObj ? 6000f : ((prevObj == obj || d.targetObjective == obj) ? 900f : 0f);
+        float sticky = alreadyExecutingOnThisObj ? 1850f : ((prevObj == obj || d.targetObjective == obj) ? 600f : 0f);
         float fluxPenalty = alreadyExecutingOnThisObj ? (d.avgFluxLevel * 250f) : (d.avgFluxLevel * 800f);
-        return roleBonus + sticky - dist - fluxPenalty;
+        float disengagePenalty = (!isAssault && !alreadyExecutingOnThisObj
+                && (d.inRangeFirepowerScore > 8f || d.effectiveEngagementLevel >= 0.20f))
+                ? (1800f + d.effectiveEngagementLevel * 1200f)
+                : 0f;
+        return roleBonus + sticky - dist - fluxPenalty - disengagePenalty;
     }
 
     private static float getHardFluxFraction(ShipAPI ship) {
@@ -9430,7 +10836,19 @@ public class DivisionCommanderAI {
                 escX /= nLen;
                 escY /= nLen;
             }
-            Vector2f pt = new Vector2f(sLoc.x + escX * 950f, sLoc.y + escY * 950f);
+            float pullDist = 950f;
+            if (div != null && (Math.abs(div.safeZonePoint.x) > 1f || Math.abs(div.safeZonePoint.y) > 1f)) {
+                float dSafeEnemy = distance(div.safeZonePoint, eLoc);
+                if (dSafeEnemy > len + 180f) {
+                    BattlefieldFirepowerEvaluator.PointFirepowerEval szEval =
+                            BattlefieldFirepowerEvaluator.evaluatePoint(engine, div.side, div.safeZonePoint, 180f);
+                    if (szEval.effectiveDanger < 95f && szEval.cordonIndex < 0.25f) {
+                        float projBack = (div.safeZonePoint.x - sLoc.x) * escX + (div.safeZonePoint.y - sLoc.y) * escY;
+                        pullDist = BattlefieldFirepowerEvaluator.clampVal(projBack + 120f, 520f, 820f);
+                    }
+                }
+            }
+            Vector2f pt = new Vector2f(sLoc.x + escX * pullDist, sLoc.y + escY * pullDist);
             DivisionFormationNavigator.clampToMapBounds(engine, pt, 1050f);
             return pt;
         }

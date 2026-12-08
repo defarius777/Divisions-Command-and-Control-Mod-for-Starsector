@@ -914,6 +914,16 @@ public final class FactionFleetDoctrines {
                 if (JsonReflectBridge.has(dtJson, "standoffMatchGuns")) {
                     cfg.setStandoffMatchGuns(dt, JsonReflectBridge.optBoolean(dtJson, "standoffMatchGuns", true));
                 }
+                if (JsonReflectBridge.has(dtJson, "carrierStandoffRange")) {
+                    int rawCvSt = JsonReflectBridge.optInt(
+                            dtJson, "carrierStandoffRange", PermanentDivisionManager.DEFAULT_CARRIER_STANDOFF_RANGE_UNITS);
+                    cfg.setCarrierStandoffRangeBaselinePreservingMode(
+                            dt, PermanentDivisionManager.scaleVanillaCarrierStandoffRange(rawCvSt));
+                }
+                if (JsonReflectBridge.has(dtJson, "carrierStandoffMatchFighterRange")) {
+                    cfg.setCarrierStandoffMatchFighterRange(
+                            dt, JsonReflectBridge.optBoolean(dtJson, "carrierStandoffMatchFighterRange", true));
+                }
                 if (JsonReflectBridge.has(dtJson, "stationKeepingMult")) {
                     cfg.setStationKeepingMult(dt, JsonReflectBridge.optFloat(dtJson, "stationKeepingMult", cfg.getStationKeepingMult(dt)));
                 }
@@ -1138,18 +1148,24 @@ public final class FactionFleetDoctrines {
         String currentSig = sigBuilder.toString();
         MemoryAPI mem = fleet.getMemoryWithoutUpdate();
         List<PermanentDivisionSpec> existingDivs = readNpcDivisionsFromMemory(mem);
+        NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
         if (fleet.getBattle() != null && (!existingDivs.isEmpty() || (mem != null && mem.contains(MEM_NPC_SIGNATURE_KEY)))) {
+            if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+                normalizePostAiWarFleetDivisionNames(existingDivs, mem);
+            }
             return existingDivs;
         }
         if (mem != null) {
             Object cachedSig = mem.get(MEM_NPC_SIGNATURE_KEY);
             if (cachedSig != null && currentSig.equals(cachedSig)) {
+                if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+                    normalizePostAiWarFleetDivisionNames(existingDivs, mem);
+                }
                 return existingDivs;
             }
         }
 
         FleetDoctrineConfig doctrine = getDoctrineForFleet(fleet);
-        NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
         String factionId = fleet.getFaction() != null ? fleet.getFaction().getId() : "independent";
 
         List<PermanentDivisionSpec> sorted;
@@ -1191,12 +1207,43 @@ public final class FactionFleetDoctrines {
             sorted = sortMembersByDoctrine(fleet, organizedSubset, doctrine, factionId, nomCat);
         }
 
+        if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+            normalizePostAiWarFleetDivisionNames(sorted, null);
+        }
         if (mem != null) {
             mem.set(MEM_NPC_SIGNATURE_KEY, currentSig);
             writeNpcDivisionsToMemory(mem, sorted);
             mem.set(MEM_NPC_INDEPENDENT_IDS_KEY, new ArrayList<>(knownIndependentIds));
         }
         return sorted;
+    }
+
+    private static void normalizePostAiWarFleetDivisionNames(
+            List<PermanentDivisionSpec> specs,
+            MemoryAPI optionalMemToPersist) {
+        if (specs == null || specs.isEmpty()) return;
+        Map<String, Integer> seqByTypeCode = new HashMap<>();
+        boolean changed = false;
+        for (int i = 0; i < specs.size(); i++) {
+            PermanentDivisionSpec spec = specs.get(i);
+            if (spec == null) continue;
+            String code = DivisionNomenclature.getPostAiWarOpForTypeCode(spec.archetype);
+            Integer prev = seqByTypeCode.get(code);
+            int seq = (prev != null ? prev : 0) + 1;
+            seqByTypeCode.put(code, seq);
+            String desired = DivisionNomenclature.formatPostAiWarOpForDivisionName(spec.archetype, seq);
+            if (!desired.equals(spec.name)) {
+                spec.name = desired;
+                changed = true;
+            }
+            FactionDivisionRecord rec = RECORD_BY_ID.get(spec.id);
+            if (rec != null && !desired.equals(rec.divisionName)) {
+                rec.divisionName = desired;
+            }
+        }
+        if (changed && optionalMemToPersist != null) {
+            writeNpcDivisionsToMemory(optionalMemToPersist, specs);
+        }
     }
 
     /**
@@ -2855,41 +2902,48 @@ public final class FactionFleetDoctrines {
             CampaignFleetAPI sourceFleet,
             int fallbackSeq,
             String suffix) {
-        String initial = (spec.name != null ? spec.name : "Division") + suffix;
-        if (battleGroup == null) return initial;
-        boolean collides = false;
-        for (DivisionState existing : battleGroup.divisions) {
-            if (existing != null && initial.equalsIgnoreCase(existing.displayName)) {
-                collides = true;
-                break;
+        NomenclatureCategory nomCat = (sourceFleet != null)
+                ? DivisionNomenclature.resolveCategoryForCampaignFleet(sourceFleet)
+                : (battleGroup != null && battleGroup.nomenclatureCategory != null
+                ? battleGroup.nomenclatureCategory
+                : NomenclatureCategory.HUMAN_NAVAL);
+        boolean legacyOrBlankPostAiWar = nomCat == NomenclatureCategory.POST_AI_WAR
+                && DivisionNomenclature.isLegacyPostAiWarUndesignatedName(spec.name);
+        String initial = (!legacyOrBlankPostAiWar && spec.name != null ? spec.name : "Division") + suffix;
+        if (battleGroup == null && !legacyOrBlankPostAiWar) return initial;
+        boolean collides = legacyOrBlankPostAiWar;
+        if (!collides && battleGroup != null) {
+            for (DivisionState existing : battleGroup.divisions) {
+                if (existing != null && initial.equalsIgnoreCase(existing.displayName)) {
+                    collides = true;
+                    break;
+                }
             }
         }
         if (!collides) return initial;
 
         String factionId = (sourceFleet != null && sourceFleet.getFaction() != null)
                 ? sourceFleet.getFaction().getId()
-                : battleGroup.factionId;
-        NomenclatureCategory nomCat = (sourceFleet != null)
-                ? DivisionNomenclature.resolveCategoryForCampaignFleet(sourceFleet)
-                : (battleGroup.nomenclatureCategory != null ? battleGroup.nomenclatureCategory : NomenclatureCategory.HUMAN_NAVAL);
+                : (battleGroup != null ? battleGroup.factionId : "remnant");
         PersonAPI cmdr = (members != null && !members.isEmpty() && members.get(0).ship != null)
                 ? members.get(0).ship.getCaptain()
                 : null;
-        int seq = Math.max(1, fallbackSeq);
-        while (seq < fallbackSeq + 128) {
+        int seq = (nomCat == NomenclatureCategory.POST_AI_WAR) ? 1 : Math.max(1, fallbackSeq);
+        int maxSeq = seq + 128;
+        while (seq < maxSeq) {
             long seed = (spec.id != null ? spec.id.hashCode() * 6364136223846793005L : 0L) + seq * 1442695040888963407L;
             String candidate = DivisionNomenclature.formatFactionDivisionName(
                     factionId, nomCat, spec.archetype, seq, cmdr, seed) + suffix;
             boolean taken = false;
-            for (DivisionState existing : battleGroup.divisions) {
-                if (existing != null && candidate.equalsIgnoreCase(existing.displayName)) {
-                    taken = true;
-                    break;
+            if (battleGroup != null) {
+                for (DivisionState existing : battleGroup.divisions) {
+                    if (existing != null && candidate.equalsIgnoreCase(existing.displayName)) {
+                        taken = true;
+                        break;
+                    }
                 }
             }
-            if (!taken
-                    || nomCat == NomenclatureCategory.POST_AI_WAR
-                    || nomCat == NomenclatureCategory.ABYSSAL_ERROR) {
+            if (!taken || nomCat == NomenclatureCategory.ABYSSAL_ERROR) {
                 return candidate;
             }
             seq++;

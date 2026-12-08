@@ -46,7 +46,7 @@ public class ShipCapabilityProfile {
 
     public final ShipAPI ship;
     public final HullSize hullSize;
-    public final float fpStrength;
+    public final float intrinsicTsfMass;
     public final float baseMaxSpeed;
     public final boolean isCarrier;
     public final boolean isBattlecarrier;
@@ -123,7 +123,7 @@ public class ShipCapabilityProfile {
     public ShipCapabilityProfile(ShipAPI ship) {
         this.ship = ship;
         this.hullSize = ship.getHullSize();
-        this.fpStrength = resolveShipFpStrength(ship);
+        this.intrinsicTsfMass = BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(ship);
         this.baseMaxSpeed = ship.getMaxSpeedWithoutBoost();
 
         ShipHullSpecAPI spec = ship.getHullSpec();
@@ -519,13 +519,13 @@ public class ShipCapabilityProfile {
     }
 
     /**
-     * Computes a ship's intrinsic physical TSF combat mass from real hull HP, armor DR,
-     * sustainable shield/phase EHP, weapon lethality, fighter wings, reach, and speed.
-     * Never reads Deployment Points (DP) or Fleet Points.
+     * Computes a ship's live TSFC combat power (Firepower x Space EHP x Time mobility/readiness).
+     * Zero reliance on Fleet Points or Deployment Points.
      */
-    public static float resolveShipFpStrength(ShipAPI ship) {
+    public static float resolveShipLiveTsfPower(ShipAPI ship) {
         if (ship == null) return 5f;
-        return BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(ship);
+        float live = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(ship);
+        return live > 0.5f ? live : BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(ship);
     }
 
     /**
@@ -583,9 +583,18 @@ public class ShipCapabilityProfile {
             armor += (size == HullSize.CAPITAL_SHIP ? 500f : (size == HullSize.CRUISER ? 400f : (size == HullSize.DESTROYER ? 300f : 150f)));
         }
 
-        float armorEhp = armor * 7.5f * (1.0f + armor / 550f);
         ShipHullSpecAPI.ShieldSpecAPI shSpec = safeGetShieldSpec(spec);
         ShieldAPI.ShieldType shType = safeGetDefenseType(spec);
+        boolean isCivHint = member.isCivilian()
+                || (spec.getHints() != null && (spec.getHints().contains(ShipTypeHints.CIVILIAN)
+                        || spec.getHints().contains(ShipTypeHints.FREIGHTER)
+                        || spec.getHints().contains(ShipTypeHints.TANKER)
+                        || spec.getHints().contains(ShipTypeHints.LINER)
+                        || spec.getHints().contains(ShipTypeHints.TRANSPORT)));
+        boolean isShieldlessWarship = (!isCivHint || isCombatFreighterHull(spec))
+                && (shSpec == null || shType == ShieldAPI.ShieldType.NONE);
+        float armorAndHullEhp = BattlefieldFirepowerEvaluator.computeFleetMemberArmorAndHullEhp(
+                size, hp, armor, stats, var, spec.getShipSystemId(), isShieldlessWarship);
         float shieldEhp = 0f;
         float wepDps = 0f;
         float wepFluxSec = 0f;
@@ -635,7 +644,7 @@ public class ShipCapabilityProfile {
             shieldEhp = maxFlux * (hasPhaseAnchor ? 1.45f : 1.15f);
         }
 
-        float totalEhp = hp + armorEhp + shieldEhp;
+        float totalEhp = armorAndHullEhp + shieldEhp;
         float wingEqDps = Math.max(0, bays) * 195f;
         float fpScore = (wepDps + wingEqDps) / 22.0f;
         float reachMod = Math.max(0.84f, Math.min(1.24f, 0.84f + avgRange / 3600.0f));
@@ -694,18 +703,28 @@ public class ShipCapabilityProfile {
             if (member.isFrigate()) return 5f;
             return defaultStrengthForHull(spec.getHullSize());
         }
-        float armorEhp = armor * 7.5f * (1.0f + armor / 550f);
+        com.fs.starfarer.api.combat.ShipVariantAPI var = member.getVariant();
+        if (var != null && var.hasHullMod("heavyarmor") && (stats == null || stats.getArmorBonus() == null)) {
+            HullSize sz = spec.getHullSize();
+            armor += (sz == HullSize.CAPITAL_SHIP ? 500f : (sz == HullSize.CRUISER ? 400f : (sz == HullSize.DESTROYER ? 300f : 150f)));
+        }
         ShipHullSpecAPI.ShieldSpecAPI shSpec = safeGetShieldSpec(spec);
         ShieldAPI.ShieldType shType = safeGetDefenseType(spec);
+        boolean isShieldlessWarship = (!member.isCivilian() || isCombatFreighterHull(spec))
+                && (shSpec == null || shType == ShieldAPI.ShieldType.NONE);
+        float armorAndHullEhp = BattlefieldFirepowerEvaluator.computeFleetMemberArmorAndHullEhp(
+                spec.getHullSize(), hp, armor, stats, var, spec.getShipSystemId(), isShieldlessWarship);
         float shieldEhp = 0f;
+        boolean hasHardenedShields = var != null && var.hasHullMod("hardenedshieldemitter");
+        boolean hasPhaseAnchor = var != null && var.hasHullMod("phase_anchor");
         if (shSpec != null && shType != ShieldAPI.ShieldType.NONE && shType != ShieldAPI.ShieldType.PHASE) {
-            float shEff = Math.max(0.18f, shSpec.getFluxPerDamageAbsorbed());
+            float shEff = Math.max(0.18f, shSpec.getFluxPerDamageAbsorbed() * (hasHardenedShields ? 0.80f : 1.0f));
             float arcFactor = Math.max(0.45f, Math.min(1.10f, 0.42f + 0.58f * (Math.max(30f, shSpec.getArc()) / 240f)));
             shieldEhp = (maxFlux * 0.85f / shEff) * arcFactor;
         } else if (shType == ShieldAPI.ShieldType.PHASE) {
-            shieldEhp = maxFlux * 1.15f;
+            shieldEhp = maxFlux * (hasPhaseAnchor ? 1.45f : 1.15f);
         }
-        float totalSurvEhp = hp + armorEhp * 1.15f + shieldEhp * 0.90f;
+        float totalSurvEhp = armorAndHullEhp * 1.12f + shieldEhp * 0.90f;
         float score = totalSurvEhp / 1850f;
         if (member.isCivilian() && !isCombatFreighterHull(spec)) {
             score *= 0.30f;
@@ -719,7 +738,7 @@ public class ShipCapabilityProfile {
     public static float computeCampaignFleetPhysicalMass(com.fs.starfarer.api.campaign.CampaignFleetAPI fleet) {
         if (fleet == null) return 0f;
         if (fleet.getFleetData() == null) {
-            return Math.max(0f, fleet.getFleetPoints());
+            return 0f;
         }
         List<com.fs.starfarer.api.fleet.FleetMemberAPI> members = fleet.getFleetData().getMembersListCopy();
         if (members == null || members.isEmpty()) {

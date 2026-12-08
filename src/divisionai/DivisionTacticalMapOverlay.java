@@ -1688,8 +1688,10 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         boolean useMiniSpritesForTsfc = anyTsfcVisible && DivisionAISettings.isTsfcMiniShipSpritesEnabled();
         syncRegularCommandSpritesVisibility(useMiniSpritesForTsfc);
 
-        // 3. Render Time, Space, Firepower, and Convergence map layers (when toggled ON) UNDER ship sprites & waypoints
+        // 3. Render C2, Time, Space, Firepower, and Convergence map layers (when toggled ON) UNDER ship sprites & waypoints
         float tsfcFade = fade * DivisionAISettings.getTsfcWarroomOpacityMult();
+        TsfcWarroomRenderer.renderC2OverlayScreenSpace(
+                engine, scale, offsetX, offsetY, fade, playerGroup, alliedAiGroup, false);
         TsfcWarroomRenderer.renderTimeSpaceAndConvergenceScreenSpace(
                 engine, scale, offsetX, offsetY, tsfcFade, playerGroup, alliedAiGroup, enemyGroup);
         TsfcWarroomRenderer.renderFirepowerRosesScreenSpace(
@@ -1740,6 +1742,11 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         // 5b. Render "Voidstrike #" labels anchored cleanly to their visible Strike Craft envelopes
         // (refreshed at top of render() in lockstep with Strike Craft Voidstrike envelopes)
         renderVoidstrikeLabels(playerFog, scale, offsetX, offsetY, fade, renderedPolys, strikeCraftPolys);
+
+        if (TsfcWarroomRenderer.isC2OverlayVisible()) {
+            TsfcWarroomRenderer.renderC2OverlayLabelsOnWarroom(
+                    engine, scale, offsetX, offsetY, fade, playerGroup, alliedAiGroup);
+        }
 
         long tAfterLabels = System.nanoTime();
 
@@ -2016,7 +2023,7 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
             ShipAPI bestVisFlag = hullMembers.get(0);
             float bestVisFp = -1f;
             for (ShipAPI vis : hullMembers) {
-                float fp = ShipCapabilityProfile.resolveShipFpStrength(vis);
+                float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(vis);
                 if (fp > bestVisFp) {
                     bestVisFp = fp;
                     bestVisFlag = vis;
@@ -5385,7 +5392,7 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
             if (alive.isEmpty()) continue;
             ShipAPI flag = resolveActiveFlagship(div, alive);
             if (flag == null || !isEligibleCommandMapShip(flag, playerFog)) continue;
-            float fp = ShipCapabilityProfile.resolveShipFpStrength(flag);
+            float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(flag);
             if (fp > bestFp) {
                 bestFp = fp;
                 bestFlag = flag;
@@ -6098,6 +6105,23 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                 subLabel.getPosition().setSize(subW + 10f, subH + 4f);
                 subLabel.getPosition().setLocation(cx - (subW * 0.5f), cy - 2f);
                 subLabel.render(fade * 0.88f);
+            }
+            if (TsfcWarroomRenderer.isC2OverlayVisible()) {
+                float nowC2 = (this.engine != null) ? this.engine.getTotalElapsedTime(false) : 0f;
+                String c2Tag = TsfcWarroomRenderer.buildDivisionC2StatusTag(div, rp.battleGroup, nowC2);
+                if (c2Tag != null && !c2Tag.isEmpty()) {
+                    String c2KeyOverride = "C2_SUB:" + div.id;
+                    String c2MapKey = getLabelMapKey(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
+                    LabelAPI c2Lbl = getOrCreateLabel(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
+                    if (c2Lbl != null) {
+                        c2Lbl.setColor(new Color(175, 245, 222, 240));
+                        float c2W = getCachedLabelWidth(c2MapKey, c2Lbl, c2Tag);
+                        float c2H = getCachedLabelHeight(c2MapKey, c2Lbl, c2Tag);
+                        c2Lbl.getPosition().setSize(c2W + 10f, c2H + 4f);
+                        c2Lbl.getPosition().setLocation(cx - (c2W * 0.5f), cy - 18f);
+                        c2Lbl.render(fade * 0.90f);
+                    }
+                }
             }
         }
     }
