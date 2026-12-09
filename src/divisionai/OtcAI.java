@@ -896,6 +896,117 @@ public class OtcAI {
     }
 
     /**
+     * Spec 01 C2-INV-21: Battle-line echelon anchor. Before main-body contact this is exactly
+     * {@link #computeMainBodyCentroid}. After contact it is the centre of the battle line itself: the Main Effort counts
+     * double and wing workers (flankers, envelopment, scouts) count only 0.20x, so divisions wrapping around the enemy
+     * in a U cannot drag the anchor into the enemy body. Also refreshes {@code group.echelonFrontGap}, the minimum
+     * distance the anchor keeps short of the enemy main-body CoG.
+     */
+    static Vector2f computeBattleLineEchelonAnchor(
+            CombatEngineAPI engine,
+            BattleGroupState group,
+            boolean postContact,
+            float now,
+            Vector2f out) {
+        Vector2f dst = (out != null) ? out : new Vector2f();
+        if (group == null) {
+            dst.set(0f, 0f);
+            return dst;
+        }
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        if (!postContact) {
+            computeMainBodyCentroid(group, dst);
+            group.echelonFrontGap = 1100f * rScale;
+            return dst;
+        }
+        float sumX = 0f;
+        float sumY = 0f;
+        float weightSum = 0f;
+        float rangeSum = 0f;
+        float rangeW = 0f;
+        for (int i = 0, n = group.divisions.size(); i < n; i++) {
+            DivisionState d = group.divisions.get(i);
+            if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+            if (d.archetype != null && (d.archetype.isCarrierArchetype() || d.archetype == DivisionArchetype.SERVICE_GROUP)) {
+                continue;
+            }
+            if (d == group.reserveDivision && !group.reserveCommitted) continue;
+            if (group.otcCommandedDivisionCount > 0
+                    && isDivisionUnderPlayerOverride(d)
+                    && !d.isAssaultObjectiveOrder()
+                    && DivisionUiWidgets.distance(d.centroid, group.otcTaskGroupCentroid) > 3000f) {
+                continue;
+            }
+            float w = Math.max(1f, d.getLiveTsfPower());
+            if (d.archetype != null && d.archetype.isHeavyLineArchetype()) {
+                w *= 1.5f;
+            }
+            if (d == group.mainEffortDivision) {
+                w *= 2.0f;
+            } else if (isWingWorkerForLineAnchor(d, now)) {
+                w *= 0.20f;
+            }
+            sumX += d.centroid.x * w;
+            sumY += d.centroid.y * w;
+            weightSum += w;
+            if (d.avgEngageRange > 250f) {
+                rangeSum += d.avgEngageRange * w;
+                rangeW += w;
+            }
+        }
+        if (weightSum > 0.5f) {
+            dst.set(sumX / weightSum, sumY / weightSum);
+        } else {
+            computeMainBodyCentroid(group, dst);
+        }
+        float lineRange = (rangeW > 0.5f) ? (rangeSum / rangeW) : (1100f * rScale);
+        group.echelonFrontGap = Math.max(800f * rScale, Math.min(1800f * rScale, lineRange * 0.80f));
+        return dst;
+    }
+
+    /** Spec 01 C2-INV-21: divisions working a wing (flank, envelopment, scouting) that must not pull the line anchor. */
+    public static boolean isWingWorkerForLineAnchor(DivisionState d, float now) {
+        if (d == null) return false;
+        if (d.currentIntent == DivisionModel.DivisionIntentType.WORK_FLANK) return true;
+        if (d.otcOrder != null && d.otcOrder.isActive(now) && d.otcOrder.type == DivisionModel.OtcOrderType.FLANK) {
+            return true;
+        }
+        DivisionMissionType m = DivisionCommanderAI.resolveActiveMission(d, now);
+        return m == DivisionMissionType.ENVELOPMENT
+                || m == DivisionMissionType.SCOUTING
+                || m == DivisionMissionType.ARMED_RECONNAISSANCE;
+    }
+
+    /**
+     * Spec 01 C2-INV-21: Front-side clamp. Pushes the battle-line anchor back along the echelon axis so it stays at
+     * least {@code echelonFrontGap} short of the last measured enemy main-body CoG (fresh for 3s), easing the push-back
+     * at no more than 450 u/s so FoW flickers in the enemy CoG never snap the frame.
+     */
+    private static void applyBattleLineFrontClamp(BattleGroupState g, float now, float ax, float ay) {
+        float dt = (g.echelonFrontClampTime > -100f) ? Math.max(0f, Math.min(1.0f, now - g.echelonFrontClampTime)) : 0.5f;
+        g.echelonFrontClampTime = now;
+        float targetOffset = 0f;
+        boolean cogFresh = g.mainBodyContactDeveloped
+                && g.echelonEnemyCogTime > -100f
+                && (now - g.echelonEnemyCogTime) <= 3.0f;
+        if (cogFresh && g.echelonFrontGap > 1f) {
+            float gap = (g.echelonEnemyCog.x - g.echelonAnchor.x) * ax + (g.echelonEnemyCog.y - g.echelonAnchor.y) * ay;
+            if (gap < g.echelonFrontGap) {
+                targetOffset = Math.min(g.echelonFrontGap * 2.5f, g.echelonFrontGap - gap);
+            }
+        }
+        float maxStep = 450f * dt;
+        float delta = targetOffset - g.echelonFrontClampOffset;
+        g.echelonFrontClampOffset += Math.max(-maxStep, Math.min(maxStep, delta));
+        if (g.echelonFrontClampOffset > 0.5f) {
+            g.echelonAnchor.x -= ax * g.echelonFrontClampOffset;
+            g.echelonAnchor.y -= ay * g.echelonFrontClampOffset;
+        } else {
+            g.echelonFrontClampOffset = Math.max(0f, g.echelonFrontClampOffset);
+        }
+    }
+
+    /**
      * Updates the OTC's 2D Oriented Fleet Echelon Coordinate Frame (VAN / CENTER / REAR spatial bands)
      * anchored at {@link #computeMainBodyCentroid(BattleGroupState, Vector2f)} and aligned orthogonal to the
      * fleet's primary threat axis, plus persistent per-band lateral lanes ({@code div.echelonLateralOffset})
@@ -903,6 +1014,12 @@ public class OtcAI {
      * instead of funneling into a single centerline clump.
      */
     private static final float[] SCRATCH_ECH_AXIS = new float[2];
+    /** Spec 01 C2-INV-21: pre-allocated flood-fill scratch for connected flank-lobe extraction (32 x 32 grid). */
+    private static final int[] SCRATCH_LOBE_QUEUE = new int[DivisionModel.OtcTsfcBattleZoneField.GRID_N * DivisionModel.OtcTsfcBattleZoneField.GRID_N];
+    private static final boolean[] SCRATCH_LOBE_VISITED = new boolean[DivisionModel.OtcTsfcBattleZoneField.GRID_N * DivisionModel.OtcTsfcBattleZoneField.GRID_N];
+    /** Spec 01 C2-INV-21: enemy main-body CoG from the last computeStabilizedOperationalThreatAxis call: x, y, valid. */
+    private static final float[] SCRATCH_ECH_ENEMY_COG = new float[3];
+    private static final Vector2f SCRATCH_ECH_PREV_ANCHOR = new Vector2f();
 
     /**
      * Computes a stabilized operational threat axis anchored on the TSFC-weighted visible Enemy Main Body Center of
@@ -919,6 +1036,7 @@ public class OtcAI {
         float fwdY = getBattleGroupForwardDirY(myGroup);
         outAxis[0] = 0f;
         outAxis[1] = fwdY;
+        SCRATCH_ECH_ENEMY_COG[2] = 0f;
         if (myGroup == null || origin == null) return false;
 
         float sumEx = 0f;
@@ -975,6 +1093,9 @@ public class OtcAI {
         }
 
         if (sumW <= 0.5f) return false;
+        SCRATCH_ECH_ENEMY_COG[0] = sumEx / sumW;
+        SCRATCH_ECH_ENEMY_COG[1] = sumEy / sumW;
+        SCRATCH_ECH_ENEMY_COG[2] = 1f;
         float tx = (sumEx / sumW) - origin.x;
         float ty = (sumEy / sumW) - origin.y;
         float len = (float) Math.sqrt(tx * tx + ty * ty);
@@ -1009,7 +1130,12 @@ public class OtcAI {
             float now) {
         if (myGroup == null) return;
 
-        computeMainBodyCentroid(myGroup, myGroup.echelonAnchor);
+        // Spec 01 C2-INV-21: after main-body contact, anchor the frame on the battle line (not the whole fleet's mean,
+        // which lands inside the enemy once the wings wrap around it) and measure the threat axis from the previous,
+        // already-clamped anchor so a wrapped raw centroid cannot swing the frame sideways.
+        boolean lineAnchorPostContact = myGroup.mainBodyContactDeveloped && myGroup.echelonFrameInitialized;
+        SCRATCH_ECH_PREV_ANCHOR.set(myGroup.echelonAnchor);
+        computeBattleLineEchelonAnchor(engine, myGroup, lineAnchorPostContact, now, myGroup.echelonAnchor);
         updateContactDevelopmentAndGuideSpeed(engine, myGroup, enemyGroup, now);
 
         float desX = myGroup.echelonFrameInitialized ? myGroup.echelonAxisX : 0f;
@@ -1021,8 +1147,14 @@ public class OtcAI {
                 || isPursuitBattle(engine, myGroup)
                 || myGroup.divisions.size() <= 2;
         if (enemyGroup != null) {
-            if (allowThreatAxisRotation
-                    && computeStabilizedOperationalThreatAxis(engine, myGroup, enemyGroup, myGroup.echelonAnchor, SCRATCH_ECH_AXIS)) {
+            Vector2f axisOrigin = lineAnchorPostContact ? SCRATCH_ECH_PREV_ANCHOR : myGroup.echelonAnchor;
+            boolean axisOk = allowThreatAxisRotation
+                    && computeStabilizedOperationalThreatAxis(engine, myGroup, enemyGroup, axisOrigin, SCRATCH_ECH_AXIS);
+            if (allowThreatAxisRotation && SCRATCH_ECH_ENEMY_COG[2] > 0.5f) {
+                myGroup.echelonEnemyCog.set(SCRATCH_ECH_ENEMY_COG[0], SCRATCH_ECH_ENEMY_COG[1]);
+                myGroup.echelonEnemyCogTime = now;
+            }
+            if (axisOk) {
                 desX = SCRATCH_ECH_AXIS[0];
                 desY = SCRATCH_ECH_AXIS[1];
             } else if (!allowThreatAxisRotation) {
@@ -1057,6 +1189,12 @@ public class OtcAI {
         float ay = myGroup.echelonAxisY;
         float px = ay;
         float py = -ax;
+        if (lineAnchorPostContact) {
+            applyBattleLineFrontClamp(myGroup, now, ax, ay);
+        } else {
+            myGroup.echelonFrontClampOffset = 0f;
+            myGroup.echelonFrontClampTime = now;
+        }
 
         float iScale = Math.max(
                 CombatPhysicsProfile.getGlobalDivisionIntervalMult(),
@@ -1387,6 +1525,7 @@ public class OtcAI {
     private static final boolean[] SCRATCH_BZ_IS_ALLY = new boolean[MAX_BZ_DIVS];
     private static final boolean[] SCRATCH_BZ_IS_FAST = new boolean[MAX_BZ_DIVS];
     private static final boolean[] SCRATCH_BZ_NEEDS_SCREEN = new boolean[MAX_BZ_DIVS];
+    private static final boolean[] SCRATCH_BZ_IS_FWD_SCREEN = new boolean[MAX_BZ_DIVS];
 
     private static final float[] SCRATCH_BZ_EX = new float[MAX_BZ_DIVS];
     private static final float[] SCRATCH_BZ_EY = new float[MAX_BZ_DIVS];
@@ -1581,6 +1720,14 @@ public class OtcAI {
                         || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.INNER_EXPLOITATION
                         || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON;
                 SCRATCH_BZ_NEEDS_SCREEN[fCount] = isCarrierOrStandoff;
+                DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
+                SCRATCH_BZ_IS_FWD_SCREEN[fCount] = !isAlly
+                        && d != myGroup.mainEffortDivision
+                        && !isCarrierOrStandoff
+                        && (dMis == DivisionMissionType.SCREEN
+                                || dMis == DivisionMissionType.SCOUTING
+                                || dMis == DivisionMissionType.ARMED_RECONNAISSANCE
+                                || d.lineStation == PermanentDivisionManager.LineStation.VAN);
                 fCount++;
 
                 fCogX += cx * tsf;
@@ -1652,6 +1799,7 @@ public class OtcAI {
 
         // 3. Formation-Independent Operational Axis: [(Own + Allied) CoG -> Visible Enemy Main Body CoG],
         // preserving anti-scout-stabilized axis before main-body contact develops when unspotted reserves dominate.
+        boolean bzLineFrame = myGroup.mainBodyContactDeveloped && myGroup.echelonFrameInitialized;
         float ax = 0f;
         float ay = (myGroup.side == 0) ? 1f : -1f;
         if (eWeightSum > 1f) {
@@ -1663,22 +1811,72 @@ public class OtcAI {
             ax = myGroup.echelonAxisX;
             ay = myGroup.echelonAxisY;
         } else if (eCount > 0 && eWeightSum > 1f) {
-            float dx = eCogX - anvilCogX;
-            float dy = eCogY - anvilCogY;
+            // Spec 01 C2-INV-21: after contact, measure from the battle-line anchor (kept on our side of the enemy) rather
+            // than the anvil CoG, which sits inside the enemy once the line wraps around it.
+            float axOrgX = bzLineFrame ? myGroup.echelonAnchor.x : anvilCogX;
+            float axOrgY = bzLineFrame ? myGroup.echelonAnchor.y : anvilCogY;
+            float dx = eCogX - axOrgX;
+            float dy = eCogY - axOrgY;
             float dLen = (float) Math.sqrt(dx * dx + dy * dy);
             if (dLen > 80f) {
                 ax = dx / dLen;
                 ay = dy / dLen;
+            } else if (bzLineFrame && myGroup.battleZoneAxisInitialized) {
+                ax = myGroup.battleZoneAxisX;
+                ay = myGroup.battleZoneAxisY;
             }
         } else if (myGroup.echelonFrameInitialized) {
             ax = myGroup.echelonAxisX;
             ay = myGroup.echelonAxisY;
         }
+        // Spec 01 C2-INV-21: the post-contact frame turns at most 25 deg/s, so it never flips on a wrapped fleet.
+        // (Time going backwards or a stale frame >3s old snaps instead, as in isolated scenario re-evaluations.)
+        if (bzLineFrame && myGroup.battleZoneAxisInitialized) {
+            float bzDt = now - myGroup.battleZoneAxisLastTime;
+            if (bzDt > 0.001f && bzDt <= 3.0f) {
+                float curDeg = CombatPhysicsProfile.fastAtan2Deg(myGroup.battleZoneAxisY, myGroup.battleZoneAxisX);
+                float desDeg = CombatPhysicsProfile.fastAtan2Deg(ay, ax);
+                float diff = desDeg - curDeg;
+                while (diff > 180f) diff -= 360f;
+                while (diff < -180f) diff += 360f;
+                float maxStep = 25.0f * bzDt;
+                float nextDeg = curDeg + Math.max(-maxStep, Math.min(maxStep, diff));
+                ax = CombatPhysicsProfile.fastCosDeg(nextDeg);
+                ay = CombatPhysicsProfile.fastSinDeg(nextDeg);
+            } else if (bzDt <= 0.001f && bzDt > -0.001f) {
+                ax = myGroup.battleZoneAxisX;
+                ay = myGroup.battleZoneAxisY;
+            }
+        }
+        myGroup.battleZoneAxisX = ax;
+        myGroup.battleZoneAxisY = ay;
+        myGroup.battleZoneAxisInitialized = true;
+        myGroup.battleZoneAxisLastTime = now;
         // Convention matching 2D echelon frame: px = ay, py = -ax -> u < 0 is Port (left), u > 0 is Starboard (right)
         float px = ay;
         float py = -ax;
         float ox = myGroup.echelonFrameInitialized ? myGroup.echelonAnchor.x : anvilCogX;
         float oy = myGroup.echelonFrameInitialized ? myGroup.echelonAnchor.y : anvilCogY;
+        // Spec 01 C2-INV-21: one centreline for every port/starboard decision after contact (anchor -> enemy CoG).
+        float latOx = bzLineFrame ? ox : anvilCogX;
+        float latOy = bzLineFrame ? oy : anvilCogY;
+        // Enemy body lateral reach on each side of the centreline (significant visible enemy divisions only).
+        float enemyHalfPort = 400f * rScale;
+        float enemyHalfStbd = 400f * rScale;
+        if (bzLineFrame && eCount > 0) {
+            float maxETsf = 0f;
+            for (int ei = 0; ei < eCount; ei++) {
+                if (SCRATCH_BZ_ETSF[ei] > maxETsf) maxETsf = SCRATCH_BZ_ETSF[ei];
+            }
+            for (int ei = 0; ei < eCount; ei++) {
+                if (SCRATCH_BZ_ETSF[ei] < maxETsf * 0.12f) continue;
+                float eu = (SCRATCH_BZ_EX[ei] - latOx) * px + (SCRATCH_BZ_EY[ei] - latOy) * py;
+                if (-eu > enemyHalfPort) enemyHalfPort = -eu;
+                if (eu > enemyHalfStbd) enemyHalfStbd = eu;
+            }
+            enemyHalfPort += 250f * rScale;
+            enemyHalfStbd += 250f * rScale;
+        }
 
         float pad = 2150f * rScale;
         boxMinX -= pad;
@@ -1705,28 +1903,34 @@ public class OtcAI {
             boxMaxY = Math.min(halfH, Math.max(boxMinY + 1600f, boxMaxY));
         }
 
-        // 4. Identify dynamic STRIKE_KILL_BOX focal target (StrikePlan or outbound Voidstrike)
+        // 4. Identify dynamic STRIKE_KILL_BOX ("KILLZONE") focal target strictly from OTC multi-division synchronized
+        //    strikes (StrikePlan or Stage-2 sprung Feigned Retreat trap), using smoothed anchor coordinates so the
+        //    Killzone never hops across routine solo-carrier sorties or snaps 600u on single-ship FoW flickers.
         DivisionState killBoxTarget = null;
+        Vector2f lockedKbAnchor = null;
         if (myGroup.strikePlan != null && myGroup.strikePlan.target != null
                 && myGroup.strikePlan.target.isCombatEffective()
                 && isDivisionVisibleToSide(engine, myGroup.side, myGroup.strikePlan.target)) {
             killBoxTarget = myGroup.strikePlan.target;
-        } else {
-            for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
-                DivisionState d = myGroup.divisions.get(i);
-                if (d != null && d.isCombatEffective() && !d.voidstrikeEgressActive
-                        && (d.voidstrikeStage == 2 || d.activeVoidstrikeSortieNumber > 0)) {
-                    DivisionState vt = d.getEffectiveStrikeCraftTargetEnemyDivision();
-                    if (vt != null && vt.isCombatEffective() && isDivisionVisibleToSide(engine, myGroup.side, vt)) {
-                        killBoxTarget = vt;
-                        break;
-                    }
-                }
+            Vector2f rawKb = getVisibleCentroidForSide(engine, myGroup.side, killBoxTarget);
+            if (rawKb != null) {
+                myGroup.strikePlan.updateSmoothedAnchor(rawKb);
             }
+            if (myGroup.strikePlan.anchorInitialized) {
+                lockedKbAnchor = myGroup.strikePlan.anchorPos;
+            }
+        } else if (myGroup.fleetFeignedRetreatActive
+                && myGroup.fleetFeignedRetreatStage == 2
+                && myGroup.feignedRetreatTargetEnemy != null
+                && myGroup.feignedRetreatTargetEnemy.isCombatEffective()
+                && isDivisionVisibleToSide(engine, myGroup.side, myGroup.feignedRetreatTargetEnemy)) {
+            killBoxTarget = myGroup.feignedRetreatTargetEnemy;
         }
         float kbX = 0f, kbY = 0f, kbRad = 0f;
         if (killBoxTarget != null) {
-            Vector2f kbPos = getVisibleCentroidForSide(engine, myGroup.side, killBoxTarget);
+            Vector2f kbPos = lockedKbAnchor != null
+                    ? lockedKbAnchor
+                    : getVisibleCentroidForSide(engine, myGroup.side, killBoxTarget);
             if (kbPos != null) {
                 kbX = kbPos.x;
                 kbY = kbPos.y;
@@ -1815,6 +2019,7 @@ public class OtcAI {
                 float ownFastTimeReach = 0f;
                 float anvilLee = 0f;
                 float screenAssetPull = 0f;
+                float fwdUnitEnvelope = 0f;
 
                 for (int fi = 0; fi < fCount; fi++) {
                     float dx = wx - SCRATCH_BZ_FX[fi];
@@ -1861,6 +2066,21 @@ public class OtcAI {
                             }
                         }
                     }
+                    // Pre-contact Forward Screen / Recon envelope anchored to REAL forward screen/scout/vanguard units
+                    // (never a synthetic empty slab glued 1,420u ahead of the battleships when scouts fly far forward!)
+                    if (preContactPlumes && SCRATCH_BZ_IS_FWD_SCREEN[fi]) {
+                        float sUnitFromMain = (SCRATCH_BZ_FX[fi] - anvilCogX) * ax + (SCRATCH_BZ_FY[fi] - anvilCogY) * ay;
+                        if (sUnitFromMain > 160f * rScale) {
+                            float fdx = wx - (SCRATCH_BZ_FX[fi] + ax * 240f * rScale);
+                            float fdy = wy - (SCRATCH_BZ_FY[fi] + ay * 240f * rScale);
+                            float fd2 = fdx * fdx + fdy * fdy;
+                            float fwdRad = Math.max(820f * rScale, gunR * 1.15f);
+                            if (fd2 < fwdRad * fwdRad) {
+                                float fd = (float) Math.sqrt(fd2);
+                                fwdUnitEnvelope = Math.max(fwdUnitEnvelope, 0.72f * (1.0f - fd / fwdRad));
+                            }
+                        }
+                    }
                 }
 
                 // FoW-visible Enemy TSFC field superposition at (wx, wy)
@@ -1900,12 +2120,24 @@ public class OtcAI {
                             if (flankAspect > 0.42f && ringK > 0f) {
                                 float seamMag = SCRATCH_BZ_ETSF[ei] * SCRATCH_BZ_ESEAM_W[ei] * ringK * Math.min(1.25f, flankAspect);
                                 // Classify Port vs Starboard relative to overall operational frame & local enemy shoulder
-                                float globalU = (wx - anvilCogX) * px + (wy - anvilCogY) * py;
-                                if (uRelE < -0.18f || (uRelE <= 0.15f && globalU < -120f)) {
-                                    enemyPortShoulder += seamMag;
-                                }
-                                if (uRelE > 0.18f || (uRelE >= -0.15f && globalU > 120f)) {
-                                    enemyStbdShoulder += seamMag;
+                                float globalU = (wx - latOx) * px + (wy - latOy) * py;
+                                if (bzLineFrame) {
+                                    // Spec 01 C2-INV-21: side-locked to the centreline, outer shoulders only, weighted
+                                    // toward the enemy body's lateral extremities so port and starboard can never cross.
+                                    if (globalU < 0f && uRelE <= 0.15f) {
+                                        float outer = Math.min(1f, -globalU / Math.max(300f, enemyHalfPort));
+                                        enemyPortShoulder += seamMag * (0.45f + 0.55f * outer);
+                                    } else if (globalU > 0f && uRelE >= -0.15f) {
+                                        float outer = Math.min(1f, globalU / Math.max(300f, enemyHalfStbd));
+                                        enemyStbdShoulder += seamMag * (0.45f + 0.55f * outer);
+                                    }
+                                } else {
+                                    if (uRelE < -0.18f || (uRelE <= 0.15f && globalU < -120f)) {
+                                        enemyPortShoulder += seamMag;
+                                    }
+                                    if (uRelE > 0.18f || (uRelE >= -0.15f && globalU > 120f)) {
+                                        enemyStbdShoulder += seamMag;
+                                    }
                                 }
                             }
                         }
@@ -1952,7 +2184,15 @@ public class OtcAI {
                 // Channel 2 & 3: Port / Starboard Exploitation Seam Lobes (Time_own ∩ Enemy_Shoulder \ Cordon \ Allied_Saturation)
                 float timeAccess = Math.min(1.25f, 0.42f + (ownFastTimeReach + ownSpaceFp * 0.32f) / normTsfRef);
                 float allySatDiscount = 1.0f / (1.0f + (allySpaceFp / Math.max(12f, normTsfRef)) * 1.65f);
-                float cordonKeep = (1.0f - enemyCrossfireOverlap) * (1.0f - 0.65f * gatePenalty);
+                float seamOverlap = enemyCrossfireOverlap;
+                if (bzLineFrame) {
+                    float cellU = (wx - latOx) * px + (wy - latOy) * py;
+                    if (cellU < -enemyHalfPort || cellU > enemyHalfStbd) {
+                        // Spec 01 C2-INV-21: beyond the enemy body's lateral edge a contested flank stays a real flank.
+                        seamOverlap = Math.min(0.30f, seamOverlap);
+                    }
+                }
+                float cordonKeep = (1.0f - seamOverlap) * (1.0f - 0.65f * gatePenalty);
 
                 float portVal = 0f;
                 float stbdVal = 0f;
@@ -1978,18 +2218,13 @@ public class OtcAI {
                 portVal = Math.max(0f, Math.min(1f, portVal));
                 stbdVal = Math.max(0f, Math.min(1f, stbdVal));
 
-                // Channel 4: Screen / Interdiction Lens (threat chord into Carriers/Adrift) OR Opening Recon Haze
+                // Channel 4: Forward Screen / Interdiction Lens (threat chord into Carriers/Adrift) OR live pre-contact Forward Units
                 float screenVal = 0f;
                 if (screenAssetPull > 0.5f && enemyFastThreat > 0.5f) {
                     screenVal = ((float) Math.sqrt(screenAssetPull * enemyFastThreat) / (normTsfRef * 0.72f));
                 }
-                if (preContactPlumes || myGroup.unspottedEnemyReserveDemandTsf > (fWeightSum * 0.42f)) {
-                    float reconShare = preContactPlumes ? 0.66f : 0.36f;
-                    float ksR = 1.0f - Math.abs(sGlobal - 1420f * rScale) / (860f * rScale);
-                    float kuR = 1.0f - Math.abs(uGlobal) / (hwPlume * 0.95f);
-                    if (ksR > 0f && kuR > 0f) {
-                        screenVal = Math.max(screenVal, reconShare * ksR * kuR);
-                    }
+                if (preContactPlumes && fwdUnitEnvelope > 0.01f) {
+                    screenVal = Math.max(screenVal, fwdUnitEnvelope);
                 }
                 screenVal = Math.max(0f, Math.min(1f, screenVal));
 
@@ -2044,11 +2279,11 @@ public class OtcAI {
 
         // 6. Extract Watershed Lobe Moments (active / dissolve lifecycle with hysteresis, peakPoint, weighted center, radius, s/u bounds)
         if (field != null) {
-            extractBattleZoneLobeFromField(field, field.clashField, maxClash, 0.16f, ox, oy, ax, ay, px, py, now, eCount > 0, zAnvil);
-            extractBattleZoneLobeFromField(field, field.seamPortField, maxPort, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, zPort);
-            extractBattleZoneLobeFromField(field, field.seamStbdField, maxStbd, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, zStbd);
-            extractBattleZoneLobeFromField(field, field.screenField, maxScreen, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, zVan);
-            extractBattleZoneLobeFromField(field, field.sanctuaryField, maxSanc, 0.15f, ox, oy, ax, ay, px, py, now, eCount > 0, zRear);
+            extractBattleZoneLobeFromField(field, field.clashField, maxClash, 0.16f, ox, oy, ax, ay, px, py, now, eCount > 0, false, zAnvil);
+            extractBattleZoneLobeFromField(field, field.seamPortField, maxPort, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, bzLineFrame, zPort);
+            extractBattleZoneLobeFromField(field, field.seamStbdField, maxStbd, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, bzLineFrame, zStbd);
+            extractBattleZoneLobeFromField(field, field.screenField, maxScreen, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, false, zVan);
+            extractBattleZoneLobeFromField(field, field.sanctuaryField, maxSanc, 0.15f, ox, oy, ax, ay, px, py, now, eCount > 0, false, zRear);
         }
         // Always ensure at least CENTER_ANVIL and REAR_SANCTUARY have valid fallback anchors if field was ultra-sparse
         if (!zAnvil.active) {
@@ -2087,8 +2322,8 @@ public class OtcAI {
                 Vector2f ep = getVisibleCentroidForSide(engine, myGroup.side, ed);
                 if (ep == null) continue;
                 float visTsf = getVisibleTsfPowerForSide(engine, myGroup.side, ed) * Math.max(0.30f, ed.combatThreatWeight);
-                float relX = ep.x - anvilCogX;
-                float relY = ep.y - anvilCogY;
+                float relX = ep.x - latOx;
+                float relY = ep.y - latOy;
                 float s = relX * ax + relY * ay;
                 float u = relX * px + relY * py;
                 float seamVal = (ed.isWeakPoint ? 24f : 0f) + Math.max(0f, 1.0f - ed.crossfireCordonIndex) * 14f;
@@ -2149,7 +2384,7 @@ public class OtcAI {
                 DivisionState ad = allyGroup.divisions.get(i);
                 if (ad == null || !ad.isCombatEffective() || ad.centroid == null) continue;
                 DivisionModel.OtcBattleZoneType aZone = classifyPointObservedBattleZone(
-                        field, ad.centroid.x, ad.centroid.y, anvilCogX, anvilCogY, ax, ay, px, py, rScale, zVan, zPort, zStbd);
+                        field, ad.centroid.x, ad.centroid.y, latOx, latOy, ax, ay, px, py, rScale, zVan, zPort, zStbd);
                 myGroup.battleZones[aZone.ordinal()].alliedTsfSupply += Math.max(0f, ad.getLiveTsfPower());
             }
         }
@@ -2161,9 +2396,9 @@ public class OtcAI {
             if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
 
             d.observedBattleZone = classifyPointObservedBattleZone(
-                    field, d.centroid.x, d.centroid.y, anvilCogX, anvilCogY, ax, ay, px, py, rScale, zVan, zPort, zStbd);
+                    field, d.centroid.x, d.centroid.y, latOx, latOy, ax, ay, px, py, rScale, zVan, zPort, zStbd);
 
-            float u = (d.centroid.x - anvilCogX) * px + (d.centroid.y - anvilCogY) * py;
+            float u = (d.centroid.x - latOx) * px + (d.centroid.y - latOy) * py;
             PermanentDivisionManager.LineStation lst = (d.lineStation != null)
                     ? d.lineStation
                     : PermanentDivisionManager.LineStation.CENTER;
@@ -2226,6 +2461,7 @@ public class OtcAI {
             float px, float py,
             float now,
             boolean hasVisibleEnemies,
+            boolean connectedFromPeak,
             DivisionModel.OtcBattleZone outZone) {
         float effThresh = (hasVisibleEnemies && outZone.lastActiveTime > -50f && (now - outZone.lastActiveTime) <= 2.75f)
                 ? (activeThreshold * 0.72f)
@@ -2236,13 +2472,66 @@ public class OtcAI {
             return;
         }
         final int N = DivisionModel.OtcTsfcBattleZoneField.GRID_N;
-        float cut = Math.max(effThresh * 0.85f, maxVal * 0.34f);
+        float cut = Math.max(effThresh * 0.85f, maxVal * (connectedFromPeak ? 0.24f : 0.34f));
         float wSum = 0f, wxSum = 0f, wySum = 0f;
         float bestV = -1f, bestX = ox, bestY = oy;
         float minS = Float.MAX_VALUE, maxS = -Float.MAX_VALUE;
         float minU = Float.MAX_VALUE, maxU = -Float.MAX_VALUE;
 
-        for (int gy = 0; gy < N; gy++) {
+        if (connectedFromPeak) {
+            // Spec 01 C2-INV-21: one flank = one connected region grown from its peak cell (4-neighbour flood fill on
+            // pre-allocated scratch), so separate shoulder fragments are never averaged into a centre between them.
+            int peakIdx = -1;
+            float peakV = -1f;
+            for (int i = 0, nCells = N * N; i < nCells; i++) {
+                if (arr[i] > peakV) {
+                    peakV = arr[i];
+                    peakIdx = i;
+                }
+            }
+            if (peakIdx >= 0 && peakV >= cut) {
+                java.util.Arrays.fill(SCRATCH_LOBE_VISITED, false);
+                int head = 0;
+                int tail = 0;
+                SCRATCH_LOBE_QUEUE[tail++] = peakIdx;
+                SCRATCH_LOBE_VISITED[peakIdx] = true;
+                while (head < tail) {
+                    int idx = SCRATCH_LOBE_QUEUE[head++];
+                    int gx = idx % N;
+                    int gy = idx / N;
+                    float v = arr[idx];
+                    float wx = field.minX + gx * field.stepX;
+                    float wy = field.minY + gy * field.stepY;
+                    float w = v * v;
+                    wSum += w;
+                    wxSum += wx * w;
+                    wySum += wy * w;
+                    if (v > bestV) {
+                        bestV = v;
+                        bestX = wx;
+                        bestY = wy;
+                    }
+                    float relX = wx - ox;
+                    float relY = wy - oy;
+                    float s = relX * ax + relY * ay;
+                    float u = relX * px + relY * py;
+                    if (s < minS) minS = s;
+                    if (s > maxS) maxS = s;
+                    if (u < minU) minU = u;
+                    if (u > maxU) maxU = u;
+                    for (int k = 0; k < 4; k++) {
+                        int nx = gx + ((k == 0) ? 1 : (k == 1) ? -1 : 0);
+                        int ny = gy + ((k == 2) ? 1 : (k == 3) ? -1 : 0);
+                        if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
+                        int nIdx = ny * N + nx;
+                        if (SCRATCH_LOBE_VISITED[nIdx] || arr[nIdx] < cut) continue;
+                        SCRATCH_LOBE_VISITED[nIdx] = true;
+                        SCRATCH_LOBE_QUEUE[tail++] = nIdx;
+                    }
+                }
+            }
+        }
+        for (int gy = 0; gy < N && !connectedFromPeak; gy++) {
             float wy = field.minY + gy * field.stepY;
             int rowOff = gy * N;
             for (int gx = 0; gx < N; gx++) {
@@ -3488,6 +3777,8 @@ public class OtcAI {
     private static final float[] SCRATCH_WP_INFP = new float[3];
     private static final float[] SCRATCH_WP_FLUXW = new float[3];
     private static final float[] SCRATCH_WP_LFRW = new float[3];
+    private static final float[] SCRATCH_WP_EDEM = new float[3];
+    private static final int[] SCRATCH_WP_CNT = new int[3];
     private static final Vector2f SCRATCH_WP_FOCUS = new Vector2f();
 
     public static void evaluateOperationalGeometryAndPrimitives(
@@ -3528,6 +3819,13 @@ public class OtcAI {
         myGroup.activeOperationalGeometry = DivisionModel.OtcOperationalGeometry.DRESSED_BATTLELINE;
         myGroup.crushedWingSide = 0;
         myGroup.wolfpackCellCount = 0;
+        for (int c = 0; c < 3; c++) {
+            myGroup.wolfpackCellLure[c] = false;
+            myGroup.wolfpackCellTsfSupply[c] = 0f;
+            myGroup.wolfpackCellEnemyDemand[c] = 0f;
+            myGroup.wolfpackCellAvgFlux[c] = 0f;
+            myGroup.wolfpackCellDivCount[c] = 0;
+        }
         myGroup.carrierGuideOrbitActive = false;
         myGroup.carrierBreakwaterRadius = 0f;
 
@@ -3651,6 +3949,8 @@ public class OtcAI {
                 SCRATCH_WP_INFP[c] = 0f;
                 SCRATCH_WP_FLUXW[c] = 0f;
                 SCRATCH_WP_LFRW[c] = 0f;
+                SCRATCH_WP_EDEM[c] = 0f;
+                SCRATCH_WP_CNT[c] = 0;
             }
 
             for (int i = 0; i < surfCount; i++) {
@@ -3664,18 +3964,29 @@ public class OtcAI {
                 SCRATCH_WP_INFP[cIdx] += d.incomingInRangeFirepower + d.localEnemyStrength * 0.55f;
                 SCRATCH_WP_FLUXW[cIdx] += d.avgFluxLevel * m;
                 SCRATCH_WP_LFRW[cIdx] += d.localForceRatio * m;
+                float divEnemyDemand = (d.localEnemyStrength > 1f)
+                        ? d.localEnemyStrength
+                        : (d.incomingInRangeFirepower > 4f && d.localForceRatio > 0.05f && d.localForceRatio < 4.5f
+                                ? (m / Math.max(0.25f, d.localForceRatio))
+                                : 0f);
+                SCRATCH_WP_EDEM[cIdx] = Math.max(SCRATCH_WP_EDEM[cIdx], divEnemyDemand) + divEnemyDemand * 0.28f;
+                SCRATCH_WP_CNT[cIdx]++;
             }
 
             int pressuredCell = -1;
             float worstPressure = 0f;
             for (int c = 0; c < cellCount; c++) {
                 myGroup.wolfpackCellLure[c] = false;
+                myGroup.wolfpackCellTsfSupply[c] = SCRATCH_WP_MASS[c];
+                myGroup.wolfpackCellEnemyDemand[c] = SCRATCH_WP_EDEM[c] > 0f ? (SCRATCH_WP_EDEM[c] / 1.28f) : 0f;
+                myGroup.wolfpackCellDivCount[c] = SCRATCH_WP_CNT[c];
                 if (SCRATCH_WP_MASS[c] > 0.5f) {
                     myGroup.wolfpackCellCentroids[c].set(
                             SCRATCH_WP_WX[c] / SCRATCH_WP_MASS[c],
                             SCRATCH_WP_WY[c] / SCRATCH_WP_MASS[c]);
                     float avgFl = SCRATCH_WP_FLUXW[c] / SCRATCH_WP_MASS[c];
                     float avgLfr = SCRATCH_WP_LFRW[c] / SCRATCH_WP_MASS[c];
+                    myGroup.wolfpackCellAvgFlux[c] = avgFl;
                     if (SCRATCH_WP_INFP[c] > 18f && (avgFl >= 0.32f || avgLfr < 0.98f)) {
                         float pScore = SCRATCH_WP_INFP[c] * (1.0f + avgFl);
                         if (pScore > worstPressure) {

@@ -5,6 +5,7 @@
   "#_comment_division_schemes": "Doctrinal division-organization flags: separatesBattlecarriers (if false, e.g. Hegemony/XIV/Iron Shell/Luddic Church, capital battlecarriers like the Legion stay inside Battleship Divisions on the line of battle), separatesBattlecruisers, separatesStrikeScreen (Strike Destroyer / Strike Frigate split), separatesPhaseSpecialists (Phase Cruiser / Missile Phase split), plus optional per-cell autoAssignSchemes overrides (e.g. {'BATTLECARRIER:BATTLESHIP': false}).",
   "#_comment_submod_api": "Submodders can either place a partial data/config/division_faction_library.json in their own mod or call divisionai.FactionLibrary.registerFaction(factionId, attributes) / FactionLibrary.getOrCreateFaction(factionId) in Java.",
   "defaultOrganizationRating": "high",
+  "defaultVoidstrikeTerm": "Space Strike",
   "defaultMerchantPrefixes": {
     "SERVICE_GROUP": "Merchant Convoy",
     "BATTLESHIP_DIVISION": "Heavy Convoy Escort",
@@ -120,7 +121,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Space Strike"
     },
     "ironshell": {
       "aliases": [
@@ -149,14 +151,16 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Space Strike"
     },
     "ironsentinel": {
       "organizationRating": "perfect",
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Space Strike"
     },
     "tritachyon": {
       "aliases": [
@@ -191,7 +195,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Strike Package"
     },
     "persean": {
       "aliases": [
@@ -245,7 +250,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "mayasuran_guard": {
       "organizationRating": "perfect",
@@ -285,7 +291,8 @@
         "FORCE_DIVISION": "Mayasuran Task Group"
       },
       "basePreset": "NAVAL_STANDARD",
-      "defaultNumbering": "ROMAN"
+      "defaultNumbering": "ROMAN",
+      "voidstrikeTerm": "Space Strike"
     },
     "sindrian_diktat": {
       "aliases": [
@@ -341,7 +348,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "lions_guard": {
       "organizationRating": "perfect",
@@ -375,7 +383,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "diktat_achilles": {
       "organizationRating": "very_high",
@@ -428,7 +437,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "luddic_church": {
       "organizationRating": "high",
@@ -459,7 +469,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Space Strike"
     },
     "knights_of_ludd": {
       "aliases": [
@@ -528,7 +539,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Space Strike"
     },
     "luddic_path": {
       "aliases": [
@@ -577,7 +589,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Raider Strike"
     },
     "pirates": {
       "aliases": [
@@ -645,7 +658,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Raider Strike"
     },
     "independent": {
       "aliases": [
@@ -717,7 +731,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "cft": {
       "aliases": [
@@ -752,7 +767,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "scavengers": {
       "aliases": [
@@ -786,7 +802,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Strike Pack"
     },
     "hmi": {
       "aliases": [
@@ -834,7 +851,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Strike Pack"
     },
     "mercenary": {
       "aliases": [
@@ -870,7 +888,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "uaf": {
       "organizationRating": "very_high",
@@ -912,7 +931,8 @@
         "BATTLECARRIER_DIVISION": "Auroran Battlecarrier Group",
         "MEDIUM_BATTLECARRIER_DIVISION": "Auroran Aviation Cruiser Squadron",
         "LIGHT_BATTLECARRIER_DIVISION": "Auroran Aviation Destroyer Flotilla"
-      }
+      },
+      "voidstrikeTerm": "Strike Sortie"
     },
     "uaf_november": {
       "aliases": [
@@ -930,7 +950,8 @@
         "BATTLECARRIER_DIVISION": "Royal Battlecarrier Group",
         "MEDIUM_BATTLECARRIER_DIVISION": "Royal Aviation Cruiser Squadron",
         "LIGHT_BATTLECARRIER_DIVISION": "Royal Aviation Destroyer Flotilla"
-      }
+      },
+      "voidstrikeTerm": "Strike Sortie"
     },
     "interstellarimperium": {
       "aliases": [
@@ -994,7 +1015,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "ii_imperial_guard": {
       "organizationRating": "perfect",
@@ -1030,7 +1052,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "diableavionics": {
       "organizationRating": "very_high",
@@ -1043,7 +1066,8 @@
         "BATTLECARRIER_DIVISION": "Battlecarrier Strike Wing",
         "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Wing",
         "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Wing"
-      }
+      },
+      "voidstrikeTerm": "Strike Sortie"
     },
     "xhanempire": {
       "aliases": [
@@ -1054,7 +1078,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "scy": {
       "aliases": [
@@ -1065,7 +1090,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Strike Sortie"
     },
     "remnant": {
       "aliases": [
@@ -1077,7 +1103,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "OpFor Space Strike"
     },
     "derelict": {
       "aliases": [
@@ -1126,7 +1153,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Drone Strike"
     },
     "sotf_dustkeepers": {
       "aliases": [
@@ -1143,7 +1171,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Drone Strike"
     },
     "mess": {
       "aliases": [
@@ -1188,7 +1217,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Attack Sub-Swarm"
     },
     "threat": {
       "aliases": [],
@@ -1198,7 +1228,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Attack Swarm"
     },
     "dweller": {
       "aliases": [
@@ -1226,7 +1257,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "ERROR"
     },
     "koc": {
       "aliases": [
@@ -1256,7 +1288,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "tahlan_legioinfernalis": {
       "organizationRating": "very_high",
@@ -1298,7 +1331,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Assault Wave"
     },
     "maybegoogle": {
       "aliases": [
@@ -1311,7 +1345,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Voidstrike"
     },
     "armaarmatura": {
       "aliases": [
@@ -1356,7 +1391,8 @@
       "separatesBattlecarriers": true,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Strike Sortie"
     },
     "vic": {
       "aliases": [],
@@ -1369,7 +1405,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Space Strike"
     },
     "neutral": {
       "aliases": [
@@ -1380,7 +1417,8 @@
       "patrolOrganizationRating": "none",
       "merchantOrganizationRating": "none",
       "smugglerOrganizationRating": "none",
-      "scavengerOrganizationRating": "none"
+      "scavengerOrganizationRating": "none",
+      "voidstrikeTerm": "Space Strike"
     },
     "vwl": {
       "aliases": [
@@ -1424,7 +1462,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": false
+      "separatesPhaseSpecialists": false,
+      "voidstrikeTerm": "Void Swarm"
     },
     "svc": {
       "aliases": [
@@ -1468,7 +1507,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Brood Swarm"
     },
     "bugmaster": {
       "aliases": [],
@@ -1510,7 +1550,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Brood Swarm"
     },
     "mmm": {
       "aliases": [
@@ -1554,7 +1595,8 @@
       "separatesBattlecarriers": false,
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
-      "separatesPhaseSpecialists": true
+      "separatesPhaseSpecialists": true,
+      "voidstrikeTerm": "Brood Swarm"
     }
   }
 }

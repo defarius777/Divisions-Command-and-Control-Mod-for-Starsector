@@ -1228,7 +1228,7 @@ public final class DivisionUiWidgets {
             case "TOGGLE_DIV_CARRIER_OPTIONS":
                 return new String[]{
                         "Carrier & Voidstrike Options",
-                        "Expand or collapse carrier air-wing overrides for this division: Voidstrike Focus, Voidstrike Launch, Squadron Depth & Width, and Fighter/Bomber Patrol & Voidstrike Formations."
+                        "Expand or collapse carrier strike-craft overrides for this division: Voidstrike Focus, Voidstrike Launch, Squadron Depth & Width, and Fighter/Bomber Patrol & Voidstrike Formations."
                 };
             case "TOGGLE_DIV_RAMMING_OPTIONS":
                 return new String[]{
@@ -1346,7 +1346,7 @@ public final class DivisionUiWidgets {
             if ("OP_DECISIVE_ARM_DD".equals(key)) {
                 return new String[]{
                         "Primary Striking Arm",
-                        "Selects which combat arm your OTC prioritizes to break the enemy fleet: main-battery surface gunfire, coordinated torpedo and strike runs, or standoff carrier air wings."
+                        "Selects which combat arm your OTC prioritizes to break the enemy fleet: main-battery surface gunfire, coordinated torpedo and strike runs, or standoff carrier strike craft."
                 };
             }
             if ("OP_ENG_DISCIPLINE_DD".equals(key)) {
@@ -1888,7 +1888,7 @@ public final class DivisionUiWidgets {
         if (actionId.startsWith("OPEN_DIV:")) {
             return new String[]{
                     "Configure Division",
-                    "Opens the Deep Division Editor for this division to customize its archetype, missions, formation, spacing, standoff range, cohesion, setpieces, and air-wing/ramming options."
+                    "Opens the Deep Division Editor for this division to customize its archetype, missions, formation, spacing, standoff range, cohesion, setpieces, and strike-craft/ramming options."
             };
         }
         if (actionId.startsWith("DELETE_DIV:")) {
@@ -2005,7 +2005,7 @@ public final class DivisionUiWidgets {
         if (lower.startsWith("primary striking arm")) {
             return new String[]{
                     "Primary Striking Arm",
-                    "Selects which combat arm your OTC prioritizes to decide the battle: main-battery surface gunfire, coordinated torpedo and strike runs on vulnerable hulls, or standoff carrier air wings."
+                    "Selects which combat arm your OTC prioritizes to decide the battle: main-battery surface gunfire, coordinated torpedo and strike runs on vulnerable hulls, or standoff carrier strike craft."
             };
         }
         if (lower.startsWith("engagement discipline")) {
@@ -2149,7 +2149,7 @@ public final class DivisionUiWidgets {
         if (lower.startsWith("main strike craft")) {
             return new String[]{
                     "Main Strike Craft Mission",
-                    "Mission flown by this division's fighter/bomber squadrons after the opening window, allowing Converted Hangar surface divisions and battlecarriers to brawl up close while their air wings fly CAP or Voidstrikes."
+                    "Mission flown by this division's fighter/bomber squadrons after the opening window, allowing Converted Hangar surface divisions and battlecarriers to brawl up close while their strike wings fly CAP or Voidstrikes."
             };
         }
         if (lower.startsWith("cap reserve")) {
@@ -2272,6 +2272,12 @@ public final class DivisionUiWidgets {
                     "Optional custom command title displayed for your Officer in Tactical Command (leave blank to use the active Naming Preset's default title)."
             };
         }
+        if (lower.startsWith("voidstrike designation")) {
+            return new String[]{
+                    "Voidstrike Designation",
+                    "Custom callsign prefix used for your coordinated strike-craft waves on the Tactical Map and combat log (default 'Voidstrike'; NPC factions use lore terms such as 'Space Strike' or 'Strike Package')."
+            };
+        }
         if (lower.startsWith("posture")) {
             return new String[]{
                     "Division Tactical Posture",
@@ -2297,5 +2303,64 @@ public final class DivisionUiWidgets {
             };
         }
         return null;
+    }
+
+    /**
+     * Word-wraps {@code text} into centered single-line {@link LabelAPI} rows so every label fits within
+     * {@code width} according to {@link LabelAPI#computeTextWidth(String)} without single-line "..." clipping.
+     */
+    public static float addWrappedCenteredLines(
+            CustomPanelAPI panel,
+            String text,
+            String font,
+            Color color,
+            float x,
+            float startY,
+            float width,
+            float lineHeight,
+            int maxLines,
+            boolean assertDeploymentCoolFont) {
+        if (panel == null || text == null || text.trim().isEmpty()) return startY;
+        float safeMaxTextW = Math.max(80f, width - 8f);
+        LabelAPI probe = Global.getSettings().createLabel("", font);
+        String[] words = text.trim().split("\\s+");
+        List<String> lines = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            String w = words[i];
+            if (cur.length() == 0) {
+                cur.append(w);
+            } else {
+                String candidate = cur.toString() + " " + w;
+                if (probe.computeTextWidth(candidate) <= safeMaxTextW) {
+                    cur.append(' ').append(w);
+                } else {
+                    lines.add(cur.toString());
+                    cur.setLength(0);
+                    cur.append(w);
+                }
+            }
+        }
+        if (cur.length() > 0) {
+            lines.add(cur.toString());
+        }
+        while (lines.size() > maxLines && maxLines >= 1) {
+            String tailA = lines.remove(lines.size() - 2);
+            String tailB = lines.remove(lines.size() - 1);
+            lines.add(tailA + " " + tailB);
+        }
+        float curY = startY;
+        for (int i = 0; i < lines.size(); i++) {
+            LabelAPI lineLbl = Global.getSettings().createLabel("", font);
+            lineLbl.setColor(color);
+            lineLbl.setAlignment(Alignment.MID);
+            if (assertDeploymentCoolFont) {
+                DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(lineLbl);
+            }
+            panel.addComponent((UIComponentAPI) lineLbl).setSize(width, lineHeight).inTL(x, curY);
+            lineLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(lines.get(i), lineLbl, safeMaxTextW));
+            curY += lineHeight;
+        }
+        return curY;
     }
 }

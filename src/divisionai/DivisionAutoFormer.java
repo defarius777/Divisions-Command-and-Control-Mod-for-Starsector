@@ -887,6 +887,7 @@ public class DivisionAutoFormer {
         div.avgEngageRange = rangeSum / count;
         if (!div.profiles.isEmpty()) {
             List<Float> mainBatRanges = new ArrayList<>(div.profiles.size());
+            List<Float> bearingRanges = new ArrayList<>(div.profiles.size());
             for (int i = 0, n = div.profiles.size(); i < n; i++) {
                 ShipCapabilityProfile p = div.profiles.get(i);
                 if (p == null) continue;
@@ -897,6 +898,8 @@ public class DivisionAutoFormer {
                 float r = (p.mainBatteryGunRange > 150f) ? p.mainBatteryGunRange : p.avgWeaponRange;
                 if (r > 150f) {
                     mainBatRanges.add(r);
+                    float br = (p.mainBatteryBearingRange > 150f) ? p.mainBatteryBearingRange : r;
+                    bearingRanges.add(br);
                 }
             }
             if (!mainBatRanges.isEmpty()) {
@@ -904,6 +907,9 @@ public class DivisionAutoFormer {
                 int sz = mainBatRanges.size();
                 div.medianMainBatteryRange = 0.5f * (mainBatRanges.get((sz - 1) / 2) + mainBatRanges.get(sz / 2));
                 div.minMainBatteryRange = mainBatRanges.get(Math.min(sz - 1, (int) ((sz - 1) * 0.20f)));
+                Collections.sort(bearingRanges);
+                int bsz = bearingRanges.size();
+                div.medianMainBatteryBearingRange = 0.5f * (bearingRanges.get((bsz - 1) / 2) + bearingRanges.get(bsz / 2));
                 if (div.archetype != null
                         && !div.archetype.isCarrierArchetype()
                         && !div.archetype.isMissileArchetype()

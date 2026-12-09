@@ -349,7 +349,7 @@ public final class FightingStyleModalDialog {
                 final float colW = Math.max(180f, Math.min(260f, (rowW - colGap * 2f) / 3f));
                 final float totalSpan = colW * 3f + colGap * 2f;
                 final float colStartX = Math.max(6f, (rowW - totalSpan) * 0.5f);
-                final float tplPanelH = topPad + cardSize + 50f;
+                final float tplPanelH = topPad + cardSize + 98f;
                 final CustomPanelAPI[] tplBannerRef = new CustomPanelAPI[1];
 
                 BaseCustomUIPanelPlugin tplPlugin = new BaseCustomUIPanelPlugin() {
@@ -453,20 +453,31 @@ public final class FightingStyleModalDialog {
                         modalAuth, modalAnc, modalArm, modalDisc);
                 String couplingSummary = PermanentDivisionManager.resolveOtcConductCouplingSummary(
                         modalAuth, modalAnc, modalArm, modalDisc);
-                String statusRaw = couplingTitle + ": " + couplingSummary;
+                String conductLabel = (matchedTpl != null) ? matchedTpl.displayName : "Custom Conduct";
+                String hdrRaw = "[" + modalAuth.dropdownLabel + " + " + conductLabel + "] - " + couplingTitle;
                 LabelAPI sumLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
-                sumLbl.setColor(matchedTpl != null ? new Color(195, 225, 245, 245) : goldActive);
+                sumLbl.setColor(matchedTpl != null ? activeColor : goldActive);
                 sumLbl.setAlignment(Alignment.MID);
                 DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(sumLbl);
                 tplPanel.addComponent((UIComponentAPI) sumLbl).setSize(rowW - 20f, 16f).inTL(10f, topPad + cardSize + 30f);
-                sumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(statusRaw, sumLbl, rowW - 28f));
+                sumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(hdrRaw, sumLbl, rowW - 28f));
+
+                DivisionUiWidgets.addWrappedCenteredLines(
+                        tplPanel,
+                        couplingSummary,
+                        Fonts.GROUP_NUM_FONT,
+                        new Color(205, 224, 238, 245),
+                        10f,
+                        topPad + cardSize + 47f,
+                        rowW - 20f,
+                        15f,
+                        3,
+                        true);
                 DivisionUiWidgets.addTooltip(
                         tplUi,
                         (UIComponentAPI) sumLbl,
-                        "Active OTC Posture: " + couplingTitle,
-                        "Command Style (" + modalAuth.dropdownLabel + ") x "
-                                + (matchedTpl != null ? matchedTpl.displayName : "Custom Conduct") + ". "
-                                + couplingSummary);
+                        couplingTitle,
+                        "[" + modalAuth.dropdownLabel + " + " + conductLabel + "] " + couplingSummary);
 
                 tplUi.setHeightSoFar(tplPanelH);
                 tplPanel.addUIElement(tplUi).inTL(0f, 0f);

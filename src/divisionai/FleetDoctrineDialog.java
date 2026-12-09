@@ -330,6 +330,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     private final java.util.Set<DoctrineDivisionType> expandedRammingOptionsTypes =
             java.util.EnumSet.noneOf(DoctrineDivisionType.class);
     private TextFieldAPI customOtcTitleField = null;
+    private TextFieldAPI customVoidstrikeTermField = null;
     private TooltipMakerAPI dialogTooltipHost = null;
     private String pendingAction = null;
 
@@ -367,6 +368,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         activeCheckboxes.clear();
         prefixTextFields.clear();
         customOtcTitleField = null;
+        customVoidstrikeTermField = null;
         dialogTooltipHost = null;
         DivisionUiWidgets.resetFallbackTooltipHost();
         if (parentCoreUI != null && rootOverlayPanel != null) {
@@ -375,11 +377,24 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     }
 
     private void commitCustomPrefixTextFields() {
-        if (prefixTextFields.isEmpty() && customOtcTitleField == null) return;
+        if (prefixTextFields.isEmpty() && customOtcTitleField == null && customVoidstrikeTermField == null) return;
         PlayerNamingConfig cfg = DivisionNomenclature.getPlayerNamingConfig();
         PlayerNamingConfig prevSnapshot = cfg.copy();
         if (customOtcTitleField != null) {
             cfg.setCustomOtcTitle(customOtcTitleField.getText());
+        }
+        if (customVoidstrikeTermField != null) {
+            String typedVs = customVoidstrikeTermField.getText() != null
+                    ? customVoidstrikeTermField.getText().trim()
+                    : "";
+            String presetVs = cfg.getPreset() != null && cfg.getPreset().defaultVoidstrikeTerm != null
+                    ? cfg.getPreset().defaultVoidstrikeTerm
+                    : DivisionNomenclature.DEFAULT_VOIDSTRIKE_TERM;
+            if (typedVs.isEmpty() || typedVs.equals(presetVs)) {
+                cfg.setCustomVoidstrikeTerm("");
+            } else {
+                cfg.setCustomVoidstrikeTerm(typedVs);
+            }
         }
         boolean anyPrefixChanged = false;
         for (Map.Entry<DivisionArchetype, TextFieldAPI> e : prefixTextFields.entrySet()) {
@@ -432,6 +447,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         opTemplateBoxes.clear();
         prefixTextFields.clear();
         customOtcTitleField = null;
+        customVoidstrikeTermField = null;
         dialogTooltipHost = null;
         DivisionUiWidgets.resetFallbackTooltipHost();
 
@@ -1839,6 +1855,32 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         otcTitleRow.addUIElement(otcTitleUi).inTL(0f, 0f);
         body.addCustom(otcTitleRow, 4f);
 
+        // 3b. Custom Voidstrike / Space Strike Designation Row
+        CustomPanelAPI vsTermRow = Global.getSettings().createCustom(rowWidth, 30f, subPanelPlugin);
+        TooltipMakerAPI vsTermUi = vsTermRow.createUIElement(rowWidth, 30f, false);
+        LabelAPI vsTermLbl = vsTermUi.addPara("Voidstrike Designation:", 0f, baseColor);
+        float vsLblBot = DivisionUiWidgets.wrapLabelInPlace(vsTermLbl, CONTROL_COL_X - 14f, 6f, 6f);
+        customVoidstrikeTermField = vsTermUi.addTextField(240f, 22f, "graphics/fonts/insignia15LTaa.fnt", 0f);
+        String activeVsTerm = namingCfg.getVoidstrikeTerm();
+        customVoidstrikeTermField.setText(activeVsTerm);
+        customVoidstrikeTermField.getPosition().inTL(CONTROL_COL_X, 4f);
+
+        String vsSample1 = activeVsTerm + " 1";
+        String vsSample2 = activeVsTerm + " 2";
+        LabelAPI vsPrevLbl = vsTermUi.addPara(
+                "Preview:  \"%s\",  \"%s\"",
+                0f,
+                gray,
+                highlight,
+                vsSample1,
+                vsSample2);
+        float vsPrevBot = DivisionUiWidgets.wrapLabelInPlace(
+                vsPrevLbl, rowWidth - (CONTROL_COL_X + 256f) - 8f, CONTROL_COL_X + 256f, 6f);
+        DivisionUiWidgets.resizeRowToFit(
+                vsTermRow, vsTermUi, rowWidth, Math.max(30f, Math.max(vsLblBot, vsPrevBot) + 4f));
+        vsTermRow.addUIElement(vsTermUi).inTL(0f, 0f);
+        body.addCustom(vsTermRow, 4f);
+
         // 4. Per-Archetype Custom Prefix Rows
         body.addSectionHeading(
                 "DIVISION TYPE PREFIXES",
@@ -2634,7 +2676,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         final float totalColsW = allTpls.length * colW + (allTpls.length - 1) * colGap;
         final float colStartX = Math.max(12f, Math.round((rowWidth - totalColsW) * 0.5f));
         final float topPad = 8f;
-        final float tplPanelH = 194f;
+        final float tplPanelH = 246f;
         final CustomPanelAPI[] tplBannerRef = new CustomPanelAPI[1];
 
         BaseCustomUIPanelPlugin tplBannerPlugin = new BaseCustomUIPanelPlugin() {
@@ -2709,19 +2751,30 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 doctrine.getOperationalAnchor(),
                 doctrine.getDecisiveArm(),
                 doctrine.getEngagementDiscipline());
-        String tplStatusRaw = couplingTitle + ": " + couplingSummary;
-        LabelAPI tplSumLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
-        tplSumLbl.setColor(matchedTpl != null ? new Color(195, 225, 245, 248) : highlight);
-        tplSumLbl.setAlignment(Alignment.MID);
-        tplPanel.addComponent((UIComponentAPI) tplSumLbl).setSize(rowWidth - 24f, 18f).inTL(12f, topPad + cardSize + 36f);
-        tplSumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(tplStatusRaw, tplSumLbl, rowWidth - 32f));
+        String conductLabel = (matchedTpl != null) ? matchedTpl.displayName : "Custom Conduct";
+        String tplHeaderText = "[" + curAuthForCoupling.dropdownLabel + " + " + conductLabel + "] - " + couplingTitle;
+        LabelAPI tplHdrLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
+        tplHdrLbl.setColor(matchedTpl != null ? activeValueColor : highlight);
+        tplHdrLbl.setAlignment(Alignment.MID);
+        tplPanel.addComponent((UIComponentAPI) tplHdrLbl).setSize(rowWidth - 24f, 18f).inTL(12f, topPad + cardSize + 34f);
+        tplHdrLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(tplHeaderText, tplHdrLbl, rowWidth - 32f));
+
+        DivisionUiWidgets.addWrappedCenteredLines(
+                tplPanel,
+                couplingSummary,
+                Fonts.GROUP_NUM_FONT,
+                new Color(205, 224, 238, 245),
+                12f,
+                topPad + cardSize + 53f,
+                rowWidth - 24f,
+                16f,
+                3,
+                false);
         DivisionUiWidgets.addTooltip(
                 tplUi,
-                (UIComponentAPI) tplSumLbl,
-                "Active OTC Posture: " + couplingTitle,
-                "Command Style (" + curAuthForCoupling.dropdownLabel + ") x "
-                        + (matchedTpl != null ? matchedTpl.displayName : "Custom Conduct") + ". "
-                        + couplingSummary);
+                (UIComponentAPI) tplHdrLbl,
+                couplingTitle,
+                "[" + curAuthForCoupling.dropdownLabel + " + " + conductLabel + "] " + couplingSummary);
 
         tplUi.setHeightSoFar(tplPanelH);
         tplPanel.addUIElement(tplUi).inTL(0f, 0f);
@@ -3824,6 +3877,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             PermanentDivisionManager.updateDefaultNamedPlayerDivisionsAfterNamingChange(prevSnapshot);
             prefixTextFields.clear();
             customOtcTitleField = null;
+            customVoidstrikeTermField = null;
             expandedDropdownKey = null;
             rebuildContent();
             return;

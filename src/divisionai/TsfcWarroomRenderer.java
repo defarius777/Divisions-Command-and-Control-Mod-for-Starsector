@@ -136,11 +136,60 @@ public class TsfcWarroomRenderer {
     static final Color ZONE_COL_SANCTUARY = new Color(152, 198, 255, 255);
     static final Color ZONE_COL_WEAK_SEAM = new Color(255, 214, 102, 255);
     static final Color ZONE_COL_DEFICIT = new Color(255, 138, 112, 255);
+    static final Color CARD_COL_SUBTEXT = new Color(220, 236, 248, 255);
+    static final Color CARD_COL_ALERT_SUBTEXT = new Color(255, 214, 198, 255);
     static final Color ZONE_PILL_ON_COL = new Color(162, 246, 218, 255);
     static final Color ZONE_PILL_OFF_COL = new Color(158, 182, 202, 255);
 
+    // Zero-allocation C2 Division Tag Accent Palette (distinguishes OTC-earmarked divisions from Autonomous ones)
+    public static final Color C2_TAG_COL_AUTONOMOUS = new Color(150, 174, 194, 210);
+    public static final Color C2_TAG_COL_STRIKE = new Color(255, 216, 94, 255);
+    public static final Color C2_TAG_COL_MAIN_EFFORT = new Color(118, 250, 214, 255);
+    public static final Color C2_TAG_COL_MANEUVER = new Color(152, 234, 255, 255);
+    public static final Color C2_TAG_COL_REINFORCE = new Color(122, 250, 168, 255);
+    public static final Color C2_TAG_COL_RESERVE = new Color(255, 212, 120, 245);
+    public static final Color C2_TAG_COL_VETO = new Color(255, 138, 112, 255);
+    public static final Color C2_TAG_COL_PLAYER = new Color(142, 198, 255, 255);
+
+    /**
+     * 4-state Warroom C2 switch (eliminates separate Battle Zones sub-button):
+     *   Off -> Battlezones and Echelons -> Battlezones Only -> Echelons Only -> Off
+     */
+    public enum C2OverlayMode {
+        OFF("Off", false, false),
+        BATTLEZONES_AND_ECHELONS("Battlezones and Echelons", true, true),
+        BATTLEZONES_ONLY("Battlezones Only", true, false),
+        ECHELONS_ONLY("Echelons Only", false, true);
+
+        public final String displayName;
+        public final boolean showBattlezones;
+        public final boolean showEchelons;
+
+        C2OverlayMode(String displayName, boolean showBattlezones, boolean showEchelons) {
+            this.displayName = displayName;
+            this.showBattlezones = showBattlezones;
+            this.showEchelons = showEchelons;
+        }
+
+        public C2OverlayMode next() {
+            switch (this) {
+                case OFF:
+                    return BATTLEZONES_AND_ECHELONS;
+                case BATTLEZONES_AND_ECHELONS:
+                    return BATTLEZONES_ONLY;
+                case BATTLEZONES_ONLY:
+                    return ECHELONS_ONLY;
+                case ECHELONS_ONLY:
+                default:
+                    return OFF;
+            }
+        }
+    }
+
+    static C2OverlayMode c2OverlayMode = C2OverlayMode.OFF;
     static boolean c2OverlayVisible = false;
-    static boolean battleZonesOverlayVisible = true;
+    static boolean battleZonesOverlayVisible = false;
+    static boolean echelonsOverlayVisible = false;
     static boolean overlayVisible = false;
     static boolean spaceOverlayVisible = false;
     static boolean timeOverlayVisible = false;
@@ -151,9 +200,15 @@ public class TsfcWarroomRenderer {
     static float lastToggleRealTime = -10f;
     static final Map<String, LabelAPI> uiLabelCache = new HashMap<>();
 
+    private static void applyC2OverlayMode(C2OverlayMode mode) {
+        c2OverlayMode = (mode != null) ? mode : C2OverlayMode.OFF;
+        c2OverlayVisible = (c2OverlayMode != C2OverlayMode.OFF);
+        battleZonesOverlayVisible = c2OverlayMode.showBattlezones;
+        echelonsOverlayVisible = c2OverlayMode.showEchelons;
+    }
+
     public static void resetForNewBattle() {
-        c2OverlayVisible = false;
-        battleZonesOverlayVisible = true;
+        applyC2OverlayMode(C2OverlayMode.OFF);
         overlayVisible = false;
         spaceOverlayVisible = false;
         timeOverlayVisible = false;
@@ -167,28 +222,48 @@ public class TsfcWarroomRenderer {
         uiLabelHeightCache.clear();
     }
 
+    public static C2OverlayMode getC2OverlayMode() {
+        return c2OverlayMode;
+    }
+
+    public static void setC2OverlayMode(C2OverlayMode mode) {
+        applyC2OverlayMode(mode);
+    }
+
+    public static void cycleC2OverlayMode() {
+        applyC2OverlayMode(c2OverlayMode.next());
+    }
+
     public static boolean isC2OverlayVisible() {
         return c2OverlayVisible;
     }
 
     public static void toggleC2OverlayVisible() {
-        c2OverlayVisible = !c2OverlayVisible;
+        cycleC2OverlayMode();
     }
 
     public static boolean isBattleZonesOverlayVisible() {
         return battleZonesOverlayVisible;
     }
 
+    public static boolean isEchelonsOverlayVisible() {
+        return echelonsOverlayVisible;
+    }
+
     public static void toggleBattleZonesOverlayVisible() {
-        battleZonesOverlayVisible = !battleZonesOverlayVisible;
+        if (!c2OverlayVisible) {
+            applyC2OverlayMode(C2OverlayMode.BATTLEZONES_ONLY);
+        } else if (battleZonesOverlayVisible && echelonsOverlayVisible) {
+            applyC2OverlayMode(C2OverlayMode.ECHELONS_ONLY);
+        } else if (battleZonesOverlayVisible) {
+            applyC2OverlayMode(C2OverlayMode.OFF);
+        } else {
+            applyC2OverlayMode(C2OverlayMode.BATTLEZONES_AND_ECHELONS);
+        }
     }
 
     public static boolean isPointInBattleZonesTogglePill(float mx, float my, float screenW, float screenH) {
-        if (!c2OverlayVisible) return false;
-        float pillX = Math.round((screenW - C2_ZONES_PILL_W) * 0.5f);
-        float pillY = Math.round(screenH - C2_ZONES_PILL_TOP_MARGIN);
-        return mx >= pillX - 2f && mx <= pillX + C2_ZONES_PILL_W + 2f
-                && my >= pillY - 2f && my <= pillY + C2_ZONES_PILL_H + 2f;
+        return false;
     }
 
     public static boolean isOverlayVisible() {
@@ -306,20 +381,6 @@ public class TsfcWarroomRenderer {
                         event.consume();
                         return;
                     }
-                }
-
-                if (c2OverlayVisible && isPointInBattleZonesTogglePill(mx, my, screenW, screenH)) {
-                    event.consume();
-                    float nowReal = (float) ((System.currentTimeMillis() % 86400000L) * 0.001);
-                    if (Math.abs(nowReal - lastToggleRealTime) > 0.05f) {
-                        lastToggleRealTime = nowReal;
-                        toggleBattleZonesOverlayVisible();
-                        try {
-                            Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                    return;
                 }
 
                 if (mx >= btnX - 2f && mx <= btnX + BTN_WIDTH + 2f) {
@@ -2194,6 +2255,40 @@ public class TsfcWarroomRenderer {
             boolean active = activeStates[idx];
             boolean hovered = (idx == hoveredIdx);
             renderSingleWarroomSquareIconButton(btnX, btnY, iconPaths[idx], active, hovered, fade);
+            if (idx == 0 && c2OverlayVisible) {
+                // Subtle 2-pip mode indicator inside bottom edge of C2 switch ([■ ■] = Both, [■ □] = Battlezones, [□ ■] = Echelons)
+                float sqX = btnX + (BTN_WIDTH - BTN_SQUARE_W) * 0.5f;
+                float pipY = btnY + 2.5f;
+                float pipW = 7f;
+                float pipH = 2.2f;
+                float leftPipX = sqX + BTN_SQUARE_W * 0.5f - pipW - 2f;
+                float rightPipX = sqX + BTN_SQUARE_W * 0.5f + 2f;
+                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+                GL11.glDisable(GL11.GL_TEXTURE_2D);
+                GL11.glEnable(GL11.GL_BLEND);
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                GL11.glBegin(GL11.GL_QUADS);
+                if (battleZonesOverlayVisible) {
+                    GL11.glColor4f(0.42f, 0.98f, 0.84f, 0.94f * fade);
+                } else {
+                    GL11.glColor4f(0.32f, 0.46f, 0.56f, 0.42f * fade);
+                }
+                GL11.glVertex2f(leftPipX, pipY);
+                GL11.glVertex2f(leftPipX + pipW, pipY);
+                GL11.glVertex2f(leftPipX + pipW, pipY + pipH);
+                GL11.glVertex2f(leftPipX, pipY + pipH);
+                if (echelonsOverlayVisible) {
+                    GL11.glColor4f(0.56f, 0.90f, 1.00f, 0.94f * fade);
+                } else {
+                    GL11.glColor4f(0.32f, 0.46f, 0.56f, 0.42f * fade);
+                }
+                GL11.glVertex2f(rightPipX, pipY);
+                GL11.glVertex2f(rightPipX + pipW, pipY);
+                GL11.glVertex2f(rightPipX + pipW, pipY + pipH);
+                GL11.glVertex2f(rightPipX, pipY + pipH);
+                GL11.glEnd();
+                GL11.glPopAttrib();
+            }
         }
 
         if (DivisionOtcCommandManager.pendingCommsAlphaCoreShip != null) {
@@ -2737,8 +2832,8 @@ public class TsfcWarroomRenderer {
     private static final String[][] WARROOM_OVERLAY_TOOLTIP_SPECS = new String[][]{
             new String[]{
                     "C2 OVERLAY",
-                    "Shows fleet command structure, tasking, and division intent.",
-                    "Highlights OTC orders, formation geometry, and C2 links."
+                    "Shows OTC orders, battlezones, echelons, and action groups.",
+                    "Cycles: Battlezones & Echelons, Battlezones, Echelons, Off."
             },
             new String[]{
                     "TIME OVERLAY",
@@ -3111,14 +3206,18 @@ public class TsfcWarroomRenderer {
         String titleText = spec[0];
         String line1Text = spec[1];
         String line2Text = spec[2];
-        String statusText = active ? "[ON]" : "[OFF]";
+        String statusText = (buttonIdx == 0)
+                ? ("[" + c2OverlayMode.displayName.toUpperCase(Locale.ROOT) + "]")
+                : (active ? "[ON]" : "[OFF]");
 
         Color titleColor = active ? new Color(225, 252, 255, 255) : new Color(185, 232, 255, 255);
         Color statusColor = active ? new Color(110, 245, 165, 255) : new Color(145, 182, 202, 255);
         Color bodyColor = new Color(212, 236, 248, 255);
 
         String kTitle = "wr_tip_hdr_" + buttonIdx;
-        String kStatus = "wr_tip_st_" + buttonIdx + (active ? "_on" : "_off");
+        String kStatus = (buttonIdx == 0)
+                ? ("wr_tip_st_0_" + c2OverlayMode.ordinal())
+                : ("wr_tip_st_" + buttonIdx + (active ? "_on" : "_off"));
         String kLine1 = "wr_tip_l1_" + buttonIdx;
         String kLine2 = "wr_tip_l2_" + buttonIdx;
 
@@ -3494,15 +3593,15 @@ public class TsfcWarroomRenderer {
                     && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
                     && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER;
 
-            if (hasFleetFormation && group.echelonFrameInitialized && linearStickActive) {
+            if (echelonsOverlayVisible && hasFleetFormation && group.echelonFrameInitialized && linearStickActive) {
             float sRearBack = group.echelonRearBackS;
             float sCenterRear = group.echelonCenterRearS;
             float sCenterFront = group.echelonCenterFrontS;
             float sVanFront = group.echelonVanFrontS;
 
             if (!battleZonesOverlayVisible) {
-                // 1. Translucent 2D Echelon Band Quads (REAR -> CENTER -> VAN) — shown only when Battle Zones are OFF
-                //    so rectangular echelon boxes never stack on top of organic 3-way TSFC Battle Zone smudges!
+                // 1. Translucent 2D Echelon Band Quads (REAR -> CENTER -> VAN) — shown in Echelons Only mode so
+                //    rectangular echelon tints never wash out organic 3-way TSFC Battle Zone smudges when both are ON.
                 GL11.glBegin(GL11.GL_QUADS);
                 GL11.glColor4f(0.32f, 0.56f, 0.95f, 0.055f * fade);
                 emitOrientedBandQuadScreen(ox, oy, ax, ay, px, py, sRearBack, sCenterRear, hw, scale, offsetX, offsetY);
@@ -3511,37 +3610,30 @@ public class TsfcWarroomRenderer {
                 GL11.glColor4f(0.30f, 0.94f, 0.76f, 0.060f * fade);
                 emitOrientedBandQuadScreen(ox, oy, ax, ay, px, py, sCenterFront, sVanFront, hw, scale, offsetX, offsetY);
                 GL11.glEnd();
-
-                // 2. Band Boundary Dividers & Lateral Wing Flanks
-                GL11.glLineWidth(1.4f);
-                GL11.glColor4f(0.45f, 0.72f, 0.96f, 0.34f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -hw, sRearBack, hw, scale, offsetX, offsetY, 12f);
-                GL11.glColor4f(0.38f, 0.95f, 0.80f, 0.38f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sVanFront, -hw, sVanFront, hw, scale, offsetX, offsetY, 12f);
-
-                GL11.glLineWidth(1.85f);
-                GL11.glColor4f(0.46f, 0.96f, 0.84f, 0.62f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterFront, -hw, sCenterFront, hw, scale, offsetX, offsetY, 16f);
-                GL11.glColor4f(0.48f, 0.78f, 1.00f, 0.58f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterRear, -hw, sCenterRear, hw, scale, offsetX, offsetY, 16f);
-
-                float wingThird = hw * 0.34f;
-                GL11.glLineWidth(1.1f);
-                GL11.glColor4f(0.52f, 0.82f, 0.96f, 0.22f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -wingThird, sVanFront, -wingThird, scale, offsetX, offsetY, 18f);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, wingThird, sVanFront, wingThird, scale, offsetX, offsetY, 18f);
-                GL11.glColor4f(0.52f, 0.82f, 0.96f, 0.30f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -hw, sVanFront, -hw, scale, offsetX, offsetY, 20f);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, hw, sVanFront, hw, scale, offsetX, offsetY, 20f);
-            } else {
-                // Subtle whisper-thin echelon datum lines when Battle Zones are ON so the player still sees the Main Body
-                // VAN/CENTER/REAR reference horizon without grid clutter
-                GL11.glLineWidth(1.15f);
-                GL11.glColor4f(0.46f, 0.92f, 0.84f, 0.20f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterFront, -hw * 0.72f, sCenterFront, hw * 0.72f, scale, offsetX, offsetY, 22f);
-                GL11.glColor4f(0.48f, 0.76f, 1.00f, 0.18f * fade);
-                drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterRear, -hw * 0.72f, sCenterRear, hw * 0.72f, scale, offsetX, offsetY, 22f);
             }
+
+            // 2. Band Boundary Dividers & Lateral Wing Flanks (visible in both "Battlezones and Echelons" and "Echelons Only")
+            float bandAlphaMult = battleZonesOverlayVisible ? 0.68f : 1.0f;
+            GL11.glLineWidth(1.4f);
+            GL11.glColor4f(0.45f, 0.72f, 0.96f, 0.34f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -hw, sRearBack, hw, scale, offsetX, offsetY, 12f);
+            GL11.glColor4f(0.38f, 0.95f, 0.80f, 0.38f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sVanFront, -hw, sVanFront, hw, scale, offsetX, offsetY, 12f);
+
+            GL11.glLineWidth(1.85f);
+            GL11.glColor4f(0.46f, 0.96f, 0.84f, 0.62f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterFront, -hw, sCenterFront, hw, scale, offsetX, offsetY, 16f);
+            GL11.glColor4f(0.48f, 0.78f, 1.00f, 0.58f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sCenterRear, -hw, sCenterRear, hw, scale, offsetX, offsetY, 16f);
+
+            float wingThird = hw * 0.34f;
+            GL11.glLineWidth(1.1f);
+            GL11.glColor4f(0.52f, 0.82f, 0.96f, 0.22f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -wingThird, sVanFront, -wingThird, scale, offsetX, offsetY, 18f);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, wingThird, sVanFront, wingThird, scale, offsetX, offsetY, 18f);
+            GL11.glColor4f(0.52f, 0.82f, 0.96f, 0.30f * bandAlphaMult * fade);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, -hw, sVanFront, -hw, scale, offsetX, offsetY, 20f);
+            drawOrientedDashedLineScreen(ox, oy, ax, ay, px, py, sRearBack, hw, sVanFront, hw, scale, offsetX, offsetY, 20f);
 
             // Main Body Centroid diamond + OTC Threat Axis Spine Arrow
             float ancSx = ox * scale + offsetX;
@@ -3602,7 +3694,13 @@ public class TsfcWarroomRenderer {
             // 2C. Spec 01 C2-INV-20: Authority-Distinct Spatial Primitives & Non-Linear Operational Geometries
             renderBattleGroupOperationalPrimitives(engine, group, scale, offsetX, offsetY, fade);
 
-            // 3. Per-Division Doctrinal Slot Chevrons & Ship-to-Slot Tethers
+            // 2D. OTC Earmarked Division Order Vectors (Killzone Marshal Staging Brackets & Strike Arrows, Reinforce Spokes, Fixing Bars)
+            renderBattleGroupOtcOrderVectors(engine, group, scale, offsetX, offsetY, fade, now);
+
+            // 3. Per-Division Doctrinal Slot Chevrons & Ship-to-Slot Tethers (shown when Echelons layer is ON)
+            if (!echelonsOverlayVisible) {
+                return;
+            }
             ShipAPI manualPlayer = engine.getPlayerShip();
             boolean playerAutopilot = engine.isUIAutopilotOn();
             for (int dIdx = 0, dNum = group.divisions.size(); dIdx < dNum; dIdx++) {
@@ -3743,20 +3841,22 @@ public class TsfcWarroomRenderer {
                 float fade,
                 float now) {
             if (group == null || group.divisions.isEmpty()) return;
+            resetC2CardDeconfliction(group, scale, offsetX, offsetY);
+
             boolean hasFleetFormation = group.activeFleetWideFormation != PermanentDivisionManager.FleetWideFormation.NONE
                     && group.echelonFrameInitialized;
             boolean linearStickActive = group.activeSpatialPrimitive != DivisionModel.OtcSpatialPrimitive.FIRE_CONTROL_SECTORS
                     && !(group.activeSpatialPrimitive == DivisionModel.OtcSpatialPrimitive.VETO_ENVELOPES && group.mainBodyContactDeveloped)
                     && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
                     && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER;
-            if (hasFleetFormation && !battleZonesOverlayVisible && linearStickActive) {
+            if (echelonsOverlayVisible && hasFleetFormation && linearStickActive) {
                 float ax = group.echelonAxisX;
                 float ay = group.echelonAxisY;
                 float px = ay;
                 float py = -ax;
                 float ox = group.echelonAnchor.x;
                 float oy = group.echelonAnchor.y;
-                float labelU = -Math.max(600f, group.echelonHalfWidth) + 95f;
+                float labelU = -Math.max(600f, group.echelonHalfWidth) + 115f;
 
                 float sVanMid = 0.5f * (group.echelonCenterFrontS + group.echelonVanFrontS);
                 float sCenMid = 0.5f * (group.echelonCenterRearS + group.echelonCenterFrontS);
@@ -3764,27 +3864,296 @@ public class TsfcWarroomRenderer {
 
                 String pfx = isAllied ? "ally_c2_" : "plr_c2_";
                 String sideTag = isAllied ? "ALLY " : "";
-                drawWorldBandLabel(pfx + "van", sideTag + "VAN ECHELON",
-                        ox + ax * sVanMid + px * labelU, oy + ay * sVanMid + py * labelU,
-                        new Color(125, 248, 212, 255), scale, offsetX, offsetY, fade * 0.90f);
-                drawWorldBandLabel(pfx + "cen", sideTag + "CENTER (MAIN BODY)",
-                        ox + ax * sCenMid + px * labelU, oy + ay * sCenMid + py * labelU,
-                        new Color(168, 232, 255, 255), scale, offsetX, offsetY, fade * 0.92f);
-                drawWorldBandLabel(pfx + "rear", sideTag + "REAR ECHELON",
-                        ox + ax * sRearMid + px * labelU, oy + ay * sRearMid + py * labelU,
-                        new Color(148, 196, 255, 255), scale, offsetX, offsetY, fade * 0.90f);
+                drawScreenPillBadgeLabel(pfx + "van", sideTag + "VANGUARD ECHELON",
+                        (ox + ax * sVanMid + px * labelU) * scale + offsetX,
+                        (oy + ay * sVanMid + py * labelU) * scale + offsetY,
+                        ZONE_COL_TEAL, fade * 0.92f);
+                drawScreenPillBadgeLabel(pfx + "cen", sideTag + "MAIN BATTLE LINE",
+                        (ox + ax * sCenMid + px * labelU) * scale + offsetX,
+                        (oy + ay * sCenMid + py * labelU) * scale + offsetY,
+                        ZONE_COL_CYAN, fade * 0.94f);
+                drawScreenPillBadgeLabel(pfx + "rear", sideTag + "REAR ECHELON",
+                        (ox + ax * sRearMid + px * labelU) * scale + offsetX,
+                        (oy + ay * sRearMid + py * labelU) * scale + offsetY,
+                        ZONE_COL_SANCTUARY, fade * 0.92f);
             }
 
-            if (group.reserveDivision != null && !group.reserveCommitted && group.reserveDivision.isCombatEffective()) {
-                String pfx = isAllied ? "ally_c2_" : "plr_c2_";
-                drawWorldBandLabel(pfx + "res", "OTC RESERVE",
-                        group.reserveStation.x, group.reserveStation.y,
-                        new Color(255, 220, 120, 255), scale, offsetX, offsetY, fade * 0.92f);
-            }
             if (battleZonesOverlayVisible) {
-                renderBattleGroupOtcZonesLabels(group, isAllied, scale, offsetX, offsetY, fade);
+                renderBattleGroupOtcZonesLabels(group, isAllied, scale, offsetX, offsetY, fade, now);
+            } else if (group.strikePlan != null && group.strikePlan.target != null && group.strikePlan.target.isCombatEffective()) {
+                // Even in Echelons Only mode, render the active synchronized KILLZONE Situation Card so strike countdowns stay clear
+                Vector2f kzAnchor = group.strikePlan.anchorInitialized
+                        ? group.strikePlan.anchorPos
+                        : group.strikePlan.target.centroid;
+                if (kzAnchor != null) {
+                    String pfx = isAllied ? "ally_c2_" : "plr_c2_";
+                    String sideTag = isAllied ? "ALLY " : "";
+                    int nPart = group.strikePlan.participants.size();
+                    String kzStatus = group.strikePlan.committed
+                            ? "STRIKE ACTIVE"
+                            : String.format(Locale.ROOT, "T-%.0fs", Math.max(1f, group.strikePlan.strikeTime - now));
+                    String kzSub = group.strikePlan.committed
+                            ? (nPart + (nPart == 1 ? " division" : " divisions") + " executing synchronized strike")
+                            : String.format(Locale.ROOT, "%d %s marshaling (strike in %.0fs)",
+                                    nPart, nPart == 1 ? "division" : "divisions", Math.max(1f, group.strikePlan.strikeTime - now));
+                    float kx = kzAnchor.x * scale + offsetX;
+                    float ky = kzAnchor.y * scale + offsetY;
+                    drawC2SituationCard(pfx + "kz_ech", sideTag + "KILLZONE - " + kzStatus, kzSub,
+                            kx, ky + 34f, kx, ky, C2_TAG_COL_STRIKE, CARD_COL_SUBTEXT, fade * 0.96f);
+                }
             }
-            renderBattleGroupOperationalPrimitiveLabels(group, isAllied, scale, offsetX, offsetY, fade);
+            renderBattleGroupOperationalPrimitiveLabels(group, isAllied, scale, offsetX, offsetY, fade, now);
+
+            if (group.reserveDivision != null && !group.reserveCommitted && group.reserveDivision.isCombatEffective()) {
+                boolean rearCardCoversReserve = battleZonesOverlayVisible
+                        && group.battleZones != null
+                        && group.battleZones[DivisionModel.OtcBattleZoneType.REAR_SANCTUARY.ordinal()].active
+                        && group.battleZones[DivisionModel.OtcBattleZoneType.REAR_SANCTUARY.ordinal()].hostileTsfDemand < 8f;
+                if (!rearCardCoversReserve) {
+                    String pfx = isAllied ? "ally_c2_" : "plr_c2_";
+                    float rx = group.reserveStation.x * scale + offsetX;
+                    float ry = group.reserveStation.y * scale + offsetY;
+                    drawC2SituationCard(
+                            pfx + "res",
+                            (isAllied ? "ALLY " : "") + "OTC RESERVE - READY",
+                            "Holding astern to reinforce or exploit",
+                            rx, ry - 26f, rx, ry,
+                            ZONE_COL_WEAK_SEAM, CARD_COL_SUBTEXT, fade * 0.95f);
+                }
+            }
+            }
+
+            private static void renderBattleGroupOtcOrderVectors(
+                    CombatEngineAPI engine,
+                    BattleGroupState group,
+                    float scale,
+                    float offsetX,
+                    float offsetY,
+                    float fade,
+                    float now) {
+                if (group == null || group.divisions.isEmpty()) return;
+
+                // 1. Synchronized Strike / Killzone Staging Brackets & Converging Strike Arrows
+                DivisionModel.StrikePlan plan = group.strikePlan;
+                boolean hasActiveStrikePlan = plan != null
+                        && plan.target != null
+                        && plan.target.isCombatEffective()
+                        && !plan.participants.isEmpty();
+                if (hasActiveStrikePlan) {
+                    Vector2f kzWorld = plan.anchorInitialized
+                            ? plan.anchorPos
+                            : OtcAI.getVisibleCentroidForSide(engine, group.side, plan.target);
+                    if (kzWorld != null) {
+                        float kx = kzWorld.x * scale + offsetX;
+                        float ky = kzWorld.y * scale + offsetY;
+                        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+                        float kzWorldRad = Math.max(620f * rScale, plan.target.spreadRadius + 380f * rScale);
+                        float kRadPx = Math.max(16f, kzWorldRad * scale);
+
+                        // In Echelons Only mode (battleZonesOverlayVisible == false), draw the dashed Killzone perimeter ring here
+                        if (!battleZonesOverlayVisible) {
+                            GL11.glLineWidth(2.1f);
+                            GL11.glColor4f(1.00f, 0.82f, 0.32f, 0.82f * fade);
+                            int segs = 16;
+                            for (int si = 0; si < segs; si += 2) {
+                                double a0 = (Math.PI * 2.0 * si) / segs;
+                                double a1 = (Math.PI * 2.0 * (si + 1)) / segs;
+                                GL11.glBegin(GL11.GL_LINES);
+                                GL11.glVertex2f(kx + (float) Math.cos(a0) * kRadPx, ky + (float) Math.sin(a0) * kRadPx);
+                                GL11.glVertex2f(kx + (float) Math.cos(a1) * kRadPx, ky + (float) Math.sin(a1) * kRadPx);
+                                GL11.glEnd();
+                            }
+                        }
+
+                        for (int i = 0, n = plan.participants.size(); i < n; i++) {
+                            DivisionState p = plan.participants.get(i);
+                            if (p == null || !p.isCombatEffective() || p.centroid == null) continue;
+                            float px0 = p.centroid.x * scale + offsetX;
+                            float py0 = p.centroid.y * scale + offsetY;
+
+                            if (!plan.committed) {
+                                // MARSHALING: Division -> Staging Bracket [ ] -> Dotted Sighting Spoke to Killzone Ring
+                                if (p.otcOrder != null && p.otcOrder.hasStation) {
+                                    float stX = p.otcOrder.station.x * scale + offsetX;
+                                    float stY = p.otcOrder.station.y * scale + offsetY;
+
+                                    // Staging Bracket [ ] at marshal point
+                                    float bh = 7.5f;
+                                    float bw = 5.5f;
+                                    float arm = 3.6f;
+                                    GL11.glLineWidth(1.75f);
+                                    GL11.glColor4f(1.00f, 0.84f, 0.36f, 0.88f * fade);
+                                    GL11.glBegin(GL11.GL_LINE_STRIP);
+                                    GL11.glVertex2f(stX - bw + arm, stY - bh);
+                                    GL11.glVertex2f(stX - bw, stY - bh);
+                                    GL11.glVertex2f(stX - bw, stY + bh);
+                                    GL11.glVertex2f(stX - bw + arm, stY + bh);
+                                    GL11.glEnd();
+                                    GL11.glBegin(GL11.GL_LINE_STRIP);
+                                    GL11.glVertex2f(stX + bw - arm, stY - bh);
+                                    GL11.glVertex2f(stX + bw, stY - bh);
+                                    GL11.glVertex2f(stX + bw, stY + bh);
+                                    GL11.glVertex2f(stX + bw - arm, stY + bh);
+                                    GL11.glEnd();
+
+                                    float mdx = stX - px0;
+                                    float mdy = stY - py0;
+                                    float mlen = (float) Math.sqrt(mdx * mdx + mdy * mdy);
+                                    if (mlen > 18f) {
+                                        float mux = mdx / mlen;
+                                        float muy = mdy / mlen;
+                                        GL11.glLineWidth(1.65f);
+                                        GL11.glColor4f(1.00f, 0.84f, 0.36f, 0.78f * fade);
+                                        drawScreenDashedLineRaw(px0 + mux * 12f, py0 + muy * 12f, stX - mux * 8f, stY - muy * 8f, 9f);
+                                        drawScreenArrowHeadRaw(px0, py0, stX - mux * 8f, stY - muy * 8f, 7.5f, 4.5f);
+                                    }
+
+                                    // Faint sighting spoke from staging bracket to Killzone ring edge
+                                    float sdx = kx - stX;
+                                    float sdy = ky - stY;
+                                    float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                                    if (slen > kRadPx + 14f) {
+                                        float sux = sdx / slen;
+                                        float suy = sdy / slen;
+                                        GL11.glLineWidth(1.2f);
+                                        GL11.glColor4f(1.00f, 0.82f, 0.34f, 0.44f * fade);
+                                        drawScreenDashedLineRaw(stX + sux * 8f, stY + suy * 8f, kx - sux * kRadPx, ky - suy * kRadPx, 7f);
+                                    }
+                                } else {
+                                    // Carrier / standoff striker without staging offset: sighting spoke straight to Killzone ring
+                                    float sdx = kx - px0;
+                                    float sdy = ky - py0;
+                                    float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                                    if (slen > kRadPx + 20f) {
+                                        float sux = sdx / slen;
+                                        float suy = sdy / slen;
+                                        GL11.glLineWidth(1.35f);
+                                        GL11.glColor4f(1.00f, 0.84f, 0.36f, 0.56f * fade);
+                                        drawScreenDashedLineRaw(px0 + sux * 14f, py0 + suy * 14f, kx - sux * kRadPx, ky - suy * kRadPx, 9f);
+                                    }
+                                }
+                            } else {
+                                // EXECUTING STRIKE: Bold solid gold converging attack arrow onto Killzone ring
+                                float sdx = kx - px0;
+                                float sdy = ky - py0;
+                                float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                                if (slen > kRadPx + 16f) {
+                                    float sux = sdx / slen;
+                                    float suy = sdy / slen;
+                                    float endX = kx - sux * kRadPx;
+                                    float endY = ky - suy * kRadPx;
+                                    GL11.glLineWidth(2.15f);
+                                    GL11.glColor4f(1.00f, 0.86f, 0.34f, 0.88f * fade);
+                                    GL11.glBegin(GL11.GL_LINES);
+                                    GL11.glVertex2f(px0 + sux * 14f, py0 + suy * 14f);
+                                    GL11.glVertex2f(endX, endY);
+                                    GL11.glEnd();
+                                    drawScreenArrowHeadRaw(px0, py0, endX, endY, 8.8f, 5.2f);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Selective OTC Support, Fixing & Flank Vectors (zero clutter on Autonomous divisions)
+                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+                    if (d.isUnderAnyPlayerCommandOrder()) continue;
+                    if (hasActiveStrikePlan && plan.participants.contains(d)) continue;
+                    if (d.otcOrder == null || !d.otcOrder.isActive(now)) continue;
+
+                    float dx0 = d.centroid.x * scale + offsetX;
+                    float dy0 = d.centroid.y * scale + offsetY;
+
+                    switch (d.otcOrder.type) {
+                        case REINFORCE: {
+                            DivisionState tf = d.otcOrder.targetFriendly;
+                            if (tf != null && tf.isCombatEffective() && tf.centroid != null) {
+                                float tx = tf.centroid.x * scale + offsetX;
+                                float ty = tf.centroid.y * scale + offsetY;
+                                float rdx = tx - dx0;
+                                float rdy = ty - dy0;
+                                float rlen = (float) Math.sqrt(rdx * rdx + rdy * rdy);
+                                if (rlen > 30f) {
+                                    float rux = rdx / rlen;
+                                    float ruy = rdy / rlen;
+                                    float endX = tx - rux * 16f;
+                                    float endY = ty - ruy * 16f;
+                                    GL11.glLineWidth(1.85f);
+                                    GL11.glColor4f(0.46f, 0.98f, 0.66f, 0.84f * fade);
+                                    drawScreenDashedLineRaw(dx0 + rux * 14f, dy0 + ruy * 14f, endX, endY, 9f);
+                                    drawScreenArrowHeadRaw(dx0, dy0, endX, endY, 8.2f, 4.8f);
+                                }
+                            }
+                            break;
+                        }
+                        case FORM_LINE: {
+                            if (d.stationPoint != null) {
+                                float fx = d.stationPoint.x * scale + offsetX;
+                                float fy = d.stationPoint.y * scale + offsetY;
+                                float bdx = 0f;
+                                float bdy = (group.side == 0) ? 1f : -1f;
+                                if (d.otcOrder.targetEnemy != null && d.otcOrder.targetEnemy.centroid != null) {
+                                    bdx = d.otcOrder.targetEnemy.centroid.x - d.stationPoint.x;
+                                    bdy = d.otcOrder.targetEnemy.centroid.y - d.stationPoint.y;
+                                } else if (group.echelonFrameInitialized) {
+                                    bdx = group.echelonAxisX;
+                                    bdy = group.echelonAxisY;
+                                }
+                                float blen = (float) Math.sqrt(bdx * bdx + bdy * bdy);
+                                if (blen > 1e-3f) {
+                                    bdx /= blen;
+                                    bdy /= blen;
+                                }
+                                float ppx = -bdy;
+                                float ppy = bdx;
+                                float barHalf = 14f;
+                                GL11.glLineWidth(2.15f);
+                                GL11.glColor4f(0.46f, 0.98f, 0.84f, 0.84f * fade);
+                                GL11.glBegin(GL11.GL_LINES);
+                                GL11.glVertex2f(fx - ppx * barHalf, fy - ppy * barHalf);
+                                GL11.glVertex2f(fx + ppx * barHalf, fy + ppy * barHalf);
+                                // Short forward teeth showing fixing direction
+                                GL11.glVertex2f(fx - ppx * barHalf, fy - ppy * barHalf);
+                                GL11.glVertex2f(fx - ppx * barHalf + bdx * 4.5f, fy - ppy * barHalf + bdy * 4.5f);
+                                GL11.glVertex2f(fx + ppx * barHalf, fy + ppy * barHalf);
+                                GL11.glVertex2f(fx + ppx * barHalf + bdx * 4.5f, fy + ppy * barHalf + bdy * 4.5f);
+                                GL11.glEnd();
+
+                                float sdx = fx - dx0;
+                                float sdy = fy - dy0;
+                                float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                                if (slen > 18f) {
+                                    GL11.glLineWidth(1.45f);
+                                    GL11.glColor4f(0.46f, 0.98f, 0.84f, 0.62f * fade);
+                                    drawScreenDashedLineRaw(dx0 + (sdx / slen) * 12f, dy0 + (sdy / slen) * 12f, fx, fy, 8f);
+                                }
+                            }
+                            break;
+                        }
+                        case FLANK: {
+                            if (d.stationPoint != null) {
+                                float fx = d.stationPoint.x * scale + offsetX;
+                                float fy = d.stationPoint.y * scale + offsetY;
+                                float sdx = fx - dx0;
+                                float sdy = fy - dy0;
+                                float slen = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                                if (slen > 24f) {
+                                    float sux = sdx / slen;
+                                    float suy = sdy / slen;
+                                    GL11.glLineWidth(1.5f);
+                                    GL11.glColor4f(0.58f, 0.90f, 1.00f, 0.66f * fade);
+                                    drawScreenDashedLineRaw(dx0 + sux * 13f, dy0 + suy * 13f, fx, fy, 9f);
+                                    drawScreenArrowHeadRaw(dx0, dy0, fx, fy, 7.2f, 4.3f);
+                                }
+                            }
+                            break;
+                        }
+                        default:
+                            break;
+                    }
+                }
             }
 
             private static void renderBattleGroupOperationalPrimitives(
@@ -3830,8 +4199,10 @@ public class TsfcWarroomRenderer {
                     }
                 }
 
-                // 2. CONVERGENT WOLFPACKS (Multi-cell task rings + crossfire attack vectors)
-                if (group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                // 2. CONVERGENT WOLFPACKS: Action Groups are formation groupings, so (Spec 01 C2-INV-21) they belong to
+                //    the Echelons layer: a dashed bracket enclosing each group's member divisions + its attack vector.
+                if (echelonsOverlayVisible
+                        && group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
                         && group.wolfpackCellCount >= 2) {
                     for (int c = 0; c < group.wolfpackCellCount; c++) {
                         boolean isLure = group.wolfpackCellLure[c];
@@ -3840,12 +4211,12 @@ public class TsfcWarroomRenderer {
                         float tx = group.wolfpackCellTargetPoints[c].x * scale + offsetX;
                         float ty = group.wolfpackCellTargetPoints[c].y * scale + offsetY;
                         if (isLure) {
-                            GL11.glColor4f(1.00f, 0.80f, 0.34f, 0.72f * fade);
+                            GL11.glColor4f(1.00f, 0.80f, 0.34f, 0.66f * fade);
                         } else {
-                            GL11.glColor4f(0.36f, 0.94f, 0.98f, 0.74f * fade);
+                            GL11.glColor4f(0.42f, 0.84f, 1.00f, 0.70f * fade);
                         }
-                        GL11.glLineWidth(1.85f);
-                        drawScreenDashedRingRaw(cx, cy, Math.max(16f, 420f * scale), 14);
+                        GL11.glLineWidth(1.6f);
+                        drawScreenDashedRingRaw(cx, cy, Math.max(16f, computeActionGroupBracketRadius(group, c) * scale), 18);
                         drawScreenDashedLineRaw(cx, cy, tx, ty, 10f);
                         drawScreenArrowHeadRaw(cx, cy, tx, ty, 8.5f, 5.0f);
                     }
@@ -3923,35 +4294,65 @@ public class TsfcWarroomRenderer {
                     float scale,
                     float offsetX,
                     float offsetY,
-                    float fade) {
+                    float fade,
+                    float now) {
                 if (group == null || group.divisions.isEmpty()) return;
                 String pfx = isAllied ? "ally_prim_" : "plr_prim_";
+                String sideTag = isAllied ? "ALLY " : "";
 
                 if (group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER
                         && group.carrierBreakwaterRadius > 100f) {
                     float hdg = group.carrierBreakwaterHeadingDeg;
-                    float bx = group.carrierBreakwaterCenter.x + CombatPhysicsProfile.fastCosDeg(hdg) * group.carrierBreakwaterRadius;
-                    float by = group.carrierBreakwaterCenter.y + CombatPhysicsProfile.fastSinDeg(hdg) * group.carrierBreakwaterRadius;
-                    drawWorldBandLabel(pfx + "bw", "BREAKWATER SCREEN", bx, by,
-                            new Color(120, 238, 255, 255), scale, offsetX, offsetY, fade * 0.92f);
+                    float bx = (group.carrierBreakwaterCenter.x + CombatPhysicsProfile.fastCosDeg(hdg) * group.carrierBreakwaterRadius) * scale + offsetX;
+                    float by = (group.carrierBreakwaterCenter.y + CombatPhysicsProfile.fastSinDeg(hdg) * group.carrierBreakwaterRadius) * scale + offsetY;
+                    DivisionModel.OtcBattleZone zAnvil = group.battleZones != null
+                            ? group.battleZones[DivisionModel.OtcBattleZoneType.CENTER_ANVIL.ordinal()]
+                            : null;
+                    String arcBalance = (zAnvil != null && zAnvil.active && zAnvil.hostileTsfDemand >= 8f)
+                            ? classifyForceBalanceLabel(zAnvil.friendlyTsfSupply + zAnvil.alliedTsfSupply, zAnvil.hostileTsfDemand)
+                            : "HOLDING";
+                    Color arcCol = resolveForceBalanceColor(arcBalance, false);
+                    String arcAction = (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION)
+                            ? "Escorts covering carriers on initiative"
+                            : "OTC screening ahead of carrier group";
+                    drawC2SituationCard(pfx + "bw", sideTag + "SCREEN ARC - " + arcBalance, arcAction,
+                            bx, by + 24f, bx, by, arcCol, CARD_COL_SUBTEXT, fade * 0.95f);
+
                     if (group.carrierGuideOrbitActive) {
-                        drawWorldBandLabel(pfx + "lee", "CARRIER LEE ORBIT",
-                                group.carrierGuideOrbitTarget.x, group.carrierGuideOrbitTarget.y,
-                                new Color(255, 218, 110, 255), scale, offsetX, offsetY, fade * 0.92f);
+                        float lx = group.carrierGuideOrbitTarget.x * scale + offsetX;
+                        float ly = group.carrierGuideOrbitTarget.y * scale + offsetY;
+                        drawC2SituationCard(pfx + "lee", sideTag + "CARRIER GUIDE - EVADING",
+                                "Carriers stepping back into safe lee",
+                                lx, ly - 24f, lx, ly, ZONE_COL_WEAK_SEAM, CARD_COL_SUBTEXT, fade * 0.95f);
                     }
                 } else if (group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
                         && group.wolfpackCellCount >= 2) {
-                    String[] numerals = {"I", "II", "III"};
-                    for (int c = 0; c < group.wolfpackCellCount; c++) {
-                        boolean lure = group.wolfpackCellLure[c];
-                        String lbl = "CELL " + numerals[Math.min(2, c)] + (lure ? " - LURE" : " - STRIKE");
-                        Color col = lure ? new Color(255, 210, 105, 255) : new Color(115, 242, 252, 255);
-                        drawWorldBandLabel(pfx + "wp" + c, lbl,
-                                group.wolfpackCellCentroids[c].x, group.wolfpackCellCentroids[c].y + 135f,
-                                col, scale, offsetX, offsetY, fade * 0.92f);
+                    // Spec 01 C2-INV-21: Action Groups are labelled like the echelons (pill badges, Echelons layer only),
+                    // placed astern of each group's bracket; force balance is read from the Battle Zones layer.
+                    if (echelonsOverlayVisible) {
+                        String[] numerals = {"I", "II", "III"};
+                        float bx = group.echelonFrameInitialized ? group.echelonAxisX : 0f;
+                        float by = group.echelonFrameInitialized ? group.echelonAxisY : (group.side == 0 ? 1f : -1f);
+                        for (int c = 0; c < group.wolfpackCellCount; c++) {
+                            boolean lure = group.wolfpackCellLure[c];
+                            float rad = computeActionGroupBracketRadius(group, c) + 70f;
+                            float wx = group.wolfpackCellCentroids[c].x - bx * rad;
+                            float wy = group.wolfpackCellCentroids[c].y - by * rad;
+                            drawScreenPillBadgeLabel(
+                                    pfx + "wp" + c,
+                                    sideTag + "ACTION GROUP " + numerals[Math.min(2, c)] + (lure ? " - LURE" : " - STRIKE"),
+                                    wx * scale + offsetX,
+                                    wy * scale + offsetY,
+                                    lure ? ZONE_COL_WEAK_SEAM : ZONE_COL_CYAN,
+                                    fade * 0.92f);
+                        }
                     }
                 } else if (group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE
-                        && group.crushedWingSide != 0 && group.echelonFrameInitialized) {
+                        && group.crushedWingSide != 0
+                        && group.echelonFrameInitialized
+                        && !battleZonesOverlayVisible) {
+                    // When Battle Zones are ON, PORT FLANK and STBD FLANK cards directly explain the Oblique attack & Refused flank;
+                    // when Battle Zones are OFF, render dedicated Oblique posture cards here so there is never duplicate card clutter.
                     float ax = group.echelonAxisX;
                     float ay = group.echelonAxisY;
                     float px = ay;
@@ -3961,25 +4362,39 @@ public class TsfcWarroomRenderer {
                     float wingU = Math.max(620f, group.echelonHalfWidth * 0.72f);
                     float cU = group.crushedWingSide * wingU;
                     float rU = -group.crushedWingSide * wingU;
-                    drawWorldBandLabel(pfx + "crush", "CRUSHED WING",
-                            ox + px * (cU * 0.86f) + ax * 680f, oy + py * (cU * 0.86f) + ay * 680f,
-                            new Color(255, 214, 96, 255), scale, offsetX, offsetY, fade * 0.94f);
-                    drawWorldBandLabel(pfx + "refuse", "REFUSED FLANK",
-                            ox + px * rU - ax * 360f, oy + py * rU - ay * 360f,
-                            new Color(155, 200, 252, 255), scale, offsetX, offsetY, fade * 0.88f);
+                    float cx = (ox + px * (cU * 0.86f) + ax * 680f) * scale + offsetX;
+                    float cy = (oy + py * (cU * 0.86f) + ay * 680f) * scale + offsetY;
+                    float rx = (ox + px * rU - ax * 360f) * scale + offsetX;
+                    float ry = (oy + py * rU - ay * 360f) * scale + offsetY;
+                    drawC2SituationCard(pfx + "crush", sideTag + "MAIN WING - OBLIQUE ATTACK",
+                            "OTC concentrating divisions on flank",
+                            cx, cy + 22f, cx, cy, ZONE_COL_WEAK_SEAM, CARD_COL_SUBTEXT, fade * 0.95f);
+                    drawC2SituationCard(pfx + "refuse", sideTag + "REFUSED FLANK - SCREENING",
+                            "OTC holding flank back at gun range",
+                            rx, ry - 22f, rx, ry, ZONE_COL_SANCTUARY, CARD_COL_SUBTEXT, fade * 0.92f);
                 }
 
                 for (int i = 0, n = group.divisions.size(); i < n; i++) {
                     DivisionState div = group.divisions.get(i);
                     if (div == null || !div.isCombatEffective() || div.centroid == null) continue;
                     if (div.activeNegationVetoTag != null) {
-                        drawWorldBandLabel(pfx + "veto" + i, div.activeNegationVetoTag,
-                                div.negationVetoTarget.x, div.negationVetoTarget.y,
-                                new Color(255, 128, 98, 255), scale, offsetX, offsetY, fade * 0.96f);
+                        float vx = div.negationVetoTarget.x * scale + offsetX;
+                        float vy = div.negationVetoTarget.y * scale + offsetY;
+                        String vetoExplain = "POCKET VETO".equals(div.activeNegationVetoTag)
+                                ? "OTC recalling division from crossfire"
+                                : ("ISOLATION VETO".equals(div.activeNegationVetoTag)
+                                        ? "OTC recalling isolated division"
+                                        : "OTC recalling escort to cover carriers");
+                        drawC2SituationCard(pfx + "veto" + i, "OTC VETO - " + div.activeNegationVetoTag,
+                                vetoExplain, vx, vy - 22f, vx, vy,
+                                ZONE_COL_DEFICIT, CARD_COL_ALERT_SUBTEXT, fade * 0.97f);
                     } else if (Math.abs(div.fireSectorDeconflictDeg) > 1f) {
-                        drawWorldBandLabel(pfx + "farc" + i, "CLEAR FIRING ARC",
-                                div.stationPoint.x, div.stationPoint.y,
-                                new Color(125, 245, 255, 255), scale, offsetX, offsetY, fade * 0.88f);
+                        float fx = div.stationPoint.x * scale + offsetX;
+                        float fy = div.stationPoint.y * scale + offsetY;
+                        drawC2SituationCard(pfx + "farc" + i, "FIRING LANE - BLOCKED",
+                                "OTC shifting division for clear shot",
+                                fx, fy - 22f, fx, fy,
+                                ZONE_COL_CYAN, CARD_COL_SUBTEXT, fade * 0.92f);
                     }
                 }
             }
@@ -4339,8 +4754,373 @@ public class TsfcWarroomRenderer {
                 GL11.glVertex2f(wxB * scale + offsetX, wyB * scale + offsetY);
             }
 
-            private static final float[] SCRATCH_BZ_LBL_SX = new float[8];
-            private static final float[] SCRATCH_BZ_LBL_SY = new float[8];
+            private static final int MAX_C2_CARDS = 40;
+            private static final float[] SCRATCH_C2_CARD_X0 = new float[MAX_C2_CARDS];
+            private static final float[] SCRATCH_C2_CARD_Y0 = new float[MAX_C2_CARDS];
+            private static final float[] SCRATCH_C2_CARD_X1 = new float[MAX_C2_CARDS];
+            private static final float[] SCRATCH_C2_CARD_Y1 = new float[MAX_C2_CARDS];
+            private static int scratchC2CardCount = 0;
+
+            private static void resetC2CardDeconfliction(
+                    BattleGroupState group, float scale, float offsetX, float offsetY) {
+                scratchC2CardCount = 0;
+                if (group == null) return;
+                // Reserve screen-space keep-out boxes around each friendly division's callsign + subtitle stack
+                // so C2 Situation Cards never cover division names!
+                for (int i = 0, n = group.divisions.size(); i < n && scratchC2CardCount < MAX_C2_CARDS; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+                    float sx = d.centroid.x * scale + offsetX;
+                    float sy = d.centroid.y * scale + offsetY;
+                    SCRATCH_C2_CARD_X0[scratchC2CardCount] = sx - 86f;
+                    SCRATCH_C2_CARD_Y0[scratchC2CardCount] = sy - 26f;
+                    SCRATCH_C2_CARD_X1[scratchC2CardCount] = sx + 86f;
+                    SCRATCH_C2_CARD_Y1[scratchC2CardCount] = sy + 24f;
+                    scratchC2CardCount++;
+                }
+            }
+
+            public static String classifyForceBalanceLabel(float friendlySupply, float hostileDemand) {
+                if (hostileDemand < 6f) {
+                    return "UNCONTESTED";
+                }
+                float ratio = friendlySupply / Math.max(1f, hostileDemand);
+                if (ratio >= 1.25f) {
+                    return "FIRE SUPERIORITY";
+                }
+                if (ratio < 0.80f) {
+                    return "FIRE INFERIORITY";
+                }
+                return "FIRE PARITY";
+            }
+
+            private static Color resolveForceBalanceColor(String forceStatus, boolean hasExposedFlank) {
+                if ("FIRE INFERIORITY".equals(forceStatus) || "THREATENED".equals(forceStatus)) {
+                    return ZONE_COL_DEFICIT;
+                }
+                if (hasExposedFlank) {
+                    return ZONE_COL_WEAK_SEAM;
+                }
+                if ("FIRE SUPERIORITY".equals(forceStatus) || "PROTECTED".equals(forceStatus) || "SCOUTING".equals(forceStatus)) {
+                    return ZONE_COL_TEAL;
+                }
+                if ("RESERVE READY".equals(forceStatus) || "FOCUS STRIKE".equals(forceStatus)) {
+                    return ZONE_COL_WEAK_SEAM;
+                }
+                return ZONE_COL_CYAN;
+            }
+
+            /**
+             * Spec 01 C2-INV-21: world-space radius of an Action Group bracket, enclosing every member division of the
+             * group (centroid distance + footprint), never smaller than the old 420u task ring.
+             */
+            public static float computeActionGroupBracketRadius(BattleGroupState group, int cellIdx) {
+                if (group == null || cellIdx < 0 || cellIdx >= group.wolfpackCellCentroids.length) return 420f;
+                Vector2f c = group.wolfpackCellCentroids[cellIdx];
+                float rad = 420f;
+                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isCombatEffective() || d.centroid == null || d.wolfpackCellIndex != cellIdx) continue;
+                    float r = DivisionUiWidgets.distance(d.centroid, c) + Math.max(150f, d.spreadRadius) + 120f;
+                    if (r > rad) rad = r;
+                }
+                return Math.min(2600f, rad);
+            }
+
+            public static String describeWolfpackCellForceStatus(BattleGroupState group, int cellIdx) {
+                if (group == null || cellIdx < 0 || cellIdx >= 3) return "UNCONTESTED";
+                float sup = group.wolfpackCellTsfSupply[cellIdx];
+                float dem = group.wolfpackCellEnemyDemand[cellIdx];
+                if (dem < 6f) {
+                    return group.mainBodyContactDeveloped ? "MANEUVERING" : "APPROACHING";
+                }
+                return classifyForceBalanceLabel(sup, dem);
+            }
+
+            public static String describeWolfpackCellOtcAction(BattleGroupState group, int cellIdx, float now) {
+                if (group == null || cellIdx < 0 || cellIdx >= 3) return "Divisions maneuvering";
+                boolean isLure = group.wolfpackCellLure[cellIdx];
+                boolean anyOtherLure = false;
+                for (int c = 0; c < group.wolfpackCellCount; c++) {
+                    if (c != cellIdx && group.wolfpackCellLure[c]) {
+                        anyOtherLure = true;
+                        break;
+                    }
+                }
+                boolean reinforcingThisCell = false;
+                boolean ventingInCell = false;
+                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isCombatEffective()) continue;
+                    if (d.otcOrder != null && d.otcOrder.isActive(now)
+                            && d.otcOrder.type == DivisionModel.OtcOrderType.REINFORCE
+                            && d.otcOrder.targetFriendly != null
+                            && d.otcOrder.targetFriendly.wolfpackCellIndex == cellIdx) {
+                        reinforcingThisCell = true;
+                    }
+                    if (d.wolfpackCellIndex == cellIdx
+                            && d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT) {
+                        ventingInCell = true;
+                    }
+                }
+                if (reinforcingThisCell) {
+                    return "OTC reinforcing pressured group";
+                }
+                String forceStatus = describeWolfpackCellForceStatus(group, cellIdx);
+                if ("FIRE INFERIORITY".equals(forceStatus) && hasAvailableReinforcementReserve(group, null, now)) {
+                    return isLure ? "Kiting enemy - OTC ready to reinforce" : "OTC intends to reinforce";
+                }
+                boolean autonomousStyle = group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION
+                        || group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+                if (isLure) {
+                    return autonomousStyle
+                            ? "Giving ground to draw enemy line in"
+                            : "OTC kiting enemy to draw fire";
+                }
+                if (anyOtherLure) {
+                    return autonomousStyle
+                            ? "Striking enemy's exposed flank"
+                            : "OTC striking enemy's exposed flank";
+                }
+                if (ventingInCell) {
+                    return "Rotating high-flux ships to vent";
+                }
+                if (group.wolfpackCellEnemyDemand[cellIdx] < 6f) {
+                    return autonomousStyle
+                            ? "Closing on crossfire bearing"
+                            : "OTC converging on crossfire bearing";
+                }
+                return autonomousStyle
+                        ? "Skirmishing on crossfire bearing"
+                        : "OTC coordinating crossfire attack";
+            }
+
+            private static boolean hasAvailableReinforcementReserve(
+                    BattleGroupState group, DivisionModel.OtcBattleZoneType targetZone, float now) {
+                if (group == null || !group.authority.allowsRetasking()
+                        || !group.isPlayEnabled(PermanentDivisionManager.OtcPlay.RESERVE_AND_GENERAL_CHASE)) {
+                    return false;
+                }
+                if (group.reserveDivision != null && !group.reserveCommitted && group.reserveDivision.isCombatEffective()) {
+                    return true;
+                }
+                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isAbleCombatEffective() || d.isUnderAnyPlayerCommandOrder()) continue;
+                    if (d.archetype != null && (d.archetype.isCarrierArchetype() || d.archetype == DivisionArchetype.SERVICE_GROUP)) {
+                        continue;
+                    }
+                    if (targetZone != null && (d.observedBattleZone == targetZone || d.assignedBattleZone == targetZone)) {
+                        continue;
+                    }
+                    if (d.effectiveEngagementLevel < 0.16f && d.avgFluxLevel < 0.45f) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            public static String describeBattleZoneForceStatus(
+                    DivisionModel.OtcBattleZone z, BattleGroupState group) {
+                if (z == null || group == null) return "UNCONTESTED";
+                float sup = z.friendlyTsfSupply + z.alliedTsfSupply;
+                float dem = z.hostileTsfDemand;
+                switch (z.type) {
+                    case STRIKE_KILL_BOX:
+                        return "FOCUS STRIKE";
+                    case REAR_SANCTUARY:
+                        if (dem >= 8f) {
+                            return classifyForceBalanceLabel(sup, dem);
+                        }
+                        if (group.reserveDivision != null && !group.reserveCommitted && group.reserveDivision.isCombatEffective()) {
+                            return "RESERVE READY";
+                        }
+                        return "PROTECTED";
+                    case VAN_RECON_SCREEN:
+                        if (!group.mainBodyContactDeveloped) {
+                            return dem >= 5f ? "CONTACT SPOTTED" : "SCOUTING";
+                        }
+                        return dem >= 6f ? classifyForceBalanceLabel(sup, dem) : "SCREENING";
+                    default:
+                        if (!group.mainBodyContactDeveloped && dem < 10f) {
+                            return "APPROACHING";
+                        }
+                        return classifyForceBalanceLabel(sup, dem);
+                }
+            }
+
+            public static String describeBattleZoneOtcAction(
+                    DivisionModel.OtcBattleZone z, BattleGroupState group, float now) {
+                if (z == null || group == null) return "";
+                float sup = z.friendlyTsfSupply + z.alliedTsfSupply;
+                float dem = z.hostileTsfDemand;
+                String balance = classifyForceBalanceLabel(sup, dem);
+
+                if (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX) {
+                    if (group.strikePlan != null && group.strikePlan.target != null) {
+                        int nPart = group.strikePlan.participants.size();
+                        String divWord = (nPart == 1) ? "division" : "divisions";
+                        if (!group.strikePlan.committed && group.strikePlan.strikeTime > now + 0.5f) {
+                            return String.format(Locale.ROOT, "%d %s marshaling (strike in %.0fs)",
+                                    nPart, divWord, Math.max(1f, group.strikePlan.strikeTime - now));
+                        }
+                        return nPart + " " + divWord + " executing synchronized strike";
+                    }
+                    return "OTC springing multi-division ambush";
+                }
+
+                if (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY) {
+                    if (dem >= 8f) {
+                        return "Rear threatened - OTC intercepting";
+                    }
+                    int venting = 0;
+                    int carriers = 0;
+                    for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                        DivisionState d = group.divisions.get(i);
+                        if (d == null || !d.isCombatEffective()) continue;
+                        if (d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT
+                                || d.currentIntent == DivisionModel.DivisionIntentType.BREAK_OFF_AND_RETIRE) {
+                            venting++;
+                        } else if (d.archetype != null && d.archetype.isCarrierArchetype()) {
+                            carriers++;
+                        }
+                    }
+                    if (venting > 0) {
+                        return "High-flux divisions venting behind line";
+                    }
+                    if (group.reserveDivision != null && !group.reserveCommitted && group.reserveDivision.isCombatEffective()) {
+                        return "OTC holding reserve behind battle line";
+                    }
+                    if (carriers > 0) {
+                        return "Carriers & support operating in lee";
+                    }
+                    return "Protected rotation space behind line";
+                }
+
+                if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) {
+                    if (!group.mainBodyContactDeveloped) {
+                        boolean hasScouts = false;
+                        for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                            DivisionState d = group.divisions.get(i);
+                            if (d == null || !d.isCombatEffective()) continue;
+                            PermanentDivisionManager.DivisionMissionType m = DivisionCommanderAI.resolveActiveMission(d, now);
+                            if (m == PermanentDivisionManager.DivisionMissionType.SCOUTING
+                                    || m == PermanentDivisionManager.DivisionMissionType.ARMED_RECONNAISSANCE) {
+                                hasScouts = true;
+                                break;
+                            }
+                        }
+                        if (hasScouts) {
+                            return dem >= 5f ? "Forward scouts holding contact" : "Forward scouts reconnoitering ahead";
+                        }
+                        return "Vanguard leading main body";
+                    }
+                    return "OTC screening fast enemy threats";
+                }
+
+                // Frontline sectors: CENTER_ANVIL, PORT_WING_SECTOR, STARBOARD_WING_SECTOR
+                boolean inboundReinforce = false;
+                boolean tradingSpace = false;
+                boolean flankingOrderHere = false;
+                boolean vetoHere = false;
+                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                    DivisionState d = group.divisions.get(i);
+                    if (d == null || !d.isCombatEffective()) continue;
+                    boolean inThisZone = (d.observedBattleZone == z.type || d.assignedBattleZone == z.type);
+                    if (d.otcOrder != null && d.otcOrder.isActive(now)) {
+                        if (d.otcOrder.type == DivisionModel.OtcOrderType.REINFORCE && d.otcOrder.targetFriendly != null) {
+                            DivisionState td = d.otcOrder.targetFriendly;
+                            if (td.observedBattleZone == z.type || td.assignedBattleZone == z.type) {
+                                inboundReinforce = true;
+                            }
+                        }
+                        if (inThisZone && d.otcOrder.type == DivisionModel.OtcOrderType.TACTICAL_RETREAT) {
+                            tradingSpace = true;
+                        }
+                        if (d.otcOrder.type == DivisionModel.OtcOrderType.FLANK) {
+                            if ((z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR && d.otcOrder.flankSide > 0f)
+                                    || (z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR && d.otcOrder.flankSide < 0f)
+                                    || inThisZone) {
+                                flankingOrderHere = true;
+                            }
+                        }
+                    }
+                    if (inThisZone) {
+                        if (d.currentIntent == DivisionModel.DivisionIntentType.TRADE_SPACE_FOR_TIME
+                                || d.currentIntent == DivisionModel.DivisionIntentType.FEIGNED_RETREAT) {
+                            tradingSpace = true;
+                        }
+                        if (d.activeNegationVetoTag != null) {
+                            vetoHere = true;
+                        }
+                    }
+                }
+
+                if (inboundReinforce) {
+                    return "OTC reinforcing sector";
+                }
+                if (vetoHere) {
+                    return "OTC recalling exposed division";
+                }
+                if (group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE
+                        && group.crushedWingSide != 0) {
+                    boolean isCrushedSide = (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR && group.crushedWingSide < 0)
+                            || (z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR && group.crushedWingSide > 0);
+                    boolean isRefusedSide = (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR && group.crushedWingSide > 0)
+                            || (z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR && group.crushedWingSide < 0);
+                    if (isCrushedSide) {
+                        return "OTC concentrating oblique flank attack";
+                    }
+                    if (isRefusedSide) {
+                        return "Refused flank - holding at gun range";
+                    }
+                }
+                if ("FIRE INFERIORITY".equals(balance) && dem >= 10f) {
+                    if (hasAvailableReinforcementReserve(group, z.type, now)) {
+                        return "OTC intends to reinforce";
+                    }
+                    if (tradingSpace) {
+                        return "OTC trading space for time";
+                    }
+                    return (group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY)
+                            ? "Outnumbered - focusing fire on lead threat"
+                            : "Holding enemy pressure at standoff";
+                }
+                if (!group.mainBodyContactDeveloped && dem < 10f) {
+                    return (z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL)
+                            ? "OTC advancing main battle line"
+                            : "OTC advancing flank echelon";
+                }
+                if (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                        || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR) {
+                    if (z.seamOpportunityScore > 18f) {
+                        return flankingOrderHere
+                                ? "Exposed flank - OTC turning enemy line"
+                                : "Exposed enemy flank open to attack";
+                    }
+                    if (flankingOrderHere) {
+                        return "OTC enveloping enemy flank";
+                    }
+                    return (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION)
+                            ? "Divisions contesting flank on initiative"
+                            : "OTC contesting flank sector";
+                }
+                if (group.currentPhase == DivisionModel.BattlePhase.GENERAL_CHASE) {
+                    return "OTC pressing general chase";
+                }
+                if (tradingSpace) {
+                    return "OTC trading space for time";
+                }
+                if (group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
+                    return "OTC coordinating fleet target focus";
+                }
+                if (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION) {
+                    return "Divisions fighting on own initiative";
+                }
+                return "FIRE SUPERIORITY".equals(balance)
+                        ? "OTC fixing & breaking enemy center"
+                        : "OTC fixing enemy battle line";
+            }
 
             private static void renderBattleGroupOtcZonesLabels(
                     BattleGroupState group,
@@ -4348,76 +5128,239 @@ public class TsfcWarroomRenderer {
                     float scale,
                     float offsetX,
                     float offsetY,
-                    float fade) {
+                    float fade,
+                    float now) {
                 if (group == null || group.battleZones == null) return;
                 float ax = group.echelonFrameInitialized ? group.echelonAxisX : 0f;
                 float ay = group.echelonFrameInitialized ? group.echelonAxisY : (group.side == 0 ? 1f : -1f);
+                float px = ay;
+                float py = -ax;
                 String pfx = isAllied ? "ally_bz_" : "plr_bz_";
+                String sideTag = isAllied ? "ALLY " : "";
 
-                int placedCount = 0;
+                // When Convergent Wolfpacks or Carrier-Guided Breakwater is active, its dedicated Cell / Screen Arc cards
+                // represent the surface fighting sectors directly — avoid stacking duplicate CENTER/PORT/STBD cards on top!
+                boolean wolfpacksActive = group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                        && group.wolfpackCellCount >= 2;
+                boolean breakwaterActive = group.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER
+                        && group.carrierBreakwaterRadius > 100f;
+
                 for (int zi = 0; zi < group.battleZones.length; zi++) {
                     DivisionModel.OtcBattleZone z = group.battleZones[zi];
                     if (z == null || !z.active) continue;
-                    // Skip low-signal Recon Screen badge once Main Body Contact has developed unless hostile demand exists in Van
+
+                    if (wolfpacksActive
+                            && (z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL
+                                    || z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                                    || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)) {
+                        continue;
+                    }
+                    if (breakwaterActive && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL) {
+                        continue;
+                    }
+                    // Once main-body battle is joined, only show FORWARD SCREEN when fast enemy threats are actually being screened
                     if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
                             && group.mainBodyContactDeveloped
                             && z.hostileTsfDemand < 8f) {
                         continue;
                     }
+
+                    float anchorWx = (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f)
+                            ? z.center.x
+                            : z.peakPoint.x;
+                    float anchorWy = (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f)
+                            ? z.center.y
+                            : z.peakPoint.y;
+
                     float wx, wy;
                     if (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f) {
-                        wx = z.center.x + ax * (z.focalRadius * 0.85f);
-                        wy = z.center.y + ay * (z.focalRadius * 0.85f);
+                        wx = z.center.x + ax * (z.focalRadius * 0.92f);
+                        wy = z.center.y + ay * (z.focalRadius * 0.92f);
                     } else {
-                        float offR = Math.min(340f, Math.max(160f, z.effectiveRadius * 0.36f));
+                        float offR = Math.min(380f, Math.max(190f, z.effectiveRadius * 0.40f));
                         float dirSign = (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY) ? -1f : 1f;
-                        wx = z.peakPoint.x + ax * offR * dirSign;
-                        wy = z.peakPoint.y + ay * offR * dirSign;
+                        float latPush = (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR) ? -140f
+                                : (z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR ? 140f : 0f);
+                        wx = z.peakPoint.x + ax * offR * dirSign + px * latPush;
+                        wy = z.peakPoint.y + ay * offR * dirSign + py * latPush;
                     }
+
+                    String zoneName = z.type.warroomLabel;
+                    if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN && !group.mainBodyContactDeveloped) {
+                        zoneName = "RECON SCREEN";
+                    }
+                    String forceStatus = describeBattleZoneForceStatus(z, group);
+                    String actionLine = describeBattleZoneOtcAction(z, group, now);
+                    boolean hasExposedFlank = (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                            || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)
+                            && z.seamOpportunityScore > 18f
+                            && !"FIRE INFERIORITY".equals(forceStatus);
+                    Color hdrCol = resolveForceBalanceColor(forceStatus, hasExposedFlank);
+                    Color subCol = "FIRE INFERIORITY".equals(forceStatus) ? CARD_COL_ALERT_SUBTEXT : CARD_COL_SUBTEXT;
 
                     float sx = wx * scale + offsetX;
                     float sy = wy * scale + offsetY;
-                    // Screen-space de-overlap repulsion so Battle Zone pill badges never stack on top of one another!
-                    for (int pass = 0; pass < 3; pass++) {
-                        for (int pi = 0; pi < placedCount; pi++) {
-                            float dx = sx - SCRATCH_BZ_LBL_SX[pi];
-                            float dy = sy - SCRATCH_BZ_LBL_SY[pi];
-                            if (Math.abs(dx) < 155f && Math.abs(dy) < 24f) {
-                                sy += (dy >= 0f ? 1f : -1f) * (24f - Math.abs(dy));
-                            }
+                    float anchorSx = anchorWx * scale + offsetX;
+                    float anchorSy = anchorWy * scale + offsetY;
+                    drawC2SituationCard(
+                            pfx + zi,
+                            sideTag + zoneName + " - " + forceStatus,
+                            actionLine,
+                            sx, sy, anchorSx, anchorSy,
+                            hdrCol, subCol, fade * 0.96f);
+                }
+            }
+
+            /**
+             * Renders a high-contrast, 93%-opaque 2-line Tactical C2 Situation Card with a 3.5px colored status accent
+             * bar on the left, drop shadow, screen-space AABB de-overlap against other C2 cards and division callsigns,
+             * and a crisp leader stem back to its world focal reticle.
+             */
+            private static void drawC2SituationCard(
+                    String key,
+                    String headerText,
+                    String subText,
+                    float desiredSx,
+                    float desiredSy,
+                    float anchorSx,
+                    float anchorSy,
+                    Color accentColor,
+                    Color subTextColor,
+                    float alpha) {
+                LabelAPI hdrLbl = getCachedLabel(key + "_h", headerText, Fonts.ORBITRON_12, accentColor);
+                if (hdrLbl == null) return;
+                float hw = getCachedUiLabelWidth(key + "_h", hdrLbl, headerText);
+                float hh = getCachedUiLabelHeight(key + "_h", hdrLbl, headerText);
+
+                boolean hasSub = subText != null && !subText.isEmpty();
+                LabelAPI subLbl = hasSub ? getCachedLabel(key + "_s", subText, Fonts.GROUP_NUM_FONT, subTextColor) : null;
+                float sw = (subLbl != null) ? getCachedUiLabelWidth(key + "_s", subLbl, subText) : 0f;
+                float sh = (subLbl != null) ? getCachedUiLabelHeight(key + "_s", subLbl, subText) : 0f;
+
+                float padLeft = 11f;
+                float padRight = 9f;
+                float padV = 5f;
+                float lineGap = (subLbl != null) ? 2f : 0f;
+                float contentW = Math.max(hw, sw);
+                float cardW = Math.round(contentW + padLeft + padRight);
+                float cardH = Math.round(hh + (subLbl != null ? (sh + lineGap) : 0f) + padV * 2f);
+
+                float cx = desiredSx;
+                float cy = desiredSy;
+                for (int pass = 0; pass < 4; pass++) {
+                    for (int i = 0; i < scratchC2CardCount; i++) {
+                        float ox0 = SCRATCH_C2_CARD_X0[i] - 5f;
+                        float oy0 = SCRATCH_C2_CARD_Y0[i] - 4f;
+                        float ox1 = SCRATCH_C2_CARD_X1[i] + 5f;
+                        float oy1 = SCRATCH_C2_CARD_Y1[i] + 4f;
+                        float x0 = cx - cardW * 0.5f;
+                        float y0 = cy - cardH * 0.5f;
+                        float x1 = cx + cardW * 0.5f;
+                        float y1 = cy + cardH * 0.5f;
+                        if (x1 > ox0 && x0 < ox1 && y1 > oy0 && y0 < oy1) {
+                            float oMidY = 0.5f * (oy0 + oy1);
+                            float pushY = (cy >= oMidY) ? (oy1 - y0 + 2f) : -(y1 - oy0 + 2f);
+                            cy += pushY;
                         }
                     }
-                    if (placedCount < SCRATCH_BZ_LBL_SX.length) {
-                        SCRATCH_BZ_LBL_SX[placedCount] = sx;
-                        SCRATCH_BZ_LBL_SY[placedCount] = sy;
-                        placedCount++;
+                }
+                if (Global.getSettings() != null) {
+                    float scrW = Global.getSettings().getScreenWidth();
+                    float scrH = Global.getSettings().getScreenHeight();
+                    if (scrW > 300f && scrH > 300f) {
+                        cx = Math.max(cardW * 0.5f + 12f, Math.min(scrW - cardW * 0.5f - 58f, cx));
+                        cy = Math.max(cardH * 0.5f + 14f, Math.min(scrH - cardH * 0.5f - 82f, cy));
                     }
+                }
+                float x0 = Math.round(cx - cardW * 0.5f);
+                float y0 = Math.round(cy - cardH * 0.5f);
+                float x1 = x0 + cardW;
+                float y1 = y0 + cardH;
 
-                    int sup = Math.round(z.friendlyTsfSupply + z.alliedTsfSupply);
-                    int dem = Math.round(z.hostileTsfDemand);
-                    boolean hasWeakSeam = z.seamOpportunityScore > 18f;
-                    float deficit = z.hostileTsfDemand - (z.friendlyTsfSupply + z.alliedTsfSupply);
-                    String statusSuffix;
-                    Color col;
-                    if (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX) {
-                        statusSuffix = String.format(Locale.ROOT, "  %d:%d", sup, dem);
-                        col = ZONE_COL_WEAK_SEAM;
-                    } else if (hasWeakSeam) {
-                        statusSuffix = String.format(Locale.ROOT, "  OPEN %d:%d", sup, dem);
-                        col = ZONE_COL_WEAK_SEAM;
-                    } else if (deficit > 8f) {
-                        statusSuffix = String.format(Locale.ROOT, "  %d:%d !", sup, dem);
-                        col = ZONE_COL_DEFICIT;
-                    } else if (dem > 0) {
-                        statusSuffix = String.format(Locale.ROOT, "  %d:%d", sup, dem);
-                        col = (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) ? ZONE_COL_TEAL : ZONE_COL_CYAN;
-                    } else {
-                        statusSuffix = String.format(Locale.ROOT, "  %d", sup);
-                        col = (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY) ? ZONE_COL_SANCTUARY
-                                : (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN ? ZONE_COL_TEAL : ZONE_COL_CYAN);
-                    }
-                    String txt = (isAllied ? "ALLY " : "") + z.type.warroomLabel + statusSuffix;
-                    drawScreenPillBadgeLabel(pfx + zi, txt, sx, sy, col, fade * 0.94f);
+                if (scratchC2CardCount < MAX_C2_CARDS) {
+                    SCRATCH_C2_CARD_X0[scratchC2CardCount] = x0;
+                    SCRATCH_C2_CARD_Y0[scratchC2CardCount] = y0;
+                    SCRATCH_C2_CARD_X1[scratchC2CardCount] = x1;
+                    SCRATCH_C2_CARD_Y1[scratchC2CardCount] = y1;
+                    scratchC2CardCount++;
+                }
+
+                float ar = accentColor.getRed() / 255f;
+                float ag = accentColor.getGreen() / 255f;
+                float ab = accentColor.getBlue() / 255f;
+
+                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+                GL11.glDisable(GL11.GL_TEXTURE_2D);
+                GL11.glEnable(GL11.GL_BLEND);
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+
+                // Anchor leader stem + focal diamond when card sits outside its anchor point
+                float nearX = Math.max(x0, Math.min(x1, anchorSx));
+                float nearY = Math.max(y0, Math.min(y1, anchorSy));
+                float ldx = anchorSx - nearX;
+                float ldy = anchorSy - nearY;
+                float lDist = (float) Math.sqrt(ldx * ldx + ldy * ldy);
+                if (lDist > 8f && lDist < 280f) {
+                    GL11.glLineWidth(1.25f);
+                    GL11.glColor4f(ar, ag, ab, 0.52f * alpha);
+                    GL11.glBegin(GL11.GL_LINES);
+                    GL11.glVertex2f(nearX, nearY);
+                    GL11.glVertex2f(anchorSx, anchorSy);
+                    GL11.glEnd();
+                    float pr = 3.2f;
+                    GL11.glColor4f(ar, ag, ab, 0.82f * alpha);
+                    GL11.glBegin(GL11.GL_QUADS);
+                    GL11.glVertex2f(anchorSx, anchorSy + pr);
+                    GL11.glVertex2f(anchorSx + pr, anchorSy);
+                    GL11.glVertex2f(anchorSx, anchorSy - pr);
+                    GL11.glVertex2f(anchorSx - pr, anchorSy);
+                    GL11.glEnd();
+                }
+
+                // Drop shadow for crisp separation over bright map elements
+                GL11.glColor4f(0.00f, 0.01f, 0.02f, 0.56f * alpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(x0 + 2f, y0 - 2f);
+                GL11.glVertex2f(x1 + 2f, y0 - 2f);
+                GL11.glVertex2f(x1 + 2f, y1 - 2f);
+                GL11.glVertex2f(x0 + 2f, y1 - 2f);
+                GL11.glEnd();
+
+                // 93%-opaque deep slate-navy card fill
+                GL11.glColor4f(0.028f, 0.052f, 0.084f, 0.93f * alpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(x0, y0);
+                GL11.glVertex2f(x1, y0);
+                GL11.glVertex2f(x1, y1);
+                GL11.glVertex2f(x0, y1);
+                GL11.glEnd();
+
+                // Solid 3.5px left status accent bar
+                GL11.glColor4f(ar, ag, ab, 0.95f * alpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(x0, y0);
+                GL11.glVertex2f(x0 + 3.5f, y0);
+                GL11.glVertex2f(x0 + 3.5f, y1);
+                GL11.glVertex2f(x0, y1);
+                GL11.glEnd();
+
+                // Crisp status-tinted outer frame
+                GL11.glLineWidth(1.25f);
+                GL11.glColor4f(ar, ag, ab, 0.74f * alpha);
+                GL11.glBegin(GL11.GL_LINE_LOOP);
+                GL11.glVertex2f(x0, y0);
+                GL11.glVertex2f(x1, y0);
+                GL11.glVertex2f(x1, y1);
+                GL11.glVertex2f(x0, y1);
+                GL11.glEnd();
+                GL11.glPopAttrib();
+
+                float textX = x0 + padLeft;
+                if (subLbl != null) {
+                    drawLabelCached(key + "_h", hdrLbl, headerText, textX, Math.round(y1 - padV - hh), alpha);
+                    drawLabelCached(key + "_s", subLbl, subText, textX, Math.round(y0 + padV), alpha * 0.98f);
+                } else {
+                    drawLabelCached(key + "_h", hdrLbl, headerText, textX, Math.round(cy - hh * 0.5f), alpha);
                 }
             }
 
@@ -4480,21 +5423,28 @@ public class TsfcWarroomRenderer {
 
             String authName = playerGroup.authority != null ? playerGroup.authority.dropdownLabel : "Direction";
             String phaseName = playerGroup.currentPhase != null ? playerGroup.currentPhase.displayName : "Approach";
-            String gForm = playerGroup.activeFleetWideFormation != null
-                    ? playerGroup.activeFleetWideFormation.displayName
-                    : "Auto";
+            String postureTitle = PermanentDivisionManager.resolveOtcConductCouplingTitle(
+                    playerGroup.authority,
+                    playerGroup.operationalAnchor,
+                    playerGroup.decisiveArm,
+                    playerGroup.engagementDiscipline);
             int engPct = Math.round(Math.max(0f, Math.min(1f, playerGroup.smoothedEngagementLevel)) * 100f);
             float safeRatio = (Float.isNaN(playerGroup.forceRatio) || Float.isInfinite(playerGroup.forceRatio))
                     ? 1.0f
                     : playerGroup.forceRatio;
             String contactTag = playerGroup.mainBodyContactDeveloped
-                    ? "DEVELOPED"
+                    ? ("Engaged " + engPct + "%")
                     : (playerGroup.unspottedEnemyReserveDemandTsf > 4f
-                        ? String.format(Locale.ROOT, "RECON (FoW %d TSF)", Math.round(playerGroup.unspottedEnemyReserveDemandTsf))
-                        : "APPROACH");
+                        ? "Unspotted Enemy Reserves"
+                        : "Closing");
+            String fleetBalance = !playerGroup.mainBodyContactDeveloped && engPct < 8
+                    ? String.format(Locale.ROOT, "Odds %.2fx", safeRatio)
+                    : ((safeRatio >= 1.25f ? "Fire Superiority"
+                            : (safeRatio < 0.80f ? "Fire Inferiority" : "Fire Parity"))
+                        + String.format(Locale.ROOT, " (%.2fx)", safeRatio));
             String summary = String.format(Locale.ROOT,
-                    "C2  |  Auth: %s  |  Phase: %s  |  Grand Form: %s  |  Contact: %s  |  Engaged: %d%%  |  Force: %.2fx",
-                    authName, phaseName, gForm, contactTag, engPct, safeRatio);
+                    "C2 [%s]  |  %s  |  Phase: %s  |  %s  |  %s",
+                    c2OverlayMode.displayName, postureTitle, phaseName, contactTag, fleetBalance);
 
             Color textCol = new Color(195, 240, 255, 255);
             LabelAPI lbl = getCachedLabel("c2_top_hdr", summary, Fonts.ORBITRON_12, textCol);
@@ -4510,7 +5460,7 @@ public class TsfcWarroomRenderer {
             GL11.glDisable(GL11.GL_TEXTURE_2D);
             GL11.glEnable(GL11.GL_BLEND);
             GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-            GL11.glColor4f(0.03f, 0.07f, 0.11f, 0.88f * fade);
+            GL11.glColor4f(0.03f, 0.07f, 0.11f, 0.92f * fade);
             GL11.glBegin(GL11.GL_QUADS);
             GL11.glVertex2f(boxX, boxY);
             GL11.glVertex2f(boxX + boxW, boxY);
@@ -4528,50 +5478,57 @@ public class TsfcWarroomRenderer {
             GL11.glPopAttrib();
 
             drawLabelCached("c2_top_hdr", lbl, summary, boxX + 14f, Math.round(boxY + (boxH - th) * 0.5f), fade * 0.96f);
-
-            // Clickable OTC Battle Zones sub-toggle pill anchored directly beneath the C2 header bar
-            float pillX = Math.round((screenW - C2_ZONES_PILL_W) * 0.5f);
-            float pillY = Math.round(screenH - C2_ZONES_PILL_TOP_MARGIN);
-            boolean pillHovered = isPointInBattleZonesTogglePill(lastMouseX, lastMouseY, screenW, screenH);
-            String pillText = battleZonesOverlayVisible ? "OTC BATTLE ZONES: ON" : "OTC BATTLE ZONES: OFF";
-            Color pillTextCol = battleZonesOverlayVisible ? ZONE_PILL_ON_COL : ZONE_PILL_OFF_COL;
-            LabelAPI pillLbl = getCachedLabel("c2_bz_pill", pillText, Fonts.ORBITRON_12, pillTextCol);
-            if (pillLbl != null) {
-                float ptw = getCachedUiLabelWidth("c2_bz_pill", pillLbl, pillText);
-                float pth = getCachedUiLabelHeight("c2_bz_pill", pillLbl, pillText);
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-                GL11.glDisable(GL11.GL_TEXTURE_2D);
-                GL11.glEnable(GL11.GL_BLEND);
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                if (battleZonesOverlayVisible) {
-                    GL11.glColor4f(0.05f, 0.16f, 0.17f, (pillHovered ? 0.94f : 0.86f) * fade);
-                } else {
-                    GL11.glColor4f(0.04f, 0.07f, 0.10f, (pillHovered ? 0.92f : 0.80f) * fade);
-                }
-                GL11.glBegin(GL11.GL_QUADS);
-                GL11.glVertex2f(pillX, pillY);
-                GL11.glVertex2f(pillX + C2_ZONES_PILL_W, pillY);
-                GL11.glVertex2f(pillX + C2_ZONES_PILL_W, pillY + C2_ZONES_PILL_H);
-                GL11.glVertex2f(pillX, pillY + C2_ZONES_PILL_H);
-                GL11.glEnd();
-                GL11.glLineWidth(pillHovered ? 1.7f : 1.25f);
-                if (battleZonesOverlayVisible) {
-                    GL11.glColor4f(0.32f, 0.95f, 0.78f, (pillHovered ? 0.98f : 0.82f) * fade);
-                } else {
-                    GL11.glColor4f(0.42f, 0.56f, 0.68f, (pillHovered ? 0.90f : 0.65f) * fade);
-                }
-                GL11.glBegin(GL11.GL_LINE_LOOP);
-                GL11.glVertex2f(pillX, pillY);
-                GL11.glVertex2f(pillX + C2_ZONES_PILL_W, pillY);
-                GL11.glVertex2f(pillX + C2_ZONES_PILL_W, pillY + C2_ZONES_PILL_H);
-                GL11.glVertex2f(pillX, pillY + C2_ZONES_PILL_H);
-                GL11.glEnd();
-                GL11.glPopAttrib();
-                drawLabelCached("c2_bz_pill", pillLbl, pillText,
-                        Math.round(pillX + (C2_ZONES_PILL_W - ptw) * 0.5f),
-                        Math.round(pillY + (C2_ZONES_PILL_H - pth) * 0.5f),
-                        fade * 0.96f);
             }
+
+            /**
+             * True when the division is actively earmarked by an OTC order, designated Main Effort / Reserve,
+             * subject to an OTC Negation Veto, or under a direct Player Command override (as opposed to Autonomous).
+             */
+            public static boolean isDivisionOtcEarmarked(DivisionState div, BattleGroupState group, float now) {
+                if (div == null) return false;
+                if (div.isUnderAnyPlayerCommandOrder()) return true;
+                if (div.activeNegationVetoTag != null) return true;
+                if (group != null && div == group.mainEffortDivision) return true;
+                if (group != null && div == group.reserveDivision && !group.reserveCommitted) return true;
+                return div.otcOrder != null
+                        && div.otcOrder.isActive(now)
+                        && div.otcOrder.type != DivisionModel.OtcOrderType.NONE;
+            }
+
+            /**
+             * Returns a pre-allocated zero-GC accent Color indicating the division's C2 command status family.
+             */
+            public static Color resolveDivisionC2TagAccentColor(DivisionState div, BattleGroupState group, float now) {
+                if (div == null) return C2_TAG_COL_AUTONOMOUS;
+                if (div.isUnderAnyPlayerCommandOrder()) return C2_TAG_COL_PLAYER;
+                if (div.activeNegationVetoTag != null) return C2_TAG_COL_VETO;
+                if (div.otcOrder != null && div.otcOrder.isActive(now)) {
+                    switch (div.otcOrder.type) {
+                        case MARSHAL:
+                        case EXECUTE_STRIKE:
+                        case FEIGN_RETREAT_TRAP:
+                            return C2_TAG_COL_STRIKE;
+                        case REINFORCE:
+                            return C2_TAG_COL_REINFORCE;
+                        case FORM_LINE:
+                            return C2_TAG_COL_MAIN_EFFORT;
+                        case HOLD_RESERVE:
+                        case TACTICAL_RETREAT:
+                            return C2_TAG_COL_RESERVE;
+                        case FLANK:
+                        case ENGAGE_ASSIGNED:
+                        case GENERAL_CHASE:
+                        case MARCH_IN_ZONE:
+                            return (group != null && div == group.mainEffortDivision)
+                                    ? C2_TAG_COL_MAIN_EFFORT
+                                    : C2_TAG_COL_MANEUVER;
+                        default:
+                            break;
+                    }
+                }
+                if (group != null && div == group.mainEffortDivision) return C2_TAG_COL_MAIN_EFFORT;
+                if (group != null && div == group.reserveDivision && !group.reserveCommitted) return C2_TAG_COL_RESERVE;
+                return C2_TAG_COL_AUTONOMOUS;
             }
 
             /**
@@ -4593,6 +5550,31 @@ public class TsfcWarroomRenderer {
             String roleStr;
             if (div.isUnderAnyPlayerCommandOrder()) {
                 roleStr = "PLAYER ORDER";
+            } else if (div.activeNegationVetoTag != null) {
+                roleStr = "OTC: " + div.activeNegationVetoTag;
+            } else if (div.otcOrder != null && div.otcOrder.isActive(now)
+                    && (div.otcOrder.type == DivisionModel.OtcOrderType.MARSHAL
+                            || div.otcOrder.type == DivisionModel.OtcOrderType.EXECUTE_STRIKE
+                            || div.otcOrder.type == DivisionModel.OtcOrderType.FEIGN_RETREAT_TRAP
+                            || div.otcOrder.type == DivisionModel.OtcOrderType.REINFORCE)) {
+                // Surface high-priority OTC Strike / Marshal / Trap / Reinforce orders even on Main Effort / Reserve divisions!
+                switch (div.otcOrder.type) {
+                    case MARSHAL:
+                        roleStr = (group != null && group.strikePlan != null && group.strikePlan.strikeTime > now)
+                                ? String.format(Locale.ROOT, "OTC: MARSHAL T-%.0fs", Math.max(0f, group.strikePlan.strikeTime - now))
+                                : "OTC: MARSHAL";
+                        break;
+                    case EXECUTE_STRIKE:
+                        roleStr = "OTC: KILLZONE STRIKE";
+                        break;
+                    case FEIGN_RETREAT_TRAP:
+                        roleStr = "OTC: FEIGN TRAP";
+                        break;
+                    case REINFORCE:
+                    default:
+                        roleStr = "OTC: REINFORCE";
+                        break;
+                }
             } else if (group != null && div == group.mainEffortDivision) {
                 roleStr = "MAIN EFFORT";
             } else if (group != null && div == group.reserveDivision && !group.reserveCommitted) {
@@ -4635,8 +5617,8 @@ public class TsfcWarroomRenderer {
                         break;
                     case MARCH_IN_ZONE:
                         roleStr = (div.assignedBattleZone != null)
-                                ? ("OTC: ZONE " + div.assignedBattleZone.compactTag)
-                                : "OTC: ZONE MARCH";
+                                ? ("OTC: ADVANCE " + div.assignedBattleZone.compactTag)
+                                : "OTC: ADVANCE";
                         break;
                     default:
                         roleStr = "AUTONOMOUS";

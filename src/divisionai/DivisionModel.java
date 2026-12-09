@@ -312,12 +312,12 @@ public class DivisionModel {
      * by live TSFC supply/demand, weak-point seams, netSpaceControl, and active StrikePlan / Voidstrike kill-boxes.
      */
     public enum OtcBattleZoneType {
-        VAN_RECON_SCREEN("VAN RECON", "VAN", PermanentDivisionManager.LineStation.VAN),
-        CENTER_ANVIL("CENTER ANVIL", "ANVIL", PermanentDivisionManager.LineStation.CENTER),
+        VAN_RECON_SCREEN("FORWARD SCREEN", "SCREEN", PermanentDivisionManager.LineStation.VAN),
+        CENTER_ANVIL("CENTER LINE", "CENTER", PermanentDivisionManager.LineStation.CENTER),
         PORT_WING_SECTOR("PORT FLANK", "PORT", PermanentDivisionManager.LineStation.CENTER),
         STARBOARD_WING_SECTOR("STBD FLANK", "STBD", PermanentDivisionManager.LineStation.CENTER),
-        REAR_SANCTUARY("REAR SANCTUARY", "REAR", PermanentDivisionManager.LineStation.REAR),
-        STRIKE_KILL_BOX("KILL-BOX", "KILLBOX", PermanentDivisionManager.LineStation.VAN);
+        REAR_SANCTUARY("REAR LEE", "REAR", PermanentDivisionManager.LineStation.REAR),
+        STRIKE_KILL_BOX("KILLZONE", "KILLZONE", PermanentDivisionManager.LineStation.VAN);
 
         public final String warroomLabel;
         public final String compactTag;
@@ -629,7 +629,32 @@ public class DivisionModel {
         public boolean committed;
         public boolean carrierSortieCommitted;
         public float commitTime = -100f;
+        /** Spec 01 C2-INV-21: when the slowest recruited striker is planned to arrive (now + slowest ETA at planning). */
+        public float plannedImpactTime = -100f;
         public ShipAPI focusShip;
+        public final Vector2f anchorPos = new Vector2f();
+        public boolean anchorInitialized = false;
+
+        public void updateSmoothedAnchor(Vector2f rawPos) {
+            if (rawPos == null) return;
+            if (!anchorInitialized) {
+                anchorPos.set(rawPos);
+                anchorInitialized = true;
+                return;
+            }
+            float dx = rawPos.x - anchorPos.x;
+            float dy = rawPos.y - anchorPos.y;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (dist <= 1f) return;
+            if (dist <= 260f) {
+                anchorPos.x += dx * 0.42f;
+                anchorPos.y += dy * 0.42f;
+            } else {
+                float step = Math.min(dist, Math.max(165f, dist * 0.28f));
+                anchorPos.x += (dx / dist) * step;
+                anchorPos.y += (dy / dist) * step;
+            }
+        }
     }
 
     /**
@@ -774,6 +799,8 @@ public class DivisionModel {
         public float avgMaxSpeed = 100f;
         public float avgEngageRange = 800f;
         public float medianMainBatteryRange = 0f;
+        /** Spec 01 C2-INV-11: division median of each ship's main-battery bearing range (70% of gun OP bears). */
+        public float medianMainBatteryBearingRange = 0f;
         public float minMainBatteryRange = 0f;
         public boolean hasExplicitCustomStandoff = false;
         public float carrierStandoffRange = 3200f;
@@ -1538,6 +1565,17 @@ public class DivisionModel {
         public float echelonVanFrontS = 1650f;
         public float echelonHalfWidth = 1800f;
         public int echelonLaneSignature = 0;
+        // Spec 01 C2-INV-21: Battle-line anchor front-side clamp (keeps the anchor on our side of the enemy main body
+        // when the line wraps around it) and the slew-limited post-contact Battle Zone frame axis.
+        public final Vector2f echelonEnemyCog = new Vector2f();
+        public float echelonEnemyCogTime = -999f;
+        public float echelonFrontGap = 0f;
+        public float echelonFrontClampOffset = 0f;
+        public float echelonFrontClampTime = -999f;
+        public float battleZoneAxisX = 0f;
+        public float battleZoneAxisY = 1f;
+        public boolean battleZoneAxisInitialized = false;
+        public float battleZoneAxisLastTime = -999f;
         // Spec 01 C2-INV-18 & C2-INV-19: Pre-allocated 3-Way TSFC Field-Intersection Battle Zones, Allied Coupling & Guide Pacing
         public final OtcBattleZone[] battleZones = new OtcBattleZone[OtcBattleZoneType.values().length];
         public final OtcTsfcBattleZoneField battleZoneField = new OtcTsfcBattleZoneField();
@@ -1558,6 +1596,10 @@ public class DivisionModel {
                 new Vector2f(), new Vector2f(), new Vector2f()
         };
         public final boolean[] wolfpackCellLure = new boolean[3];
+        public final float[] wolfpackCellTsfSupply = new float[3];
+        public final float[] wolfpackCellEnemyDemand = new float[3];
+        public final float[] wolfpackCellAvgFlux = new float[3];
+        public final int[] wolfpackCellDivCount = new int[3];
         public boolean carrierGuideOrbitActive = false;
         public final Vector2f carrierGuideOrbitTarget = new Vector2f();
         public final Vector2f carrierBreakwaterCenter = new Vector2f();

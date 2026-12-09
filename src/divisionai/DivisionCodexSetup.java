@@ -478,14 +478,14 @@ public final class DivisionCodexSetup {
                         "Fire Distribution Only"));
 
         secs.add(new SectionBlock("Conduct of Battle & Operational Coupling")
-                .p("In %s (or on the Deployment Screen via %s), your Conduct of Battle combines with Command Style into distinct fleet geometries:",
+                .p("In %s (or on the Deployment Screen via %s), your Conduct of Battle combines with Command Style into twelve naval postures:",
                         "Fleet Doctrine", "Conduct of Battle")
-                .b("%s - Weights heavy strike wings to crush an enemy %s while a refused flank division delays at standoff.",
-                        "Linear Warfare", "open flank")
-                .b("%s - Splits mobile divisions into 2-3 %s that trade Lure (kiting) and Strike (crossfire flank) roles.",
-                        "Light & Strike Warfare", "Convergent Wolfpack Cells")
-                .b("%s - Makes the Carrier Group the Fleet Guide on a safe lee orbit while surface warships form a 110-deg %s.",
-                        "Carrier-Centric Ops", "Breakwater Screen")
+                .b("%s - Forms an %s that holds one refused wing back at range while concentrating fast divisions to roll up the enemy's %s.",
+                        "Linear Warfare", "Oblique Order", "open flank")
+                .b("%s - Splits mobile divisions into two or three %s where pressured groups kite the enemy line while unengaged groups strike the exposed flank.",
+                        "Light & Strike Warfare", "Converging Flotillas")
+                .b("%s - Makes the carrier group the %s in the lee of the fighting line while surface warships hold a protective screening arc ahead during space strikes.",
+                        "Carrier-Centric Ops", "Fleet Guide")
                 .p("Changes made in combat via %s apply to %s without overwriting your saved campaign doctrine.",
                         "Conduct of Battle", "that battle only"));
 
@@ -520,6 +520,17 @@ public final class DivisionCodexSetup {
                         "Steady")
                 .b("%s officers keep safer standoff buffers, avoid risky brawls, and rotate out early when pressured.",
                         "Cautious & Timid"));
+
+        secs.add(new SectionBlock("Nomenclature, OTC Title & Voidstrike Designation")
+                .p("Open %s -> %s to choose a fleet naming preset, numbering style, custom division prefixes, %s, and %s (default %s; NPC navies use faction lore terms such as %s, %s, or %s).",
+                        "Fleet Doctrine",
+                        "Nomenclature",
+                        "OTC Title",
+                        "Voidstrike Designation",
+                        "Voidstrike",
+                        "Space Strike",
+                        "Strike Package",
+                        "Strike Sortie"));
 
         return new DivisionManualEntry(
                 ENTRY_ORGANIZATION,

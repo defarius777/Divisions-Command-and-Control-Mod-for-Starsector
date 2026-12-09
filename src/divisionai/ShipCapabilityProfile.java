@@ -65,6 +65,8 @@ public class ShipCapabilityProfile {
     public final float closeBrawlWeight;
     public final float avgWeaponRange;
     public final float mainBatteryGunRange;
+    /** Spec 01 C2-INV-11: range at which 70% of the direct-fire main battery (OP-weighted) bears (P30). */
+    public final float mainBatteryBearingRange;
     public final int bomberWings;
     public final int interceptorSupportWings;
 
@@ -369,8 +371,21 @@ public class ShipCapabilityProfile {
                 }
             }
             this.mainBatteryGunRange = chosenMainGun;
+            float bearTarget = directGunWeightSum * 0.30f;
+            float bearCum = 0f;
+            float chosenBearing = chosenMainGun;
+            for (int i = 0, n = directGunRangeWeights.size(); i < n; i++) {
+                float[] rw = directGunRangeWeights.get(i);
+                bearCum += rw[1];
+                if (bearCum >= bearTarget - 0.001f) {
+                    chosenBearing = rw[0];
+                    break;
+                }
+            }
+            this.mainBatteryBearingRange = chosenBearing;
         } else {
             this.mainBatteryGunRange = this.avgWeaponRange;
+            this.mainBatteryBearingRange = this.avgWeaponRange;
         }
 
         boolean isHeadlessMockMissileShip = (weapons != null && weapons.size() <= 2 && strikeSum >= 3.0f);

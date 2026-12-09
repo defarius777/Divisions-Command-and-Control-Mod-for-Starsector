@@ -52,6 +52,8 @@ public final class DivisionNomenclature {
     public static final String THREAT_OTC_TITLE = "INTERDICTORATE PROACT: UNFABRICATE";
     public static final String MESS_OTC_TITLE = "Mess Swarm";
     public static final String ABYSSAL_ERROR_TEXT = "ERROR";
+    public static final String DEFAULT_VOIDSTRIKE_TERM = "Voidstrike";
+    public static final String DEFAULT_FACTION_VOIDSTRIKE_TERM = "Space Strike";
     /** Minimum Threat division name hold duration in tenths of a second (`50` = `5.0s`). */
     public static final int THREAT_NAME_MIN_TENTHS = 50;
     /** Maximum Threat division name hold duration in tenths of a second (`300` = `30.0s`). */
@@ -315,6 +317,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ARABIC,
                 "Fleet Command",
+                DEFAULT_VOIDSTRIKE_TERM,
                 true),
         CLASSIC_NAVAL(
                 "Detailed Naval",
@@ -322,6 +325,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ARABIC,
                 "Flag Command",
+                "Space Strike",
                 true),
         DOMAIN_ARMADA(
                 "Domain / Hegemony Armada",
@@ -329,6 +333,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Armada Command",
+                "Space Strike",
                 true),
         TRITACHYON_CORPORATE(
                 "Tri-Tachyon Corporate",
@@ -336,6 +341,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.PHONETIC,
                 "Corporate Command",
+                "Strike Package",
                 true),
         PERSEAN_NAVARCHY(
                 "Persean League Navarchy",
@@ -343,6 +349,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Navarch Command",
+                "Space Strike",
                 true),
         SINDRIAN_GUARD(
                 "Sindrian Diktat / Lion's Guard",
@@ -350,6 +357,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Diktat Command",
+                "Space Strike",
                 true),
         LUDDIC_ARMADA(
                 "Luddic Armada",
@@ -357,6 +365,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Luddic Command",
+                "Space Strike",
                 true),
         PIRATE_WOLFPACK(
                 "Pirate / Free Captain",
@@ -364,6 +373,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ORDINAL_PREFIX,
                 "Raider Command",
+                "Raider Strike",
                 true),
         REMNANT_ORDO(
                 "Remnant AI Echelons",
@@ -371,6 +381,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 POST_AI_WAR_OTC_TITLE,
+                "Sub-Ordo Strike",
                 false),
         POST_AI_WAR_UNKNOWN(
                 "Post-AI War ('OpFor [type] Div [number]')",
@@ -378,6 +389,7 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.POST_AI_WAR,
                 NumberingStyle.ARABIC,
                 POST_AI_WAR_OTC_TITLE,
+                "OpFor Space Strike",
                 false),
         THREAT_CORRUPTED(
                 "The Threat (Functional Units)",
@@ -385,12 +397,14 @@ public final class DivisionNomenclature {
                 NomenclatureCategory.THREAT_SWARM,
                 NumberingStyle.NONE,
                 THREAT_OTC_TITLE,
+                "Attack Swarm",
                 false),
         ABYSSAL_ERROR(
                 "Abyssal ('ERROR')",
                 "OTC and all divisions display 'ERROR'.",
                 NomenclatureCategory.ABYSSAL_ERROR,
                 NumberingStyle.NONE,
+                ABYSSAL_ERROR_TEXT,
                 ABYSSAL_ERROR_TEXT,
                 false);
 
@@ -399,6 +413,7 @@ public final class DivisionNomenclature {
         public final NomenclatureCategory category;
         public final NumberingStyle defaultNumbering;
         public final String defaultOtcTitle;
+        public final String defaultVoidstrikeTerm;
         public final boolean playerSelectable;
 
         PlayerNamingPreset(
@@ -407,12 +422,14 @@ public final class DivisionNomenclature {
                 NomenclatureCategory category,
                 NumberingStyle defaultNumbering,
                 String defaultOtcTitle,
+                String defaultVoidstrikeTerm,
                 boolean playerSelectable) {
             this.displayName = displayName;
             this.summary = summary;
             this.category = category;
             this.defaultNumbering = defaultNumbering;
             this.defaultOtcTitle = defaultOtcTitle;
+            this.defaultVoidstrikeTerm = defaultVoidstrikeTerm;
             this.playerSelectable = playerSelectable;
         }
 
@@ -443,6 +460,7 @@ public final class DivisionNomenclature {
         private String presetId = PlayerNamingPreset.NAVAL_STANDARD.name();
         private String numberingStyleId = NumberingStyle.ARABIC.name();
         private String customOtcTitle = "";
+        private String customVoidstrikeTerm = "";
         private Map<String, String> customPrefixes = new LinkedHashMap<>();
         private transient Map<String, Object> backingMap = null;
 
@@ -478,6 +496,27 @@ public final class DivisionNomenclature {
             syncToBackingMap();
         }
 
+        public String getCustomVoidstrikeTerm() {
+            return customVoidstrikeTerm != null ? customVoidstrikeTerm.trim() : "";
+        }
+
+        public void setCustomVoidstrikeTerm(String term) {
+            this.customVoidstrikeTerm = term != null ? term.trim() : "";
+            syncToBackingMap();
+        }
+
+        public String getVoidstrikeTerm() {
+            String custom = getCustomVoidstrikeTerm();
+            if (!custom.isEmpty()) {
+                return custom;
+            }
+            PlayerNamingPreset preset = getPreset();
+            if (preset != null && preset.defaultVoidstrikeTerm != null && !preset.defaultVoidstrikeTerm.isEmpty()) {
+                return preset.defaultVoidstrikeTerm;
+            }
+            return DEFAULT_VOIDSTRIKE_TERM;
+        }
+
         public String getPrefixForArchetype(DivisionArchetype archetype) {
             if (archetype == null) archetype = DivisionArchetype.CRUISER_DIVISION;
             if (customPrefixes != null) {
@@ -508,6 +547,7 @@ public final class DivisionNomenclature {
                 customPrefixes.clear();
             }
             customOtcTitle = "";
+            customVoidstrikeTerm = "";
             syncToBackingMap();
         }
 
@@ -516,6 +556,7 @@ public final class DivisionNomenclature {
             cp.presetId = this.presetId;
             cp.numberingStyleId = this.numberingStyleId;
             cp.customOtcTitle = this.customOtcTitle;
+            cp.customVoidstrikeTerm = this.customVoidstrikeTerm;
             if (this.customPrefixes != null) {
                 cp.customPrefixes.putAll(this.customPrefixes);
             }
@@ -533,6 +574,7 @@ public final class DivisionNomenclature {
             map.put("presetId", presetId != null ? presetId : PlayerNamingPreset.NAVAL_STANDARD.name());
             map.put("numberingStyleId", numberingStyleId != null ? numberingStyleId : NumberingStyle.ARABIC.name());
             map.put("customOtcTitle", customOtcTitle != null ? customOtcTitle : "");
+            map.put("customVoidstrikeTerm", customVoidstrikeTerm != null ? customVoidstrikeTerm : "");
             Map<String, String> prefs = new HashMap<>();
             if (customPrefixes != null) {
                 prefs.putAll(customPrefixes);
@@ -556,6 +598,8 @@ public final class DivisionNomenclature {
             if (nid instanceof String) cfg.numberingStyleId = (String) nid;
             Object otc = map.get("customOtcTitle");
             if (otc instanceof String) cfg.customOtcTitle = (String) otc;
+            Object vst = map.get("customVoidstrikeTerm");
+            if (vst instanceof String) cfg.customVoidstrikeTerm = (String) vst;
             Object prefs = map.get("customPrefixes");
             if (prefs instanceof Map) {
                 for (Map.Entry<?, ?> e : ((Map<?, ?>) prefs).entrySet()) {
@@ -898,6 +942,82 @@ public final class DivisionNomenclature {
         if (isPlayerGroup) return "Fleet Command";
         if (isAlliedAiGroup) return "Allied Command";
         return "Hostile Command";
+    }
+
+    /**
+     * Resolves the lore-appropriate Voidstrike / Space Strike term for a faction ID and nomenclature category.
+     * Player nomenclature defaults to {@code "Voidstrike"}; conventional NPC navies default to {@code "Space Strike"}.
+     */
+    public static String resolveVoidstrikeTermForFaction(String factionId, NomenclatureCategory category) {
+        if (category == NomenclatureCategory.ABYSSAL_ERROR) {
+            return ABYSSAL_ERROR_TEXT;
+        }
+        if (category == NomenclatureCategory.THREAT_SWARM) {
+            return "Attack Swarm";
+        }
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return "Drone Strike";
+        }
+        if ("player".equalsIgnoreCase(factionId)) {
+            PlayerNamingConfig applied = getAppliedPlayerFactionNamingConfig();
+            return applied != null ? applied.getVoidstrikeTerm() : getPlayerNamingConfig().getVoidstrikeTerm();
+        }
+        if (factionId != null && !factionId.trim().isEmpty()) {
+            FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(factionId);
+            if (attrs != null) {
+                String fromLib = attrs.resolveVoidstrikeTerm();
+                if (fromLib != null && !fromLib.isEmpty()) {
+                    return fromLib;
+                }
+            }
+        }
+        if (category == NomenclatureCategory.POST_AI_WAR) {
+            return "OpFor Space Strike";
+        }
+        return DEFAULT_FACTION_VOIDSTRIKE_TERM;
+    }
+
+    /**
+     * Resolves the active Voidstrike / Space Strike term for a combat {@link DivisionModel.BattleGroupState}.
+     */
+    public static String resolveVoidstrikeTermForBattleGroup(DivisionModel.BattleGroupState group) {
+        if (group == null) {
+            return DEFAULT_VOIDSTRIKE_TERM;
+        }
+        if (group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
+            return ABYSSAL_ERROR_TEXT;
+        }
+        if (group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
+            return "Attack Swarm";
+        }
+        if (group.nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return "Drone Strike";
+        }
+        boolean isPlayer = (group.side == 0 && !group.isAlliedAi);
+        if (isPlayer) {
+            return getPlayerNamingConfig().getVoidstrikeTerm();
+        }
+        String fId = (group.factionId != null) ? group.factionId.trim() : "";
+        if (fId.isEmpty()) {
+            if (group.nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
+                return "OpFor Space Strike";
+            }
+            return DEFAULT_VOIDSTRIKE_TERM;
+        }
+        return resolveVoidstrikeTermForFaction(fId, group.nomenclatureCategory);
+    }
+
+    /**
+     * Formats the Warroom / HUD strike wave callsign (e.g. {@code "Voidstrike 1"}, {@code "Space Strike 2"},
+     * {@code "Strike Package 1"}, {@code "Attack Swarm 1"}, or {@code "ERROR"}).
+     */
+    public static String formatVoidstrikeLabel(DivisionModel.BattleGroupState group, int voidstrikeNumber) {
+        String term = resolveVoidstrikeTermForBattleGroup(group);
+        if (ABYSSAL_ERROR_TEXT.equals(term)
+                || (group != null && group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR)) {
+            return ABYSSAL_ERROR_TEXT;
+        }
+        return term + " " + voidstrikeNumber;
     }
 
     /**

@@ -164,7 +164,10 @@ public class VoidstrikeCoordinator {
         }
 
         public String getDisplayLabel() {
-            return "Voidstrike " + voidstrikeNumber;
+            BattleGroupState grp = (side == VOIDSTRIKE_SIDE_ENEMY)
+                    ? lastVoidstrikeEnemyGroup
+                    : (side == VOIDSTRIKE_SIDE_ALLIED ? lastVoidstrikeAlliedGroup : lastVoidstrikePlayerGroup);
+            return DivisionNomenclature.formatVoidstrikeLabel(grp, voidstrikeNumber);
         }
 
         public boolean isMultiDivision() {
@@ -6148,9 +6151,9 @@ public class VoidstrikeCoordinator {
                         : VoidstrikeSplitMode.UNIFIED;
                 Global.getLogger(VoidstrikeCoordinator.class).info(String.format(
                         Locale.ROOT,
-                        "[DivisionAI] [Voidstrike Gunnery] %s Voidstrike %d terminal attack run on %s: Geometry=%s, Split=%s (subWings=%d, targets=%d), Gunnery=%s (span=%.0fu), AoA=%s, squadrons=%d, craft=%d, pkgMass=%.1f, effSpd=%.0f, passBudget=%.0fs",
+                        "[DivisionAI] [Voidstrike Gunnery] %s %s terminal attack run on %s: Geometry=%s, Split=%s (subWings=%d, targets=%d), Gunnery=%s (span=%.0fu), AoA=%s, squadrons=%d, craft=%d, pkgMass=%.1f, effSpd=%.0f, passBudget=%.0fs",
                         side == VOIDSTRIKE_SIDE_ENEMY ? "Enemy" : (side == VOIDSTRIKE_SIDE_ALLIED ? "Allied" : "Player"),
-                        matched.voidstrikeNumber,
+                        matched.getDisplayLabel(),
                         primaryTargetDiv != null ? ("\"" + primaryTargetDiv.displayName + "\" [" + primaryTargetDiv.getTelemetryTag() + "]") : primaryTargetKey,
                         geomStr,
                         leadSplit.displayName,

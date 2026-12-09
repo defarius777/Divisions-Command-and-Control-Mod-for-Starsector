@@ -978,6 +978,16 @@ TSFC_FIELD_DOMAINS: dict[str, str] = {
     "mainEffortEngaged": "T",
     "fleetGuideCruiseSpeed": "T",
     "mainBodyContactDeveloped": "T",
+    # Spec 01 C2-INV-21: battle-line echelon anchor, front clamp & slew-limited battle-zone axis
+    "echelonEnemyCog": "S",
+    "echelonEnemyCogTime": "T",
+    "echelonFrontGap": "S",
+    "echelonFrontClampOffset": "S",
+    "echelonFrontClampTime": "T",
+    "battleZoneAxisX": "S",
+    "battleZoneAxisY": "S",
+    "battleZoneAxisInitialized": "S",
+    "battleZoneAxisLastTime": "T",
     # Space (S)
     "spaceInnerRadius": "S",
     "spaceDominatedRadius": "S",

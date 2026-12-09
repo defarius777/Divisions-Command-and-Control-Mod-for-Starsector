@@ -2921,10 +2921,10 @@ public class DivisionCommanderAI {
                 div.targetEnemyDivision = nearestEnemyDiv;
                 DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
                 String cellOrScreenReason = div.wolfpackLureRole
-                        ? ("OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " lure-and-kite")
+                        ? ("OTC: Action Group " + (div.wolfpackCellIndex + 1) + " lure-and-kite")
                         : (div.isRefusedWingScreen
                                 ? "OTC: refused flank screen"
-                                : ("OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " crossfire gunline"));
+                                : ("OTC: Action Group " + (div.wolfpackCellIndex + 1) + " crossfire gunline"));
                 return commitIntent(engine, div, DivisionIntentType.CLOSE_AND_ENGAGE,
                         nearestEnemyDiv.displayName, cellOrScreenReason, now);
             }
@@ -3399,6 +3399,19 @@ public class DivisionCommanderAI {
     }
 
     /**
+     * Spec 01 C2-INV-21: single shared predicate for "this surface division is already fighting and will not go to a
+     * strike marshal point". {@link #applyOtcOrder} declines {@code MARSHAL} on it and {@code OtcBattlePlanner}
+     * recruits marshal-phase strikers with it, so the OTC never plans around a marshal move that will not happen.
+     */
+    static boolean isEngagedForStrikeMarshal(DivisionState div) {
+        if (div == null || div.archetype == null || div.archetype.isCarrierArchetype()) return false;
+        return div.inRangeFirepowerScore > 0f
+                || div.firepowerInRangeUptime >= 0.10f
+                || div.effectiveEngagementLevel >= 0.16f
+                || div.incomingInRangeFirepower > 25f;
+    }
+
+    /**
      * Expresses an active Battle Group tasking as this division's intent. Returns false when the tasking only
      * shapes the division's own mission (targets, flank sides) or when the division declines a request
      * under Mission-Type Tactics; the mission ladder then runs with the OTC target applied.
@@ -3450,11 +3463,9 @@ public class DivisionCommanderAI {
                 if (!targetValid || (!binding && !acceptsStrikeRequest(div))) return false;
                 // Item C: Never stall a non-carrier division in MARSHAL_FOR_STRIKE when it is already exchanging
                 // gun fire in range — sitting at a staging point with DO_NOT_PURSUE wastes firepower-in-range uptime!
-                if (!div.archetype.isCarrierArchetype()
-                        && (div.inRangeFirepowerScore > 0f
-                        || div.firepowerInRangeUptime >= 0.10f
-                        || div.effectiveEngagementLevel >= 0.16f
-                        || div.incomingInRangeFirepower > 25f)) {
+                // (Spec 01 C2-INV-21: the planner recruits with the same predicate, so it never counts on a marshal
+                // move this division would decline.)
+                if (isEngagedForStrikeMarshal(div)) {
                     return false;
                 }
                 div.currentIntent = DivisionIntentType.MARSHAL_FOR_STRIKE;
@@ -3962,7 +3973,7 @@ public class DivisionCommanderAI {
         if (myGroup != null && div != null) {
             if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
                     && div.wolfpackCellIndex >= 0) {
-                return " [OTC: Wolfpack Cell " + (div.wolfpackCellIndex + 1) + " " + sideWord + " crossfire]";
+                return " [OTC: Action Group " + (div.wolfpackCellIndex + 1) + " " + sideWord + " crossfire]";
             }
             if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE
                     && div.isCrushedWingStrike) {

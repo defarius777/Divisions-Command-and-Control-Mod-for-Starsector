@@ -6114,12 +6114,54 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                     String c2MapKey = getLabelMapKey(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
                     LabelAPI c2Lbl = getOrCreateLabel(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
                     if (c2Lbl != null) {
-                        c2Lbl.setColor(new Color(175, 245, 222, 240));
+                        Color accentCol = TsfcWarroomRenderer.resolveDivisionC2TagAccentColor(div, rp.battleGroup, nowC2);
+                        boolean earmarked = TsfcWarroomRenderer.isDivisionOtcEarmarked(div, rp.battleGroup, nowC2);
+                        c2Lbl.setColor(accentCol);
                         float c2W = getCachedLabelWidth(c2MapKey, c2Lbl, c2Tag);
                         float c2H = getCachedLabelHeight(c2MapKey, c2Lbl, c2Tag);
+                        float leftPad = earmarked ? 8f : 5f;
+                        float rightPad = 5f;
+                        float textOffsetX = earmarked ? 1.5f : 0f;
+                        float bx0 = Math.round(cx - (c2W * 0.5f) - leftPad + textOffsetX);
+                        float by0 = Math.round(cy - 18f - 2f);
+                        float bx1 = Math.round(cx + (c2W * 0.5f) + rightPad + textOffsetX);
+                        float by1 = Math.round(cy - 18f + c2H + 2f);
+                        float ar = accentCol.getRed() / 255f;
+                        float ag = accentCol.getGreen() / 255f;
+                        float ab = accentCol.getBlue() / 255f;
+                        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+                        GL11.glDisable(GL11.GL_TEXTURE_2D);
+                        GL11.glEnable(GL11.GL_BLEND);
+                        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                        GL11.glColor4f(0.022f, 0.045f, 0.072f, (earmarked ? 0.93f : 0.72f) * fade);
+                        GL11.glBegin(GL11.GL_QUADS);
+                        GL11.glVertex2f(bx0, by0);
+                        GL11.glVertex2f(bx1, by0);
+                        GL11.glVertex2f(bx1, by1);
+                        GL11.glVertex2f(bx0, by1);
+                        GL11.glEnd();
+                        if (earmarked) {
+                            // 3px left status accent bar so OTC-earmarked divisions pop immediately over Autonomous ones
+                            GL11.glColor4f(ar, ag, ab, 0.96f * fade);
+                            GL11.glBegin(GL11.GL_QUADS);
+                            GL11.glVertex2f(bx0, by0);
+                            GL11.glVertex2f(bx0 + 3f, by0);
+                            GL11.glVertex2f(bx0 + 3f, by1);
+                            GL11.glVertex2f(bx0, by1);
+                            GL11.glEnd();
+                        }
+                        GL11.glLineWidth(earmarked ? 1.15f : 1.0f);
+                        GL11.glColor4f(ar, ag, ab, (earmarked ? 0.62f : 0.28f) * fade);
+                        GL11.glBegin(GL11.GL_LINE_LOOP);
+                        GL11.glVertex2f(bx0, by0);
+                        GL11.glVertex2f(bx1, by0);
+                        GL11.glVertex2f(bx1, by1);
+                        GL11.glVertex2f(bx0, by1);
+                        GL11.glEnd();
+                        GL11.glPopAttrib();
                         c2Lbl.getPosition().setSize(c2W + 10f, c2H + 4f);
-                        c2Lbl.getPosition().setLocation(cx - (c2W * 0.5f), cy - 18f);
-                        c2Lbl.render(fade * 0.90f);
+                        c2Lbl.getPosition().setLocation(cx - (c2W * 0.5f) + textOffsetX, cy - 18f);
+                        c2Lbl.render(fade * (earmarked ? 0.98f : 0.82f));
                     }
                 }
             }

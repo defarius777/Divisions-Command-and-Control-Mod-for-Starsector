@@ -632,8 +632,8 @@ public class PermanentDivisionManager {
                 "Wave",
                 "Successive divisions execute timed Wedge Lance Charges along the same breach axis to crack enemy strongpoints."),
         CONVERGENCE_KILL_BOX(
-                "Kill-Box",
-                "KillBox",
+                "Killzone",
+                "Killzone",
                 "Surrounds an isolated enemy division on multiple vectors with synchronized Salvo Passes and Voidstrikes.");
 
         public final String displayName;
@@ -2328,7 +2328,7 @@ public class PermanentDivisionManager {
         CARRIER_CENTRIC(
                 "Carrier-Centric Operations",
                 "Carrier-Centric Ops",
-                "Surface warships screen the carrier group while air wings strike.",
+                "Surface warships screen the carrier group while strike craft attack.",
                 "icon_template_carrier_centric",
                 "graphics/icons/operational_templates/pennant_carrier_centric.png",
                 OperationalAnchor.CARRIER_SCREEN,
@@ -2401,44 +2401,44 @@ public class PermanentDivisionManager {
         OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
         if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
             if (anc == OperationalAnchor.OPEN_FLOTILLA) {
-                return "Swarm Fire Control";
+                return "Flotilla Fire Direction";
             } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
-                return "Strike & Fire Director";
+                return "Space and Surface Fire Direction";
             }
-            return "Fire-Control Director";
+            return "Battle-Line Fire Direction";
         }
         switch (anc) {
             case OPEN_FLOTILLA:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "Synchronized Strike Packs";
+                    return "Coordinated Flotilla Attack";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Directed Wolfpack Cells";
+                    return "Converging Flotillas";
                 } else {
-                    return "Autonomous Wolfpacks";
+                    return "Independent Raid Squadrons";
                 }
             case CARRIER_SCREEN:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "Dressed Carrier Breakwater";
+                    return "Task Force Circular Screen";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Carrier-Guided Breakwater";
+                    return "Screened Carrier Group";
                 } else {
-                    return "Elastic Carrier Cordon";
+                    return "Covering Force and Carrier Lee";
                 }
             case BATTLE_LINE:
             default:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "Crushed-Wing Oblique Line";
+                    return "Oblique Order (Refused Flank)";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Zone Anvil & Open-Flank Turn";
+                    return "Fixing Line and Flank Attack";
                 } else {
-                    return "Mission Line & Veto Guard";
+                    return "Squadron Initiative in the Line";
                 }
         }
     }
 
     /**
-     * Spec 01 C2-INV-20: Resolves the live one-line operational coupling summary shown in {@code FleetDoctrineDialog}
-     * explaining how the selected {@code OtcAuthority} interacts with the active {@code Conduct of Battle}.
+     * Spec 01 C2-INV-20: Resolves the player-facing operational coupling description shown in {@code FleetDoctrineDialog}
+     * explaining in plain English how the selected {@code OtcAuthority} interacts with the active {@code Conduct of Battle}.
      */
     public static String resolveOtcConductCouplingSummary(
             OtcAuthority authority,
@@ -2449,37 +2449,37 @@ public class PermanentDivisionManager {
         OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
         if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
             if (anc == OperationalAnchor.OPEN_FLOTILLA) {
-                return "No fleet leash: flotillas hunt on crossfire bearings while OTC assigns targets and clears firing arcs.";
+                return "Divisions will maneuver on their own missions in dispersed packs. The OTC will coordinate target assignments and shift divisions slightly to keep friendly ships from blocking each other's line of fire.";
             } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
-                return "No fleet leash: air wings and escorts self-position while OTC directs target locks and firing lanes.";
+                return "Carriers and surface divisions will maneuver independently according to their own missions. The OTC will coordinate space strikes and gun targets while keeping surface firing lanes clear.";
             }
-            return "No fleet leash: divisions hold own standoff while OTC designates targets, overkill caps, and clear firing arcs.";
+            return "Divisions will hold their own combat ranges and execute their assigned missions independently. The OTC will distribute target assignments across the enemy line and keep friendly firing arcs clear.";
         }
         switch (anc) {
             case OPEN_FLOTILLA:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "OTC coordinates two convergent strike cells — one kites enemy bows while the other strikes the open flank.";
+                    return "The OTC will divide the fleet into converging strike groups under direct orders. A heavily pressured group will kite the enemy line at gun range, while sister groups strike the enemy's exposed flank.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Divisions split into convergent wolfpack cells to lure enemy shields and roll up exposed flanks.";
+                    return "The OTC will assign divisions to converging strike groups that maneuver freely once battle is joined. Pressured groups will give ground to draw the enemy in, while unengaged groups roll up the exposed flank.";
                 } else {
-                    return "Wolfpack cells hunt autonomously on crossfire axes; OTC steps in only on pocket or isolation vetoes.";
+                    return "Divisions will hunt independently along converging crossfire bearings. The OTC will hold a reserve and order a withdrawal only if a division becomes isolated or caught in an enemy crossfire.";
                 }
             case CARRIER_SCREEN:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "Carriers set a standoff lee orbit as Fleet Guide while warships dress a curved breakwater arc ahead.";
+                    return "The carrier group will act as the Fleet Guide, keeping distance on the disengaged side of the battle while the OTC dresses surface warships in a tight protective screen between the carriers and the enemy.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Carriers step along a safe lee orbit while surface divisions hold a 110-deg breakwater arc across threats.";
+                    return "The carriers will maneuver to stay in the lee of the fighting line while the OTC positions surface divisions in a wide screening arc ahead of them to absorb enemy pressure during space strikes.";
                 } else {
-                    return "Carriers maintain standoff orbit; escorts hunt freely until OTC vetoes any move that unmasks the carriers.";
+                    return "Surface divisions will engage on their own initiative ahead of the carrier group. The OTC will recall any escort division that drifts too far off station and leaves the carriers exposed.";
                 }
             case BATTLE_LINE:
             default:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "Dressed battleline weights one wing to crush an open flank while the refused wing delays at standoff.";
+                    return "The OTC will form a dressed battle line, holding one wing back at long range while concentrating fast divisions on the opposite wing to roll up the enemy's open flank.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "Main Effort fixes the clash zone while wing divisions concentrate on the enemy's most exposed flank.";
+                    return "The Main Effort will fix the enemy center in place, while the OTC directs wing divisions to concentrate against the enemy's weakest flank and rotates fresh divisions forward to relieve battered ones.";
                 } else {
-                    return "Divisions fight on mission initiative along the front; OTC enforces pocket/isolation vetoes and reserves.";
+                    return "Divisions will fight along the battle line under their own commanders' initiative. The OTC will commit the fleet reserve when needed and pull back any division that overextends into a crossfire pocket.";
                 }
         }
     }
@@ -2555,7 +2555,7 @@ public class PermanentDivisionManager {
                 "Target isolated or high-flux hulls with coordinated strike salvos."),
         CARRIER_STRIKE(
                 "Carrier Strike",
-                "Hold standoff and trade space while air wings attrit heavy hulls.");
+                "Hold standoff and trade space while strike craft attrit heavy hulls.");
 
         public final String displayName;
         public final String summary;
@@ -5542,7 +5542,17 @@ public class PermanentDivisionManager {
         return 4f;
     }
 
+    /**
+     * Spec 01 C2-INV-11: Match Guns holds a gun division at its main-battery bearing range: the OP-weighted 30th
+     * percentile of its direct-fire gun ranges (shortest first), where at least 70% of the gun OP can still fire.
+     */
+    static final float MATCH_GUNS_BEARING_PERCENTILE = 0.30f;
+
     private static float computeOpWeightedP70Range(List<float[]> rangeAndWeightPairs, float totalWeight) {
+        return computeOpWeightedRangePercentile(rangeAndWeightPairs, totalWeight, 0.70f);
+    }
+
+    private static float computeOpWeightedRangePercentile(List<float[]> rangeAndWeightPairs, float totalWeight, float fraction) {
         if (rangeAndWeightPairs == null || rangeAndWeightPairs.isEmpty() || totalWeight <= 0.01f) {
             return 0f;
         }
@@ -5552,7 +5562,7 @@ public class PermanentDivisionManager {
                 return Float.compare(a[0], b[0]);
             }
         });
-        float targetCumWt = totalWeight * 0.70f;
+        float targetCumWt = totalWeight * fraction;
         float cumWt = 0f;
         float chosen = rangeAndWeightPairs.get(rangeAndWeightPairs.size() - 1)[0];
         for (int i = 0, n = rangeAndWeightPairs.size(); i < n; i++) {
@@ -5627,14 +5637,14 @@ public class PermanentDivisionManager {
 
             float shipRefRange = 0f;
             if (!directGunWeights.isEmpty() && (!isMissileArchetype || missileWeightSum < directGunWeightSum * 0.62f)) {
-                shipRefRange = computeOpWeightedP70Range(directGunWeights, directGunWeightSum);
+                shipRefRange = computeOpWeightedRangePercentile(directGunWeights, directGunWeightSum, MATCH_GUNS_BEARING_PERCENTILE);
             } else if (!missileWeights.isEmpty()) {
                 float mslP70 = computeOpWeightedP70Range(missileWeights, missileWeightSum);
                 float mslCap = 1650f * Math.max(CombatPhysicsProfile.getGlobalWeaponRangeScale(),
                         mslP70 > 2000f ? Math.min(4f, mslP70 / 1500f) : 1f);
                 shipRefRange = Math.max(980f, Math.min(mslCap, mslP70));
             } else if (!directGunWeights.isEmpty()) {
-                shipRefRange = computeOpWeightedP70Range(directGunWeights, directGunWeightSum);
+                shipRefRange = computeOpWeightedRangePercentile(directGunWeights, directGunWeightSum, MATCH_GUNS_BEARING_PERCENTILE);
             }
 
             if (shipRefRange > 0f) {
@@ -8003,9 +8013,14 @@ public class PermanentDivisionManager {
             float clamped = Math.min(effMax, div.avgEngageRange);
             return Math.max(MIN_STANDOFF_RANGE_UNITS, Math.round(clamped / 25f) * 25);
         }
-        if (div.medianMainBatteryRange > 350f) {
+        // Spec 01 C2-INV-11: Match Guns holds a gun division where its main battery bears (median ship P30 bearing
+        // range), not at the reach of its longest guns (P70); the reach median is only a fallback when unset.
+        float matchedGunRange = (div.medianMainBatteryBearingRange > 350f)
+                ? div.medianMainBatteryBearingRange
+                : div.medianMainBatteryRange;
+        if (matchedGunRange > 350f) {
             int effMax = getEffectiveMaxStandoffRangeUnits();
-            float clamped = Math.min(effMax, div.medianMainBatteryRange);
+            float clamped = Math.min(effMax, matchedGunRange);
             return Math.max(MIN_STANDOFF_RANGE_UNITS, Math.round(clamped / 25f) * 25);
         }
         List<Float> shipMainRanges = new ArrayList<>();
@@ -8013,8 +8028,8 @@ public class PermanentDivisionManager {
             for (int i = 0, n = div.profiles.size(); i < n; i++) {
                 ShipCapabilityProfile p = div.profiles.get(i);
                 if (p == null) continue;
-                float r = (!carrierArch && !missileArch && p.mainBatteryGunRange > 350f)
-                        ? p.mainBatteryGunRange
+                float r = (!carrierArch && !missileArch && p.mainBatteryBearingRange > 350f)
+                        ? p.mainBatteryBearingRange
                         : p.avgWeaponRange;
                 if (r > 350f) shipMainRanges.add(Float.valueOf(r));
             }
@@ -8025,8 +8040,8 @@ public class PermanentDivisionManager {
                 try {
                     if (s.getAllWeapons() == null || s.getAllWeapons().isEmpty()) continue;
                     ShipCapabilityProfile p = new ShipCapabilityProfile(s);
-                    float r = (!carrierArch && !missileArch && p.mainBatteryGunRange > 350f)
-                            ? p.mainBatteryGunRange
+                    float r = (!carrierArch && !missileArch && p.mainBatteryBearingRange > 350f)
+                            ? p.mainBatteryBearingRange
                             : p.avgWeaponRange;
                     if (r > 350f) shipMainRanges.add(Float.valueOf(r));
                 } catch (Throwable ignored) {

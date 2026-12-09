@@ -199,6 +199,8 @@ public final class FactionLibrary {
         public NumberingStyle battleshipNumbering = NumberingStyle.ROMAN;
         public boolean battleshipDotRoman = true;
         public int commanderPossessiveChance = 0;
+        /** Faction-specific strike-craft wave designation (e.g. "Space Strike", "Strike Package", "Raider Strike", "Voidstrike"). */
+        public String voidstrikeTerm = null;
 
         public OrganizationRating warOrganizationRating = OrganizationRating.HIGH;
         public final Map<FleetRoleCategory, OrganizationRating> roleOrganizationOverrides =
@@ -299,6 +301,31 @@ public final class FactionLibrary {
                     arch);
         }
 
+        public String resolveVoidstrikeTerm() {
+            if (nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
+                return DivisionNomenclature.ABYSSAL_ERROR_TEXT;
+            }
+            if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) {
+                return voidstrikeTerm.trim();
+            }
+            if (nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
+                return "Attack Swarm";
+            }
+            if (nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+                return "Drone Strike";
+            }
+            if (nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
+                return "OpFor Space Strike";
+            }
+            if (basePreset != null
+                    && basePreset != PlayerNamingPreset.NAVAL_STANDARD
+                    && basePreset.defaultVoidstrikeTerm != null
+                    && !basePreset.defaultVoidstrikeTerm.isEmpty()) {
+                return basePreset.defaultVoidstrikeTerm;
+            }
+            return DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS;
+        }
+
         public void applyDivisionSchemePreferences(PermanentDivisionManager.FleetDoctrineConfig cfg) {
             if (cfg == null) return;
             for (PermanentDivisionManager.AutoAssignHull h : PermanentDivisionManager.AutoAssignHull.values()) {
@@ -367,6 +394,7 @@ public final class FactionLibrary {
     }
 
     private static OrganizationRating DEFAULT_FALLBACK_RATING = OrganizationRating.HIGH;
+    private static String DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS = DivisionNomenclature.DEFAULT_FACTION_VOIDSTRIKE_TERM;
     private static final Map<String, FactionAttributes> FACTION_REGISTRY = new LinkedHashMap<>();
     private static final Map<DivisionArchetype, String> DEFAULT_MERCHANT_PREFIXES = new EnumMap<>(DivisionArchetype.class);
     private static final Map<DivisionArchetype, String> DEFAULT_SMUGGLER_PREFIXES = new EnumMap<>(DivisionArchetype.class);
@@ -1046,6 +1074,10 @@ public final class FactionLibrary {
     private static void parseMergedLibraryJson(Object rootJson) throws Throwable {
         String defRatingStr = JsonReflectBridge.optString(rootJson, "defaultOrganizationRating", "high");
         DEFAULT_FALLBACK_RATING = OrganizationRating.fromId(defRatingStr, OrganizationRating.HIGH);
+        String defVsTerm = JsonReflectBridge.optString(rootJson, "defaultVoidstrikeTerm", "");
+        if (defVsTerm != null && !defVsTerm.trim().isEmpty()) {
+            DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS = defVsTerm.trim();
+        }
 
         Object defMerchObj = JsonReflectBridge.optJSONObject(rootJson, "defaultMerchantPrefixes");
         if (defMerchObj != null) {
@@ -1111,6 +1143,10 @@ public final class FactionLibrary {
 
             attr.battleshipDotRoman = JsonReflectBridge.optBoolean(fObj, "battleshipDotRoman", attr.battleshipDotRoman);
             attr.commanderPossessiveChance = JsonReflectBridge.optInt(fObj, "commanderPossessiveChance", attr.commanderPossessiveChance);
+            String vsTermStr = JsonReflectBridge.optString(fObj, "voidstrikeTerm", "");
+            if (vsTermStr != null && !vsTermStr.trim().isEmpty()) {
+                attr.voidstrikeTerm = vsTermStr.trim();
+            }
             attr.separatesBattlecarriers = JsonReflectBridge.optBoolean(fObj, "separatesBattlecarriers", attr.separatesBattlecarriers);
             attr.separatesBattlecruisers = JsonReflectBridge.optBoolean(fObj, "separatesBattlecruisers", attr.separatesBattlecruisers);
             attr.separatesStrikeScreen = JsonReflectBridge.optBoolean(fObj, "separatesStrikeScreen", attr.separatesStrikeScreen);

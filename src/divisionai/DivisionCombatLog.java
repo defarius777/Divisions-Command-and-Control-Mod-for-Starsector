@@ -97,7 +97,11 @@ public class DivisionCombatLog {
 
     public static void logVoidstrikeCulminated(int side, int number, String reason, float now) {
         String sideName = side == 0 ? "Player" : (side == 1 ? "Enemy" : "Allied");
-        emitLogLine(now, "[DivisionAI] " + sideName + " Voidstrike " + number + " culminated (" + reason + "); strike craft egress.");
+        BattleGroupState grp = (side == 1)
+                ? BattlefieldFirepowerEvaluator.activeEnemyGroupRef
+                : (side == 2 ? BattlefieldFirepowerEvaluator.activeAlliedGroupRef : BattlefieldFirepowerEvaluator.activePlayerGroupRef);
+        String vsLabel = DivisionNomenclature.formatVoidstrikeLabel(grp, number);
+        emitLogLine(now, "[DivisionAI] " + sideName + " " + vsLabel + " culminated (" + reason + "); strike craft egress.");
     }
 
     public static void logDivisionFormed(CombatEngineAPI engine, DivisionState div, float now) {
