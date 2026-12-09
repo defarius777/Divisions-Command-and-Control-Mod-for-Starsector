@@ -5507,7 +5507,12 @@ public class DivisionCommanderAI {
             boolean slowFrontShieldAdriftUnderFire = shipAdrift
                     && BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship)
                     && (div.localEnemyStrength >= 5f || div.hasRearBlinkOrFlankInfiltration || focusEnemyShip != null);
-            boolean shipInPersonalCrisis = isShipInPersonalCrisis(
+            // Spec 01 C2-INV-16: a captain who has measured that his ship will die before it can get clear breaks off,
+            // and the division extracts and screens it like any other ship in crisis (unless the whole division is
+            // already withdrawing, which keeps the division's own withdrawal station).
+            boolean captainSurvivalBreakOff = ShipCaptainAI.isSurvivalBreakOffActive(ship)
+                    && !(div.currentIntent != null && div.currentIntent.isWithdrawalOrBreakout());
+            boolean shipInPersonalCrisis = captainSurvivalBreakOff || isShipInPersonalCrisis(
                     ship, alive.size(), div, focusEnemyShip, shipSkillProf,
                     shipInRamCharge, martyrdom, uncapturedAssaultObjMarch, shipEhpRatio, hardFluxFrac);
             if (slowFrontShieldAdriftUnderFire || (shipInPersonalCrisis && shipAdrift && BattlefieldFirepowerEvaluator.isSlowFrontShieldHull(ship))) {
@@ -6406,7 +6411,8 @@ public class DivisionCommanderAI {
         }
     }
 
-    private static void applyGiveGeneralChaseFlags(
+    /** Public for headless regression tests (Scenario 72: per-ship chase flux gate, C2-INV-09). */
+    public static void applyGiveGeneralChaseFlags(
             ShipAPI ship,
             ShipwideAIFlags flags,
             Vector2f slotPos,
@@ -6428,10 +6434,20 @@ public class DivisionCommanderAI {
             }
         }
         flags.unsetFlag(AIFlags.DO_NOT_PURSUE);
-        flags.unsetFlag(AIFlags.BACK_OFF);
-        flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_TTL);
+        // Spec 01 C2-INV-09: the division chases on its AVERAGE flux; per ship, press only below 56% flux and leave a
+        // fluxed ship to vanilla flux management and its captain's survival horizon (C2-INV-16).
+        boolean pressChase = ship.getFluxLevel() < 0.56f;
+        if (pressChase) {
+            flags.unsetFlag(AIFlags.BACK_OFF);
+            flags.setFlag(AIFlags.DO_NOT_BACK_OFF, FLAG_TTL);
+        } else {
+            flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+            flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+        }
         if (focusEnemyShip != null) {
-            flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
+            if (pressChase) {
+                flags.setFlag(AIFlags.HARASS_MOVE_IN, FLAG_TTL);
+            }
             flags.setFlag(AIFlags.PURSUING, FLAG_TTL);
             directShipAndFightersOntoTarget(ship, flags, focusEnemyShip, div);
         } else {

@@ -144,6 +144,9 @@ public class DivisionAITestSuite {
         testBattleLineAnchorSideLockedFlanksAndArrivalGatedSetpieces();
         testBattleFlightRecorderStatisticalAnalyzerAndCounterfactualSuite();
         testStrikePlanLapsesDuringOtcBlackoutAndRecorderV3Semantics();
+        testFlightRecorderSavesBattleClosedThroughCampaignTransition();
+        testCaptainSurvivalHorizonBreakOffAndChaseFluxGate();
+        testReplayLossAuditCauses();
         testMatchGunsHoldsWhereMainBatteryBears();
         testZeroReflectionInCompiledJar();
 
@@ -20616,6 +20619,387 @@ public class DivisionAITestSuite {
 
         check(committedLapseOk && uncommittedCancelOk && evaluateWiringOk && recorderV3Ok && analyzerOk,
                 "Strike plans lapse on their own clock during OTC blackout (C2-INV-02); flight recorder v3 occlusion baseline, active-only orders, local force ratio & opening-handoff flip filter (C2-INV-23)",
+                detail);
+    }
+
+    /**
+     * Scenario 71 (Spec 01 C2-INV-23): a battle the player closes through the campaign transition (Claim Victory,
+     * Pursue, clean disengage) is flushed by flushPendingBattleSummaryIfNeeded after the combat engine is torn down,
+     * when engine calls throw. The replay must still be written, with the map span captured during live sampling.
+     */
+    /**
+     * Scenario 72 (Spec 01 C2-INV-16 / C2-INV-09): the ship captain breaks off when measured time to death falls below
+     * its personality's multiple of time to get clear, under GIVE_GENERAL_CHASE; holds the break-off at least 2.5 s;
+     * ignores a fluxed ship nobody is shooting; exempts breakouts; and the chase stops pinning fluxed ships forward.
+     */
+    private static void testCaptainSurvivalHorizonBreakOffAndChaseFluxGate() {
+        System.out.println("\n--- Scenario 72: Captain's Survival Horizon Break-Off & General Chase Flux Gate (C2-INV-16, C2-INV-09) ---");
+        java.util.function.Function<String, com.fs.starfarer.api.characters.PersonAPI> makeCaptain =
+                pId -> {
+                    final com.fs.starfarer.api.characters.PersonalityAPI pApi =
+                            (com.fs.starfarer.api.characters.PersonalityAPI) Proxy.newProxyInstance(
+                                    com.fs.starfarer.api.characters.PersonalityAPI.class.getClassLoader(),
+                                    new Class<?>[]{com.fs.starfarer.api.characters.PersonalityAPI.class},
+                                    (pp, pm, pa) -> "getId".equals(pm.getName()) ? pId : null);
+                    return (com.fs.starfarer.api.characters.PersonAPI) Proxy.newProxyInstance(
+                            com.fs.starfarer.api.characters.PersonAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.characters.PersonAPI.class},
+                            (p, m, a) -> {
+                                String mn = m.getName();
+                                if ("isDefault".equals(mn)) return Boolean.FALSE;
+                                if ("getPersonalityAPI".equals(mn)) return pApi;
+                                if ("getId".equals(mn)) return "cap72_" + pId;
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0f;
+                                return null;
+                            });
+                };
+        com.fs.starfarer.api.characters.PersonAPI timidCap = makeCaptain.apply("timid");
+        com.fs.starfarer.api.characters.PersonAPI recklessCap = makeCaptain.apply("reckless");
+        CommanderProfile steady = new CommanderProfile(null, "steady");
+        CommanderProfile timidCmdr = new CommanderProfile(timidCap, "Timid Cmdr");
+        CommanderProfile recklessCmdr = new CommanderProfile(recklessCap, "Reckless Cmdr");
+        BattleGroupState pGrp = new BattleGroupState(0, steady);
+        BattleGroupState eGrp = new BattleGroupState(1, steady);
+        SimArena arena = new SimArena("Scenario 72 Survival Horizon", "Captain break-off vs measured intake", pGrp, eGrp);
+        arena.mapWidth = 30000f;
+        arena.mapHeight = 30000f;
+
+        // Enemy Eagle at (0, 1500) holding a 1,600u gun envelope
+        DivisionState eDiv = new DivisionState("s72_e", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy Line", steady);
+        SimShipState eCa = arena.addShip(eDiv, "s72_e_ca", "Eagle", "eagle", HullSize.CRUISER, 0f, 1500f, 80f, 1600f, 0, 0);
+        eCa.detailedCombatModel = true;
+        eCa.facing = 270f;
+        eGrp.divisions.add(eDiv);
+        eGrp.shipIdToDivision.put(eCa.id, eDiv);
+
+        java.util.function.BiFunction<DivisionState, Object[], SimShipState> addDd = (div, spec) -> {
+            SimShipState s = arena.addShip(div, (String) spec[0], (String) spec[1], "hammerhead", HullSize.DESTROYER,
+                    (Float) spec[2], (Float) spec[3], 100f, 900f, 0, 0);
+            s.detailedCombatModel = true;
+            s.facing = 90f;
+            s.maxFluxCap = 3500f;
+            s.maxHullHp = 3000f;
+            s.armorRating = 400f;
+            s.hardFluxFraction = 0.80f;
+            s.fluxLevel = (Float) spec[4];
+            pGrp.shipIdToDivision.put(s.id, div);
+            return s;
+        };
+        // Chasing destroyer division (steady, unofficered captains)
+        DivisionState chaseDiv = new DivisionState("s72_chase", 0, 1, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", steady);
+        chaseDiv.currentIntent = DivisionIntentType.GIVE_GENERAL_CHASE;
+        chaseDiv.localForceRatio = 1.6f;
+        chaseDiv.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.ONE_THIRD;
+        SimShipState hammer = addDd.apply(chaseDiv, new Object[]{"s72_hammer", "HSS Hammer", 0f, 800f, 0.55f});
+        SimShipState idle = addDd.apply(chaseDiv, new Object[]{"s72_idle", "HSS Idle", -400f, 800f, 0.92f});
+        pGrp.divisions.add(chaseDiv);
+        // Personality pair under the same moderate fire
+        DivisionState timidDiv = new DivisionState("s72_timid", 0, 2, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 2", timidCmdr);
+        timidDiv.currentIntent = DivisionIntentType.WORK_FLANK;
+        timidDiv.localForceRatio = 1.6f;
+        SimShipState timid = addDd.apply(timidDiv, new Object[]{"s72_timid_dd", "HSS Timid", 400f, 900f, 0.50f});
+        timid.captain = timidCap;
+        pGrp.divisions.add(timidDiv);
+        DivisionState recklessDiv = new DivisionState("s72_reckless", 0, 3, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 3", recklessCmdr);
+        recklessDiv.currentIntent = DivisionIntentType.WORK_FLANK;
+        recklessDiv.localForceRatio = 1.6f;
+        // deeper inside the envelope than the Timid ship, so only personality can explain the difference
+        SimShipState reckless = addDd.apply(recklessDiv, new Object[]{"s72_reckless_dd", "HSS Reckless", -400f, 1000f, 0.50f});
+        reckless.captain = recklessCap;
+        pGrp.divisions.add(recklessDiv);
+        // Breakout division: exempt
+        DivisionState gauntletDiv = new DivisionState("s72_gauntlet", 0, 4, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 4", steady);
+        gauntletDiv.currentIntent = DivisionIntentType.RUN_THE_GAUNTLET;
+        gauntletDiv.localForceRatio = 1.6f;
+        SimShipState breaker = addDd.apply(gauntletDiv, new Object[]{"s72_breaker", "HSS Breaker", 800f, 800f, 0.55f});
+        pGrp.divisions.add(gauntletDiv);
+
+        divisionai.CombatPhysicsProfile.resetForNewBattle();
+        divisionai.ShipCaptainAI.syncBattleContextAndInstall(arena.engineProxy, pGrp, null, eGrp);
+
+        com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags DNBO = com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_BACK_OFF;
+        com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags HMI = com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.HARASS_MOVE_IN;
+        com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags BO = com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.BACK_OFF;
+        com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags DNP = com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE;
+        // Phase A: Hammer alone under heavy shield fire (+0.04 flux / 0.25s = 560 flux/s) while the chase pins it forward
+        float latchedAt = -1f;
+        float tDeathAtLatch = 0f;
+        float tEscapeAtLatch = 0f;
+        boolean flagsOnLatch = false;
+        boolean flankBell = false;
+        for (int step = 1; step <= 12 && latchedAt < 0f; step++) {
+            arena.elapsedTime += 0.25f;
+            hammer.fluxLevel = Math.min(0.97f, hammer.fluxLevel + 0.04f);
+            hammer.aiFlags.setFlag(DNBO, 1f);
+            hammer.aiFlags.setFlag(HMI, 1f);
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, hammer.proxy, chaseDiv, eGrp);
+            if (divisionai.ShipCaptainAI.isSurvivalBreakOffActive(hammer.proxy)) {
+                latchedAt = arena.elapsedTime;
+                tDeathAtLatch = divisionai.ShipCaptainAI.getSurvivalTimeToDeath(hammer.proxy);
+                tEscapeAtLatch = divisionai.ShipCaptainAI.getSurvivalTimeToEscape(hammer.proxy);
+                flagsOnLatch = hammer.aiFlags.hasFlag(BO) && hammer.aiFlags.hasFlag(DNP)
+                        && !hammer.aiFlags.hasFlag(DNBO) && !hammer.aiFlags.hasFlag(HMI);
+                flankBell = divisionai.ShipCaptainAI.resolveEffectiveShipTelegraphBell(hammer.proxy, chaseDiv)
+                        == PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+            }
+        }
+        check(latchedAt > 0f && latchedAt <= 2.0f && flagsOnLatch,
+                "Under GIVE_GENERAL_CHASE, a Hammerhead taking 560 flux/s deep inside an Eagle's envelope breaks off within 2s: BACK_OFF + DO_NOT_PURSUE, DO_NOT_BACK_OFF & HARASS_MOVE_IN cleared",
+                String.format(java.util.Locale.ROOT, "latchedAt=%.2fs flags=%b tDeath=%.1fs tEscape=%.1fs",
+                        latchedAt, flagsOnLatch, tDeathAtLatch, tEscapeAtLatch));
+        check(tDeathAtLatch < 2.0f * tEscapeAtLatch && tEscapeAtLatch > 5f,
+                "The break-off fires on time to death vs time to get clear (steady x1.65-2.00), with ~900u of envelope depth to cross",
+                String.format(java.util.Locale.ROOT, "tDeath=%.1fs tEscape=%.1fs", tDeathAtLatch, tEscapeAtLatch));
+        check(flankBell,
+                "A captain breaking off is rung FLANK, never held at the division's 1/3 bell",
+                "bell=" + divisionai.ShipCaptainAI.resolveEffectiveShipTelegraphBell(hammer.proxy, chaseDiv));
+
+        // Phase B: Hammer clears the envelope and cools to 40% at once; the latch holds 2.5s, then releases
+        hammer.location.set(0f, -2600f);
+        hammer.fluxLevel = 0.40f;
+        float latchT = latchedAt > 0f ? latchedAt : arena.elapsedTime;
+        boolean heldEarly = true;
+        boolean released = false;
+        while (arena.elapsedTime < latchT + 4.0f) {
+            arena.elapsedTime += 0.25f;
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, hammer.proxy, chaseDiv, eGrp);
+            boolean active = divisionai.ShipCaptainAI.isSurvivalBreakOffActive(hammer.proxy);
+            if (arena.elapsedTime < latchT + 2.4f && !active) heldEarly = false;
+            if (arena.elapsedTime >= latchT + 2.75f && !active) released = true;
+        }
+        check(latchedAt > 0f && heldEarly && released,
+                "A break-off holds at least 2.5s and releases once the ship is outside every enemy envelope below 45% flux",
+                "heldEarly=" + heldEarly + " released=" + released);
+
+        // Phase C: the idle, personality and breakout ships over 3s; moderate fire (+0.01) on Timid & Reckless
+        SimShipState[] all = {idle, timid, reckless, breaker};
+        DivisionState[] divOf = {chaseDiv, timidDiv, recklessDiv, gauntletDiv};
+        float[] fluxStep = {0f, 0.01f, 0.01f, 0.04f};
+        for (int step = 1; step <= 12; step++) {
+            arena.elapsedTime += 0.25f;
+            for (int i = 0; i < all.length; i++) {
+                SimShipState s = all[i];
+                s.fluxLevel = Math.min(0.97f, s.fluxLevel + fluxStep[i]);
+                s.aiFlags.setFlag(DNBO, 1f);
+                s.aiFlags.setFlag(HMI, 1f);
+                divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, s.proxy, divOf[i], eGrp);
+            }
+        }
+        check(!divisionai.ShipCaptainAI.isSurvivalBreakOffActive(idle.proxy)
+                        && divisionai.ShipCaptainAI.getSurvivalTimeToDeath(idle.proxy) >= 9000f
+                        && idle.aiFlags.hasFlag(DNBO),
+                "A ship at 92% flux that nobody is shooting stays in the fight (time to death unbounded)",
+                String.format(java.util.Locale.ROOT, "idle breakOff=%b tDeath=%.0f",
+                        divisionai.ShipCaptainAI.isSurvivalBreakOffActive(idle.proxy),
+                        divisionai.ShipCaptainAI.getSurvivalTimeToDeath(idle.proxy)));
+        check(divisionai.ShipCaptainAI.isSurvivalBreakOffActive(timid.proxy)
+                        && !divisionai.ShipCaptainAI.isSurvivalBreakOffActive(reckless.proxy),
+                "Under the same moderate fire, a Timid captain breaks off while a Reckless captain, deeper in, keeps fighting",
+                String.format(java.util.Locale.ROOT, "timid=%b (tDeath=%.1f tEsc=%.1f) reckless=%b (tDeath=%.1f tEsc=%.1f)",
+                        divisionai.ShipCaptainAI.isSurvivalBreakOffActive(timid.proxy),
+                        divisionai.ShipCaptainAI.getSurvivalTimeToDeath(timid.proxy),
+                        divisionai.ShipCaptainAI.getSurvivalTimeToEscape(timid.proxy),
+                        divisionai.ShipCaptainAI.isSurvivalBreakOffActive(reckless.proxy),
+                        divisionai.ShipCaptainAI.getSurvivalTimeToDeath(reckless.proxy),
+                        divisionai.ShipCaptainAI.getSurvivalTimeToEscape(reckless.proxy)));
+        check(!divisionai.ShipCaptainAI.isSurvivalBreakOffActive(breaker.proxy) && breaker.aiFlags.hasFlag(DNBO),
+                "RUN_THE_GAUNTLET breakouts are exempt: the captain never turns a breakout around",
+                "breaker breakOff=" + divisionai.ShipCaptainAI.isSurvivalBreakOffActive(breaker.proxy));
+
+        // General chase per-ship flux gate (C2-INV-09)
+        com.fs.starfarer.api.combat.ShipwideAIFlags chaseFlags = idle.aiFlags;
+        chaseFlags.unsetFlag(DNBO);
+        chaseFlags.unsetFlag(HMI);
+        idle.fluxLevel = 0.80f;
+        DivisionCommanderAI.applyGiveGeneralChaseFlags(idle.proxy, chaseFlags, new org.lwjgl.util.vector.Vector2f(0f, 900f), eCa.proxy, chaseDiv, null);
+        boolean fluxedLeftToVanilla = !chaseFlags.hasFlag(DNBO) && !chaseFlags.hasFlag(HMI);
+        idle.fluxLevel = 0.30f;
+        DivisionCommanderAI.applyGiveGeneralChaseFlags(idle.proxy, chaseFlags, new org.lwjgl.util.vector.Vector2f(0f, 900f), eCa.proxy, chaseDiv, null);
+        boolean coolPressed = chaseFlags.hasFlag(DNBO) && chaseFlags.hasFlag(HMI);
+        check(fluxedLeftToVanilla && coolPressed,
+                "GIVE_GENERAL_CHASE pins a ship forward (DO_NOT_BACK_OFF + HARASS_MOVE_IN) only below 56% flux",
+                "at80%=" + fluxedLeftToVanilla + " at30%=" + coolPressed);
+    }
+
+    /**
+     * Scenario 73 (Spec 01 C2-INV-23): the replay analyzer's loss audit attributes each destroyed ship's last 20 s and
+     * separates ships that left the field while retreating.
+     */
+    private static void testReplayLossAuditCauses() {
+        System.out.println("\n--- Scenario 73: Replay Loss Audit: Burst, Late Retreat, Late Break-Off, Held at High Flux (C2-INV-23) ---");
+        BattleReplayAnalyzer.RecordedBattle battle = new BattleReplayAnalyzer.RecordedBattle();
+        battle.version = 3;
+        battle.sampleDt = 0.5f;
+        String[][] defs = {
+                {"HSS Held", "hammerhead", "0"},
+                {"HSS Late Retreat", "hammerhead", "0"},
+                {"HSS Got Away", "hammerhead", "0"},
+                {"Burst Victim", "enforcer", "1"},
+                {"Late Breaker", "enforcer", "1"},
+        };
+        for (int i = 0; i < defs.length; i++) {
+            BattleReplayAnalyzer.ShipDef d = new BattleReplayAnalyzer.ShipDef();
+            d.idx = i;
+            d.id = "s73_" + i;
+            d.name = defs[i][0];
+            d.hullId = defs[i][1];
+            d.size = "DESTROYER";
+            d.side = Integer.parseInt(defs[i][2]);
+            d.maxHp = 3000f;
+            d.maxFlux = 3500f;
+            battle.ships.add(d);
+        }
+        final int alive = divisionai.BattleFlightRecorder.SHIP_FLAG_ALIVE;
+        final int inRange = divisionai.BattleFlightRecorder.SHIP_FLAG_ENEMY_IN_RANGE;
+        final int retreating = divisionai.BattleFlightRecorder.SHIP_FLAG_RETREATING;
+        final int breakOff = divisionai.BattleFlightRecorder.SHIP_FLAG_CAPTAIN_BREAK_OFF;
+        // 60 s at 0.5 s; every loss dies at t = 40 s (frame 80)
+        for (int f = 0; f < 120; f++) {
+            float t = f * 0.5f;
+            BattleReplayAnalyzer.FrameRecord fr = new BattleReplayAnalyzer.FrameRecord();
+            fr.time = t;
+            float before = 40f - t;
+            for (int si = 0; si < defs.length; si++) {
+                BattleReplayAnalyzer.ShipSample s = new BattleReplayAnalyzer.ShipSample();
+                s.shipIdx = si;
+                s.divIdx = -1;
+                s.targetShipIdx = -1;
+                boolean dead = t >= 40f;
+                if (dead) {
+                    if (si == 2) continue; // left the map while retreating: no hulk
+                    s.hullPermille = 0;
+                    s.flags = 0;
+                    fr.ships.add(s);
+                    continue;
+                }
+                s.flags = alive | inRange;
+                switch (si) {
+                    case 0: // held forward at 75-95% flux for the last 20s, never backing off
+                        s.fluxPermille = before <= 20f ? 750 + (int) ((20f - before) * 10f) : 400;
+                        s.hullPermille = before <= 20f ? Math.max(20, (int) (before * 40f)) : 900;
+                        break;
+                    case 1: // retreat ordered 8 s before death at 90% flux inside enemy range
+                        s.fluxPermille = before <= 12f ? 900 : 500;
+                        s.hullPermille = Math.max(20, (int) (before * 60f));
+                        if (before <= 8f) s.flags |= retreating;
+                        break;
+                    case 2: // retreats at 30 s and is gone at 40 s
+                        s.fluxPermille = 600;
+                        s.hullPermille = 700;
+                        if (t >= 30f) s.flags |= retreating;
+                        break;
+                    case 3: // 90% hull 5 s out, then gone in one alpha strike
+                        s.fluxPermille = 500;
+                        s.hullPermille = before > 0.6f ? 900 : 300;
+                        break;
+                    default: // captain broke off 6 s before death
+                        s.fluxPermille = 850;
+                        s.hullPermille = Math.max(20, (int) (before * 30f));
+                        if (before <= 6f) s.flags |= breakOff;
+                        break;
+                }
+                fr.ships.add(s);
+            }
+            battle.frames.add(fr);
+        }
+        battle.duration = 60f;
+        BattleReplayAnalyzer.BattleStatisticalReport rep = BattleReplayAnalyzer.analyze(battle);
+        java.util.Map<String, String> causeByName = new java.util.HashMap<String, String>();
+        for (BattleReplayAnalyzer.LossAudit la : rep.lossAudits) {
+            causeByName.put(la.def.name, la.cause);
+        }
+        String summary = rep.formatTextSummary();
+        boolean gotAwayRetreated = false;
+        for (BattleReplayAnalyzer.ShipStats st : rep.shipStats) {
+            if ("HSS Got Away".equals(st.def.name)) gotAwayRetreated = st.retreated;
+        }
+        check(rep.lossAudits.size() == 4 && !causeByName.containsKey("HSS Got Away") && gotAwayRetreated,
+                "Destroyed ships are audited; a ship that left the field while retreating is RETREATED, not a loss",
+                "losses=" + causeByName + " gotAwayRetreated=" + gotAwayRetreated);
+        check(BattleReplayAnalyzer.LossAudit.HELD_AT_HIGH_FLUX.equals(causeByName.get("HSS Held"))
+                        && BattleReplayAnalyzer.LossAudit.RETREAT_TOO_LATE.equals(causeByName.get("HSS Late Retreat"))
+                        && BattleReplayAnalyzer.LossAudit.BURST.equals(causeByName.get("Burst Victim"))
+                        && BattleReplayAnalyzer.LossAudit.BREAK_OFF_TOO_LATE.equals(causeByName.get("Late Breaker")),
+                "Loss causes: held at high flux, retreat ordered too late, burst, captain broke off too late",
+                causeByName.toString());
+        check(summary.contains("[LOSS AUDIT] destroyed P=2") && summary.contains("retreat T-8.0s at 90% flux in range")
+                        && summary.contains("RETREATED"),
+                "The text report prints the loss audit with retreat timing and marks retreated ships",
+                summary.contains("[LOSS AUDIT]") ? summary.substring(summary.indexOf("[LOSS AUDIT]"), Math.min(summary.length(), summary.indexOf("[LOSS AUDIT]") + 400)) : "no section");
+    }
+
+    private static void testFlightRecorderSavesBattleClosedThroughCampaignTransition() {
+        System.out.println("\n--- Scenario 71: Flight Recorder Saves a Battle Closed Through the Campaign Transition (C2-INV-23) ---");
+        boolean deadEngineThrows = false;
+        boolean savedOk = false;
+        boolean metaOk = false;
+        String detail = "";
+        divisionai.BattleFlightRecorder.clearLastFlushedReplayPayload();
+        divisionai.BattleFlightRecorder.captureInMemoryForTests = true;
+        try {
+            CommanderProfile steady = new CommanderProfile(null, "steady");
+            CommanderProfile aggro = new CommanderProfile(null, "aggressive");
+            BattleGroupState pGroup = new BattleGroupState(0, steady);
+            BattleGroupState eGroup = new BattleGroupState(1, aggro);
+            DivisionState pDd = new DivisionState("s71_pdd", 0, 1, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Div 1", steady);
+            pGroup.divisions.add(pDd);
+            DivisionState eDd = new DivisionState("s71_edd", 1, 1, DivisionArchetype.DESTROYER_DIVISION, "Destroyer Gang II", aggro);
+            eGroup.divisions.add(eDd);
+            SimArena arena = new SimArena("Scenario 71 Campaign-Transition Flush", "Replay saved after combat engine teardown", pGroup, eGroup);
+            arena.mapWidth = 24000f;
+            arena.addShip(pDd, "s71_p1", "HSS Hammer", "hammerhead", HullSize.DESTROYER, 0f, -600f, 110f, 950f, 0, 0);
+            arena.addShip(eDd, "s71_e1", "Enforcer", "enforcer", HullSize.DESTROYER, 0f, 600f, 90f, 900f, 0, 0);
+
+            divisionai.BattleFlightRecorder rec = new divisionai.BattleFlightRecorder();
+            rec.reset();
+            rec.setForceEnabledForHarness(true);
+            for (int step = 0; step < 10; step++) {
+                rec.sampleIfDue(arena.engineProxy, pGroup, null, eGroup, step * 0.5f, 1000000L, 100000L, true);
+            }
+
+            // The torn-down engine the campaign-side flush receives: every engine query throws
+            com.fs.starfarer.api.combat.CombatEngineAPI deadEngine = (com.fs.starfarer.api.combat.CombatEngineAPI)
+                    java.lang.reflect.Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[]{com.fs.starfarer.api.combat.CombatEngineAPI.class},
+                            (proxy, method, args) -> {
+                                String n = method.getName();
+                                if ("hashCode".equals(n)) return Integer.valueOf(System.identityHashCode(proxy));
+                                if ("equals".equals(n)) return Boolean.valueOf(args != null && proxy == args[0]);
+                                if ("toString".equals(n)) return "TornDownCombatEngine";
+                                throw new NullPointerException("combat engine torn down");
+                            });
+            try {
+                deadEngine.getMapWidth();
+            } catch (NullPointerException expected) {
+                deadEngineThrows = true;
+            }
+
+            rec.flushOnBattleEnd(deadEngine, pGroup, eGroup, new float[]{8f, 0f, 0f, 0f, 9f, 0f},
+                    "PLAYER_VICTORY", 5f, false);
+            String payload = divisionai.BattleFlightRecorder.getLastFlushedReplayPayload();
+            savedOk = payload != null && payload.length() > 200;
+            if (savedOk) {
+                BattleReplayAnalyzer.RecordedBattle rb = BattleReplayAnalyzer.parseNdjson(payload);
+                metaOk = Math.abs(rb.mapW - 24000f) < 1f && rb.frames.size() >= 9 && rb.ships.size() == 2;
+                detail = String.format(Locale.ROOT, "deadEngineThrows=%b, saved=%b(%d chars), meta=%b(mapW=%.0f, frames=%d, ships=%d)",
+                        deadEngineThrows, savedOk, payload.length(), metaOk, rb.mapW, rb.frames.size(), rb.ships.size());
+            } else {
+                detail = String.format(Locale.ROOT, "deadEngineThrows=%b, saved=false", deadEngineThrows);
+            }
+        } catch (Throwable t) {
+            detail = "exception=" + t;
+            t.printStackTrace(System.out);
+        } finally {
+            divisionai.BattleFlightRecorder.captureInMemoryForTests = false;
+            divisionai.BattleFlightRecorder.clearLastFlushedReplayPayload();
+        }
+
+        check(deadEngineThrows && savedOk && metaOk,
+                "Flight recorder saves a battle closed through the campaign transition, after the combat engine is torn down (C2-INV-23)",
                 detail);
     }
 }

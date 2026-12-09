@@ -376,6 +376,46 @@ public final class BattleReplayAnalyzer {
         public float backingOffPct;
         public float distanceTraveledSu;
         public float avgSpeedSu;
+        /** Left the battle while retreating (not destroyed). */
+        public boolean retreated;
+    }
+
+    /**
+     * Spec 01 C2-INV-23 loss audit: the 20 s before one ship's destruction. Flux and hull are permille sampled at
+     * {@code -20/-10/-5 s} and the last live frame ({@code -1} when the ship was not yet on the field).
+     */
+    public static final class LossAudit {
+        public static final String BURST = "BURST";
+        public static final String RETREAT_TOO_LATE = "RETREAT_TOO_LATE";
+        public static final String BREAK_OFF_TOO_LATE = "BREAK_OFF_TOO_LATE";
+        public static final String HELD_AT_HIGH_FLUX = "HELD_AT_HIGH_FLUX";
+        public static final String ATTRITION = "ATTRITION";
+
+        public ShipDef def;
+        public float deathTime;
+        public int fluxPmAt20 = -1;
+        public int fluxPmAt10 = -1;
+        public int fluxPmAt5 = -1;
+        public int fluxPmLast;
+        public int hullPmAt20 = -1;
+        public int hullPmAt10 = -1;
+        public int hullPmAt5 = -1;
+        public int hullPmLast;
+        /** Seconds at >= 70% flux with an enemy in range. */
+        public float highFluxInRangeSec;
+        /** Of those, seconds neither backing off nor retreating. */
+        public float highFluxHeldSec;
+        public float backingOffSec;
+        /** Seconds before death the retreat began ({@code -1} = never retreated). */
+        public float retreatBeforeDeathSec = -1f;
+        public int fluxPmAtRetreat = -1;
+        public boolean inRangeAtRetreat;
+        /** Seconds before death the captain's last survival break-off began ({@code -1} = none recorded). */
+        public float breakOffBeforeDeathSec = -1f;
+        public boolean playerDirectOrder;
+        public String intentAtDeath = "NONE";
+        public float nearestEnemyDistSu = -1f;
+        public String cause = ATTRITION;
     }
 
     /**
@@ -516,6 +556,8 @@ public final class BattleReplayAnalyzer {
         public Distribution playerShipPeakFluxPct;
         public Distribution playerDivSpreadRatioP50;
         public Distribution playerDivIntentFlipsPerMin;
+        /** Spec 01 C2-INV-23: one entry per destroyed ship (retreated ships are not losses). */
+        public final List<LossAudit> lossAudits = new ArrayList<LossAudit>();
 
         public final List<String> anomalies = new ArrayList<String>();
 
@@ -656,8 +698,10 @@ public final class BattleReplayAnalyzer {
                         ss.ventEpisodes,
                         ss.stragglerPct,
                         ss.hullLostPct,
-                        ss.aliveAtEnd ? "SURVIVED" : "LOST"));
+                        ss.aliveAtEnd ? "SURVIVED" : (ss.retreated ? "RETREATED" : "LOST")));
             }
+
+            appendLossAudit(sb);
 
             sb.append("--------------------------------------------------------------------------------\n");
             sb.append(String.format(Locale.ROOT, "[ANOMALY AUDIT] %d anomalies flagged:\n", anomalies.size()));
@@ -670,6 +714,60 @@ public final class BattleReplayAnalyzer {
             }
             sb.append("================================================================================\n");
             return sb.toString();
+        }
+
+        private void appendLossAudit(StringBuilder sb) {
+            sb.append("--------------------------------------------------------------------------------\n");
+            int pLost = 0;
+            int eLost = 0;
+            java.util.Map<String, Integer> pCauses = new java.util.LinkedHashMap<String, Integer>();
+            java.util.Map<String, Integer> eCauses = new java.util.LinkedHashMap<String, Integer>();
+            for (int i = 0; i < lossAudits.size(); i++) {
+                LossAudit la = lossAudits.get(i);
+                java.util.Map<String, Integer> m = (la.def.side == 0) ? pCauses : eCauses;
+                if (la.def.side == 0) pLost++; else eLost++;
+                Integer c = m.get(la.cause);
+                m.put(la.cause, Integer.valueOf(c == null ? 1 : c.intValue() + 1));
+            }
+            sb.append(String.format(Locale.ROOT,
+                    "[LOSS AUDIT] destroyed P=%d %s | E=%d %s\n", pLost, pCauses, eLost, eCauses));
+            for (int pass = 0; pass < 2; pass++) {
+                for (int i = 0; i < lossAudits.size(); i++) {
+                    LossAudit la = lossAudits.get(i);
+                    if ((pass == 0) != (la.def.side == 0)) continue;
+                    sb.append(String.format(Locale.ROOT,
+                            "  [%s] %-21s (%-13s) t=%6.1fs %-18s flux %s hull %s (-20/-10/-5/last) | hiFlux in range %4.1fs (held %4.1fs) backOff %4.1fs",
+                            la.def.side == 0 ? "PLYR" : "ENMY",
+                            truncate(la.def.name, 21),
+                            truncate(la.def.hullId, 13),
+                            la.deathTime,
+                            la.cause,
+                            formatPermilleTrail(la.fluxPmAt20, la.fluxPmAt10, la.fluxPmAt5, la.fluxPmLast),
+                            formatPermilleTrail(la.hullPmAt20, la.hullPmAt10, la.hullPmAt5, la.hullPmLast),
+                            la.highFluxInRangeSec,
+                            la.highFluxHeldSec,
+                            la.backingOffSec));
+                    if (la.retreatBeforeDeathSec >= 0f) {
+                        sb.append(String.format(Locale.ROOT, " | retreat T-%.1fs at %d%% flux%s",
+                                la.retreatBeforeDeathSec, Math.round(la.fluxPmAtRetreat * 0.1f),
+                                la.inRangeAtRetreat ? " in range" : ""));
+                    }
+                    if (la.breakOffBeforeDeathSec >= 0f) {
+                        sb.append(String.format(Locale.ROOT, " | break-off T-%.1fs", la.breakOffBeforeDeathSec));
+                    }
+                    sb.append(" | ").append(la.intentAtDeath);
+                    if (la.playerDirectOrder) sb.append(" | direct order");
+                    sb.append('\n');
+                }
+            }
+        }
+
+        private static String formatPermilleTrail(int a, int b, int c, int d) {
+            return pctOrDash(a) + ">" + pctOrDash(b) + ">" + pctOrDash(c) + ">" + pctOrDash(d);
+        }
+
+        private static String pctOrDash(int permille) {
+            return permille < 0 ? "--" : String.valueOf(Math.round(permille * 0.1f)) + "%";
         }
 
         private static String truncate(String s, int maxLen) {
@@ -1310,6 +1408,127 @@ public final class BattleReplayAnalyzer {
     // 5. THREE-TIER STATISTICAL ENGINE & ANOMALY AUDITOR
     // =========================================================================
 
+    /**
+     * Spec 01 C2-INV-23: audits the 20 s before {@code ship si} was destroyed, or returns {@code null} when it survived
+     * or left the field while retreating (then {@code st.retreated} is set).
+     */
+    static LossAudit auditShipLoss(
+            RecordedBattle battle,
+            ShipSample[][] shipGrid,
+            DivSample[][] divGrid,
+            float[] dtAtFrame,
+            int si,
+            ShipDef def,
+            ShipStats st) {
+        int nFrames = battle.frames.size();
+        int fLast = -1;
+        for (int f = nFrames - 1; f >= 0; f--) {
+            ShipSample s = shipGrid[f][si];
+            if (s != null && s.isAlive()) {
+                fLast = f;
+                break;
+            }
+        }
+        if (fLast < 0 || fLast >= nFrames - 1) {
+            return null;
+        }
+        ShipSample last = shipGrid[fLast][si];
+        boolean hulkSeen = false;
+        for (int f = fLast + 1; f < nFrames; f++) {
+            if (shipGrid[f][si] != null) {
+                hulkSeen = true;
+                break;
+            }
+        }
+        boolean retreatingAtEnd = (last.flags & BattleFlightRecorder.SHIP_FLAG_RETREATING) != 0;
+        if (!hulkSeen && retreatingAtEnd) {
+            if (st != null) st.retreated = true;
+            return null;
+        }
+
+        LossAudit la = new LossAudit();
+        la.def = def;
+        la.deathTime = battle.frames.get(fLast + 1).time;
+        la.fluxPmLast = last.fluxPermille;
+        la.hullPmLast = last.hullPermille;
+        la.nearestEnemyDistSu = last.nearestEnemyDistSu;
+        if (last.divIdx >= 0 && last.divIdx < divGrid[fLast].length && divGrid[fLast][last.divIdx] != null) {
+            la.intentAtDeath = battle.resolveIntentName(divGrid[fLast][last.divIdx].intentOrd);
+        }
+
+        int retreatOnsetF = -1;
+        int breakOnsetF = -1;
+        boolean prevBreak = false;
+        for (int f = 0; f <= fLast; f++) {
+            ShipSample s = shipGrid[f][si];
+            if (s == null || !s.isAlive()) {
+                prevBreak = false;
+                continue;
+            }
+            float before = la.deathTime - battle.frames.get(f).time;
+            boolean retreating = (s.flags & BattleFlightRecorder.SHIP_FLAG_RETREATING) != 0;
+            boolean inRange = (s.flags & BattleFlightRecorder.SHIP_FLAG_ENEMY_IN_RANGE) != 0;
+            if (retreatOnsetF < 0 && retreating) {
+                retreatOnsetF = f;
+                la.fluxPmAtRetreat = s.fluxPermille;
+                la.inRangeAtRetreat = inRange;
+            }
+            boolean brk = (s.flags & BattleFlightRecorder.SHIP_FLAG_CAPTAIN_BREAK_OFF) != 0;
+            if (brk && !prevBreak) {
+                breakOnsetF = f;
+            }
+            prevBreak = brk;
+            if (before > 20f) {
+                continue;
+            }
+            if (la.fluxPmAt20 < 0) {
+                la.fluxPmAt20 = s.fluxPermille;
+                la.hullPmAt20 = s.hullPermille;
+            }
+            if (before <= 10f && la.fluxPmAt10 < 0) {
+                la.fluxPmAt10 = s.fluxPermille;
+                la.hullPmAt10 = s.hullPermille;
+            }
+            if (before <= 5f && la.fluxPmAt5 < 0) {
+                la.fluxPmAt5 = s.fluxPermille;
+                la.hullPmAt5 = s.hullPermille;
+            }
+            float dt = dtAtFrame[f];
+            boolean backingOff = (s.flags & BattleFlightRecorder.SHIP_FLAG_BACKING_OFF) != 0;
+            if (backingOff) {
+                la.backingOffSec += dt;
+            }
+            if (s.fluxPermille >= 700 && inRange) {
+                la.highFluxInRangeSec += dt;
+                if (!backingOff && !retreating) {
+                    la.highFluxHeldSec += dt;
+                }
+            }
+            if ((s.flags & BattleFlightRecorder.SHIP_FLAG_PLAYER_DIRECT_ORDER) != 0) {
+                la.playerDirectOrder = true;
+            }
+        }
+        if (retreatOnsetF >= 0) {
+            la.retreatBeforeDeathSec = la.deathTime - battle.frames.get(retreatOnsetF).time;
+        }
+        if (breakOnsetF >= 0) {
+            la.breakOffBeforeDeathSec = la.deathTime - battle.frames.get(breakOnsetF).time;
+        }
+
+        if (la.hullPmAt5 >= 600) {
+            la.cause = LossAudit.BURST;
+        } else if (retreatingAtEnd && la.fluxPmAtRetreat >= 700 && la.inRangeAtRetreat) {
+            la.cause = LossAudit.RETREAT_TOO_LATE;
+        } else if (la.breakOffBeforeDeathSec >= 0f && la.breakOffBeforeDeathSec <= 10f) {
+            la.cause = LossAudit.BREAK_OFF_TOO_LATE;
+        } else if (la.highFluxHeldSec >= 8f) {
+            la.cause = LossAudit.HELD_AT_HIGH_FLUX;
+        } else {
+            la.cause = LossAudit.ATTRITION;
+        }
+        return la;
+    }
+
     public static BattleStatisticalReport analyze(RecordedBattle battle) {
         BattleStatisticalReport rep = new BattleStatisticalReport();
         rep.battle = battle;
@@ -1487,6 +1706,10 @@ public final class BattleReplayAnalyzer {
 
             ShipSample finalSample = shipGrid[nFrames - 1][si];
             st.aliveAtEnd = finalSample != null && finalSample.isAlive();
+            LossAudit lossAudit = auditShipLoss(battle, shipGrid, divGrid, dtAtFrame, si, def, st);
+            if (lossAudit != null) {
+                rep.lossAudits.add(lossAudit);
+            }
             if (firstHullPm > 0) {
                 int endHull = st.aliveAtEnd ? lastAliveHullPm : 0;
                 st.hullLostPct = Math.max(0f, (firstHullPm - endHull) * 0.1f);

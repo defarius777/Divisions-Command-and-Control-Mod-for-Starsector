@@ -1377,6 +1377,63 @@ public final class CombatPhysicsProfile {
         return false;
     }
 
+    /**
+     * Spec 01 C2-INV-16 (captain's survival horizon): how deep {@code ship} sits inside the live non-missile gun
+     * envelope of the enemy warships holding it, as the largest {@code 0.96 x reach + own radius - distance}
+     * ({@code 0} when outside every envelope), with the depth-weighted unit axis pointing away from those enemies
+     * written to {@code outAway[0..1]} (zero when outside). Same filters as {@link #isInsideLiveEnemyGunEnvelope};
+     * zero allocation (flat obstacle snapshot).
+     */
+    public static float computeDepthInsideLiveEnemyGunEnvelope(CombatEngineAPI engine, ShipAPI ship, float[] outAway) {
+        boolean writeAway = outAway != null && outAway.length >= 2;
+        if (writeAway) {
+            outAway[0] = 0f;
+            outAway[1] = 0f;
+        }
+        if (engine == null || ship == null || ship.getLocation() == null) {
+            return 0f;
+        }
+        ensureFrameObstacleSnapshot(engine);
+        int n = obsCount;
+        if (n <= 0) return 0f;
+        float mx = ship.getLocation().x;
+        float my = ship.getLocation().y;
+        int myOwner = ship.getOwner();
+        float myRad = resolvePhysicalShieldOrHullRadius(ship);
+        float maxDepth = 0f;
+        float ax = 0f;
+        float ay = 0f;
+        for (int i = 0; i < n; i++) {
+            if (obsIsHulk[i] || obsOverloadedOrVenting[i]) continue;
+            int owner = obsOwners[i];
+            if (owner == myOwner || owner == 100) continue;
+            float maxEnemyGun = obsMaxGunReach[i];
+            if (maxEnemyGun <= 400f) continue;
+            float limit = maxEnemyGun * 0.96f + myRad;
+            float dx = mx - obsX[i];
+            float dy = my - obsY[i];
+            float dSq = dx * dx + dy * dy;
+            if (dSq >= limit * limit) continue;
+            float d = (float) Math.sqrt(dSq);
+            float depth = limit - d;
+            if (depth > maxDepth) {
+                maxDepth = depth;
+            }
+            if (d > 1f) {
+                ax += (dx / d) * depth;
+                ay += (dy / d) * depth;
+            }
+        }
+        if (writeAway && maxDepth > 0f) {
+            float len = (float) Math.sqrt(ax * ax + ay * ay);
+            if (len > 1e-3f) {
+                outAway[0] = ax / len;
+                outAway[1] = ay / len;
+            }
+        }
+        return maxDepth;
+    }
+
     private static void growObstacleSnapshotCapacity(int needed) {
         if (needed <= obsShips.length) {
             return;

@@ -185,6 +185,40 @@ public class DivisionCombatLog {
                 div.getAliveMembers().size()));
     }
 
+    /** Spec 01 C2-INV-16: one event line per captain's survival break-off. */
+    public static void logCaptainBreakOff(
+            DivisionState div,
+            ShipAPI ship,
+            float now,
+            float timeToDeath,
+            float timeToEscape,
+            float horizonMult) {
+        if (div == null || ship == null) return;
+        String hullName = (ship.getHullSpec() != null && ship.getHullSpec().getHullName() != null)
+                ? ship.getHullSpec().getHullName()
+                : ship.getName();
+        String sideTag = (div.side == 0)
+                ? (ship.isAlly() ? "Allied" : "Friendly")
+                : "Enemy";
+        com.fs.starfarer.api.characters.PersonAPI cap = ship.getCaptain();
+        String personality = (cap == null || cap.isDefault() || cap.getPersonalityAPI() == null
+                || cap.getPersonalityAPI().getId() == null)
+                ? "unofficered"
+                : cap.getPersonalityAPI().getId();
+        emitLogLine(now, String.format(java.util.Locale.ROOT,
+                "[C2] [%s] (%s) Captain of %s (%s) breaks off: %.1fs to death vs %.1fs to get clear (x%.2f %s), flux %d%%, hull %d%%.",
+                div.getTelemetryTag(),
+                sideTag,
+                ship.getName(),
+                hullName,
+                Math.min(999f, timeToDeath),
+                timeToEscape,
+                horizonMult,
+                personality,
+                Math.round(ship.getFluxLevel() * 100f),
+                Math.round(ship.getHullLevel() * 100f)));
+    }
+
     private static String resolveOtcTag(BattleGroupState battleGroup) {
         if (battleGroup == null) return "[Fleet Command]";
         String title = DivisionNomenclature.resolveBattleGroupOtcTitle(battleGroup);

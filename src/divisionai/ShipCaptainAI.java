@@ -305,6 +305,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         CombatEngineAPI engine = activeEngine;
         if (engine != null && OtcAI.isPlayerManuallyPiloting(engine, ship)) {
             clearEngineTelegraphStats(ship);
+            clearSurvivalBreakOff(ship);
             ship.setShipAI(null);
             return;
         }
@@ -326,8 +327,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div, hasDirectShipOrder);
                 if (!hasDirectShipOrder) {
                     applyCombatBearingDiscipline(engine, ship, div, delegate.getAIFlags());
-                } else if (delegate.getAIFlags() != null) {
-                    delegate.getAIFlags().unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
+                    // C2-INV-16: re-assert a latched survival break-off over any division/system flags set this frame
+                    enforceLatchedSurvivalBreakOff(ship, delegate.getAIFlags());
+                } else {
+                    clearSurvivalBreakOff(ship);
+                    if (delegate.getAIFlags() != null) {
+                        delegate.getAIFlags().unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
+                    }
                 }
             } else {
                 clearEngineTelegraphStats(ship);
@@ -603,6 +609,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean ranPreAdvanceThisStep = installed != null && installed.inAdvance;
         if (hasDirectShipOrder) {
             clearEngineTelegraphStats(ship);
+            clearSurvivalBreakOff(ship);
             if (flags != null) {
                 flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             }
@@ -636,6 +643,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         // 3. Range-Scaled Anti-Suicide Vent Veto, TSFC Pocket-Entry Veto & Early Shielded Disengagement
         applyPocketAndPursuitCaptainVeto(engine, ship, div, flags, skillProf, ramMode);
+        applySurvivalHorizonBreakOff(engine, ship, div, flags, skillProf, ramMode);
         applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
 
         // 4. Active Incoming-Salvo Defense (4x-Speed Torpedo Vent Lockout, Closing-Speed Brake & Bulwark Reflex)
@@ -688,6 +696,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             ShipAPI ship,
             DivisionState div) {
         if (div == null) return PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+        if (ship != null && isSurvivalBreakOffActive(ship)) {
+            // C2-INV-16: a captain breaking off to survive gets every knot the hull has
+            return PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+        }
         PermanentDivisionManager.DivisionEngineTelegraph bell = div.activeEngineTelegraph;
         if (bell == null || bell == PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
             bell = (div.doctrinalEngineTelegraph != null
@@ -1745,6 +1757,321 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.35f);
             flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Discipline 3b: Captain's Survival Horizon Break-Off (Spec 01 C2-INV-16)
+    // Time to death (measured intake) vs time to get clear (envelope depth, braking, speed), scaled by the
+    // officer's personality. Runs under every division intent, because the division's own crisis test stands down
+    // in endgame mop-up and attack intents assert DO_NOT_BACK_OFF over vanilla flux management.
+    // -------------------------------------------------------------------------
+
+    private static final float SURVIVAL_SAMPLE_SEC = 0.25f;
+    private static final float SURVIVAL_EMA_TAU_SEC = 1.0f;
+    private static final float SURVIVAL_MIN_HOLD_SEC = 2.5f;
+    private static final float SURVIVAL_MIN_INTAKE_PER_SEC = 15f;
+    private static final float SURVIVAL_ARMOR_ABSORB_MULT = 3.0f;
+    static final float SURVIVAL_UNBOUNDED_SEC = 9999f;
+
+    /** Per-ship measured-intake state: one allocation per ship per battle, none per frame (PERF-INV-02). */
+    static final class SurvivalHorizonState {
+        float lastSampleAt = -1f;
+        float lastFlux;
+        float lastHardFlux;
+        float lastStructureHp;
+        float lastArmorPool;
+        float emaNetFluxRise;
+        float emaHardFluxRise;
+        float emaDirectLoss;
+        boolean breakingOff;
+        boolean exempt;
+        float breakOffSince = -999f;
+        float lastDepth;
+        float lastTimeToDeath = SURVIVAL_UNBOUNDED_SEC;
+        float lastTimeToEscape;
+        float lastHorizonMult;
+
+        void reset() {
+            lastSampleAt = -1f;
+            lastFlux = 0f;
+            lastHardFlux = 0f;
+            lastStructureHp = 0f;
+            lastArmorPool = 0f;
+            emaNetFluxRise = 0f;
+            emaHardFluxRise = 0f;
+            emaDirectLoss = 0f;
+            breakingOff = false;
+            exempt = false;
+            breakOffSince = -999f;
+            lastDepth = 0f;
+            lastTimeToDeath = SURVIVAL_UNBOUNDED_SEC;
+            lastTimeToEscape = 0f;
+            lastHorizonMult = 0f;
+        }
+    }
+
+    private static final WeakHashMap<ShipAPI, SurvivalHorizonState> SURVIVAL_STATE = new WeakHashMap<>();
+    private static final float[] SURVIVAL_AWAY_SCRATCH = new float[2];
+
+    /** True while {@code ship}'s captain holds a survival break-off (C2-INV-16). */
+    public static boolean isSurvivalBreakOffActive(ShipAPI ship) {
+        if (ship == null) return false;
+        SurvivalHorizonState st = SURVIVAL_STATE.get(ship);
+        return st != null && st.breakingOff;
+    }
+
+    /** Last evaluated time to death in seconds ({@link #SURVIVAL_UNBOUNDED_SEC} when no lethal intake). */
+    public static float getSurvivalTimeToDeath(ShipAPI ship) {
+        SurvivalHorizonState st = (ship != null) ? SURVIVAL_STATE.get(ship) : null;
+        return st != null ? st.lastTimeToDeath : SURVIVAL_UNBOUNDED_SEC;
+    }
+
+    /** Last evaluated time to get clear of every enemy gun envelope, in seconds. */
+    public static float getSurvivalTimeToEscape(ShipAPI ship) {
+        SurvivalHorizonState st = (ship != null) ? SURVIVAL_STATE.get(ship) : null;
+        return st != null ? st.lastTimeToEscape : 0f;
+    }
+
+    static void clearSurvivalBreakOff(ShipAPI ship) {
+        if (ship == null) return;
+        SurvivalHorizonState st = SURVIVAL_STATE.get(ship);
+        if (st != null) {
+            st.breakingOff = false;
+        }
+    }
+
+    private static void enforceLatchedSurvivalBreakOff(ShipAPI ship, ShipwideAIFlags flags) {
+        if (ship == null || flags == null) return;
+        SurvivalHorizonState st = SURVIVAL_STATE.get(ship);
+        if (st != null && st.breakingOff) {
+            enforceSurvivalBreakOffFlags(flags, st);
+        }
+    }
+
+    private static void enforceSurvivalBreakOffFlags(ShipwideAIFlags flags, SurvivalHorizonState st) {
+        flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+        flags.unsetFlag(AIFlags.PURSUING);
+        flags.setFlag(AIFlags.BACK_OFF, 0.35f);
+        flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.35f);
+        if (st.lastDepth <= 0f) {
+            flags.unsetFlag(AIFlags.DO_NOT_VENT);
+        }
+    }
+
+    static void applySurvivalHorizonBreakOff(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            ShipwideAIFlags flags,
+            ShipSkillProfile skillProf,
+            DivisionRammingMode ramMode) {
+        if (engine == null || ship == null || div == null || flags == null || ship.isFighter()) {
+            return;
+        }
+        float now = engine.getTotalElapsedTime(false);
+        SurvivalHorizonState st = SURVIVAL_STATE.get(ship);
+        if (st == null) {
+            st = new SurvivalHorizonState();
+            SURVIVAL_STATE.put(ship, st);
+        }
+        if (st.lastSampleAt >= 0f && now < st.lastSampleAt - 0.5f) {
+            st.reset(); // battle clock restarted
+        }
+        // Keep the intake EMAs warm even while exempt, so a lifted exemption evaluates on real data. Exemptions are
+        // re-evaluated on the 4 Hz sample only: the martyrdom test walks the division and lowercases hull names.
+        boolean sampled = sampleSurvivalIntake(ship, st, now);
+        if (sampled) {
+            st.exempt = isExemptFromSurvivalBreakOff(engine, ship, div, skillProf, ramMode, now);
+        }
+        if (st.exempt || ship.isRetreating()) {
+            st.breakingOff = false;
+            return;
+        }
+        if (sampled) {
+            evaluateSurvivalHorizon(engine, ship, div, st, now);
+        }
+        if (st.breakingOff) {
+            enforceSurvivalBreakOffFlags(flags, st);
+        }
+    }
+
+    private static boolean isExemptFromSurvivalBreakOff(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            ShipSkillProfile skillProf,
+            DivisionRammingMode ramMode,
+            float now) {
+        if (ship.isRetreating() || ship.isDirectRetreat()) return true;
+        if (div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) return true;
+        if (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF) return true;
+        BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
+        if (OtcAI.isFullAssaultActive(engine, myGroup)) return true;
+        if (myGroup != null) {
+            if (DivisionCommanderAI.isMartyrdomActive(div, myGroup, now)) return true;
+            if (myGroup.isPlayEnabled(PermanentDivisionManager.OtcPlay.MARTYRDOM)
+                    && DivisionCommanderAI.isVbiedOrFanaticHull(ship)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Samples flux, hard flux and hull + facing armor every {@link #SURVIVAL_SAMPLE_SEC}; returns true on a new sample. */
+    private static boolean sampleSurvivalIntake(ShipAPI ship, SurvivalHorizonState st, float now) {
+        if (st.lastSampleAt >= 0f && now - st.lastSampleAt < SURVIVAL_SAMPLE_SEC) {
+            return false;
+        }
+        com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+        float flux = (ft != null) ? ft.getCurrFlux() : 0f;
+        float hard = (ft != null) ? ft.getHardFlux() : 0f;
+        float armorPool = estimateFacingArmorPool(ship);
+        float structure = resolveCurrentHullHp(ship) + armorPool;
+        if (st.lastSampleAt >= 0f) {
+            float dt = Math.max(1e-3f, now - st.lastSampleAt);
+            float alpha = 1f - (float) Math.exp(-dt / SURVIVAL_EMA_TAU_SEC);
+            if (ft != null && !ft.isOverloadedOrVenting()) {
+                st.emaNetFluxRise += ((flux - st.lastFlux) / dt - st.emaNetFluxRise) * alpha;
+                st.emaHardFluxRise += ((hard - st.lastHardFlux) / dt - st.emaHardFluxRise) * alpha;
+            } else {
+                // Shield is down: flux falling through an overload or vent says nothing about incoming fire
+                st.emaNetFluxRise -= st.emaNetFluxRise * alpha;
+                st.emaHardFluxRise -= st.emaHardFluxRise * alpha;
+            }
+            st.emaDirectLoss += ((st.lastStructureHp - structure) / dt - st.emaDirectLoss) * alpha;
+        }
+        st.lastSampleAt = now;
+        st.lastFlux = flux;
+        st.lastHardFlux = hard;
+        st.lastStructureHp = structure;
+        st.lastArmorPool = armorPool;
+        return true;
+    }
+
+    private static void evaluateSurvivalHorizon(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            SurvivalHorizonState st,
+            float now) {
+        float depth = CombatPhysicsProfile.computeDepthInsideLiveEnemyGunEnvelope(engine, ship, SURVIVAL_AWAY_SCRATCH);
+        st.lastDepth = depth;
+        PermanentDivisionManager.DivisionMissionType activeM = DivisionCommanderAI.resolveActiveMission(div, now);
+        boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
+                || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
+                || div.localForceRatio < 0.95f;
+        float effBias = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(ship, div, standoffPosture);
+        float horizonMult;
+        float hullRisk;
+        if (effBias <= 0.82f) {
+            horizonMult = 2.60f; // Timid / Cautious
+            hullRisk = 0.20f;
+        } else if (effBias <= 1.12f) {
+            horizonMult = standoffPosture ? 2.00f : 1.65f; // Steady
+            hullRisk = 0.45f;
+        } else if (effBias <= 1.40f) {
+            horizonMult = 1.25f; // Aggressive
+            hullRisk = 0.65f;
+        } else {
+            horizonMult = 0.80f; // Reckless / Fearless
+            hullRisk = 0.85f;
+        }
+        float tDeath = computeSurvivalTimeToDeath(ship, st, hullRisk);
+        float tEscape = computeSurvivalTimeToEscape(ship, depth, SURVIVAL_AWAY_SCRATCH[0], SURVIVAL_AWAY_SCRATCH[1]);
+        st.lastTimeToDeath = tDeath;
+        st.lastTimeToEscape = tEscape;
+        st.lastHorizonMult = horizonMult;
+
+        if (!st.breakingOff) {
+            if (depth > 0f && tDeath < horizonMult * tEscape) {
+                st.breakingOff = true;
+                st.breakOffSince = now;
+                DivisionCombatLog.logCaptainBreakOff(div, ship, now, tDeath, tEscape, horizonMult);
+            }
+            return;
+        }
+        if (now - st.breakOffSince < SURVIVAL_MIN_HOLD_SEC) {
+            return;
+        }
+        com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+        float fluxLevel = ship.getFluxLevel();
+        float hardFrac = (ft != null && ft.getMaxFlux() > 1f) ? ft.getHardFlux() / ft.getMaxFlux() : 0f;
+        boolean clearAndCooling = depth <= 0f && fluxLevel < 0.45f;
+        boolean recovered = tDeath >= 2f * horizonMult * tEscape && fluxLevel < 0.50f && hardFrac < 0.35f;
+        if (clearAndCooling || recovered) {
+            st.breakingOff = false;
+        }
+    }
+
+    /**
+     * Seconds until {@code ship} loses its facing armor plus the {@code hullRisk} share of its hull at the measured
+     * intake: while the shield holds and flux climbs, time to overload, then the fire the shield was absorbing lands
+     * on armor and hull together with any direct loss.
+     */
+    static float computeSurvivalTimeToDeath(ShipAPI ship, SurvivalHorizonState st, float hullRisk) {
+        com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+        ShieldAPI sh = ship.getShield();
+        boolean shieldCapable = sh != null
+                && sh.getType() != ShieldAPI.ShieldType.NONE
+                && ft != null
+                && !ft.isOverloadedOrVenting()
+                && ft.getMaxFlux() > 1f;
+        float directLoss = Math.max(0f, st.emaDirectLoss);
+        float fluxPerDamage = (sh != null) ? Math.max(0.35f, sh.getFluxPerPointOfDamage()) : 1f;
+        float shieldDamage = shieldCapable ? Math.max(0f, st.emaHardFluxRise) / fluxPerDamage : 0f;
+        if (directLoss + shieldDamage < SURVIVAL_MIN_INTAKE_PER_SEC) {
+            return SURVIVAL_UNBOUNDED_SEC;
+        }
+        float buffer = st.lastArmorPool + hullRisk * resolveCurrentHullHp(ship);
+        float netRise = Math.max(0f, st.emaNetFluxRise);
+        if (shieldCapable && netRise > 1f) {
+            float headroom = Math.max(0f, ft.getMaxFlux() - ft.getCurrFlux());
+            float tOverload = headroom / netRise;
+            float lostBeforeOverload = directLoss * tOverload;
+            if (lostBeforeOverload >= buffer) {
+                return buffer / Math.max(1f, directLoss);
+            }
+            return Math.min(SURVIVAL_UNBOUNDED_SEC,
+                    tOverload + (buffer - lostBeforeOverload) / Math.max(1f, directLoss + shieldDamage));
+        }
+        return (directLoss > 1f) ? Math.min(SURVIVAL_UNBOUNDED_SEC, buffer / directLoss) : SURVIVAL_UNBOUNDED_SEC;
+    }
+
+    /** Seconds to stop closing on the threats and clear the deepest enemy gun envelope at 80% ungoverned speed. */
+    static float computeSurvivalTimeToEscape(ShipAPI ship, float depth, float awayX, float awayY) {
+        float maxSpd = Math.max(35f, resolveUngovernedMaxSpeed(ship));
+        float decel = Math.max(12f, ship.getDeceleration());
+        float closing = 0f;
+        Vector2f vel = ship.getVelocity();
+        if (depth > 0f && vel != null) {
+            closing = Math.max(0f, -(vel.x * awayX + vel.y * awayY));
+        }
+        float brakingDist = closing * closing / (2f * decel);
+        return closing / decel + (depth + brakingDist) / (0.80f * maxSpd) + 1.0f;
+    }
+
+    private static float resolveCurrentHullHp(ShipAPI ship) {
+        float hp = ship.getHitpoints();
+        if (hp > 1f) return hp;
+        return Math.max(0f, ship.getHullLevel()) * Math.max(1f, ship.getMaxHitpoints());
+    }
+
+    /** Armor standing between the fire and the hull: {@code 3 x armor rating x bow armor integrity}. */
+    private static float estimateFacingArmorPool(ShipAPI ship) {
+        float rating = 0f;
+        com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
+        if (grid != null) {
+            rating = grid.getArmorRating();
+        }
+        if (rating <= 0f && ship.getHullSpec() != null) {
+            rating = ship.getHullSpec().getArmorRating();
+        }
+        if (rating <= 0f) {
+            rating = ship.isCapital() ? 1500f : (ship.isCruiser() ? 1000f : (ship.isDestroyer() ? 550f : 300f));
+        }
+        float integrity = BattlefieldFirepowerEvaluator.computeShipArmorIntegrityRatio(ship);
+        return SURVIVAL_ARMOR_ABSORB_MULT * rating * Math.max(0f, Math.min(1f, integrity));
     }
 
     // -------------------------------------------------------------------------

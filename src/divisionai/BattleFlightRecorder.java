@@ -93,6 +93,8 @@ public final class BattleFlightRecorder {
     public static final int SHIP_FLAG_FRIENDLY_LOF_OCCLUDED = 1 << 15;
     public static final int SHIP_FLAG_OUT_OF_ARC = 1 << 16;
     public static final int SHIP_FLAG_PLAYER_DIRECT_ORDER = 1 << 17;
+    // Spec 01 C2-INV-16: the captain holds a survival break-off (time to death vs time to get clear)
+    public static final int SHIP_FLAG_CAPTAIN_BREAK_OFF = 1 << 18;
 
     // Per-division status bitmask flags (v2)
     public static final int DIV_FLAG_PLAYER_ORDER = 1;
@@ -160,6 +162,13 @@ public final class BattleFlightRecorder {
     private boolean forceEnabledForHarness = false;
     private float sampleIntervalSec = BASE_SAMPLE_INTERVAL_SEC;
     private float nextSampleAtSec = 0f;
+    // Map span and weapon range scale are read while combat is live. A battle closed through the campaign transition
+    // (Claim Victory / Pursue / clean disengage) is flushed after the engine is torn down, so serialization must never
+    // query the engine (C2-INV-23).
+    private float liveMapWidth = 18000f;
+    private float liveMapHeight = 18000f;
+    private float liveWeaponRangeScale = 1f;
+    private boolean liveBattleMetaCaptured = false;
     private int frameCount = 0;
 
     // Ship registry
@@ -270,6 +279,10 @@ public final class BattleFlightRecorder {
         this.flushed = false;
         this.sampleIntervalSec = BASE_SAMPLE_INTERVAL_SEC;
         this.nextSampleAtSec = 0f;
+        this.liveMapWidth = 18000f;
+        this.liveMapHeight = 18000f;
+        this.liveWeaponRangeScale = 1f;
+        this.liveBattleMetaCaptured = false;
         this.frameCount = 0;
         this.shipCount = 0;
         this.divCount = 0;
@@ -286,6 +299,22 @@ public final class BattleFlightRecorder {
             Arrays.fill(registeredDivRefs, null);
             Arrays.fill(registeredObjRefs, null);
             Arrays.fill(eventTexts, null);
+        }
+    }
+
+    /** Reads the engine-derived replay metadata while combat is live (see {@link #liveMapWidth}). */
+    private void captureLiveBattleMeta(CombatEngineAPI engine) {
+        try {
+            float w = engine.getMapWidth();
+            float h = engine.getMapHeight();
+            if (w > 0f && h > 0f) {
+                liveMapWidth = w;
+                liveMapHeight = h;
+            }
+            liveWeaponRangeScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+            liveBattleMetaCaptured = true;
+        } catch (Throwable ignored) {
+            // Keep the values from the last frame that could read them
         }
     }
 
@@ -407,6 +436,7 @@ public final class BattleFlightRecorder {
             compactFramesTwoToOneInPlace();
         }
         nextSampleAtSec = now + sampleIntervalSec;
+        captureLiveBattleMeta(engine);
 
         int f = frameCount;
         frameTime[f] = now;
@@ -635,6 +665,9 @@ public final class BattleFlightRecorder {
                     }
                     if (s.isRetreating()) {
                         flags |= SHIP_FLAG_RETREATING;
+                    }
+                    if (ShipCaptainAI.isSurvivalBreakOffActive(s)) {
+                        flags |= SHIP_FLAG_CAPTAIN_BREAK_OFF;
                     }
                     if (scratchShipDirectPlayerOrder[si] || (s == playerManualShip && !playerAutopilot)) {
                         flags |= SHIP_FLAG_PLAYER_DIRECT_ORDER;
@@ -1391,9 +1424,21 @@ public final class BattleFlightRecorder {
         List<String> chunks = new ArrayList<String>(4);
         StringBuilder sb = new StringBuilder(Math.min(MAX_CHUNK_CHARS, 262144));
 
-        float mapW = engine != null ? engine.getMapWidth() : 18000f;
-        float mapH = engine != null ? engine.getMapHeight() : 18000f;
-        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        // Values captured while combat was live; the engine may already be torn down here
+        float mapW = liveMapWidth;
+        float mapH = liveMapHeight;
+        float wScale = liveWeaponRangeScale;
+        if (!liveBattleMetaCaptured && engine != null) {
+            try {
+                mapW = engine.getMapWidth();
+                mapH = engine.getMapHeight();
+                wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+            } catch (Throwable ignored) {
+                mapW = 18000f;
+                mapH = 18000f;
+                wScale = 1f;
+            }
+        }
         String pAuth = (playerGroup != null && playerGroup.authority != null) ? playerGroup.authority.shortName : "Vanilla";
         boolean pConv = playerGroup != null && playerGroup.useConvergence;
         PermanentDivisionManager.OperationalTemplate pTpl = playerGroup != null
