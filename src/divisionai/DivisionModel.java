@@ -408,6 +408,18 @@ public class DivisionModel {
         public float friendlyTsfSupply = 0f;
         public float alliedTsfSupply = 0f;
         public float hostileTsfDemand = 0f;
+        /** Strictly FoW-visible enemy TSF in this zone (excludes unspotted reserve padding). */
+        public float spottedHostileTsfDemand = 0f;
+        /** Friendly + Allied TSF actually in weapon reach of this zone's clash right now (TTA <= 3.5s). */
+        public float engagedFriendlyTsfNow = 0f;
+        /** Time-discounted uncommitted Friendly + Allied TSF closing within 3.5s < TTA <= 15s. */
+        public float inboundFriendlyTsf15s = 0f;
+        /** Earliest ETA (seconds) of an uncommitted friendly heavy/line division closing on this zone (>0 when inbound). */
+        public float earliestReinforceEtaSec = -1f;
+        /** True when physical time-horizon TTA supply fields were evaluated for this zone on the current tick. */
+        public boolean timeHorizonEvaluated = false;
+        /** True only when a friendly forward-screen / scouting surface hull has a visible enemy inside its vision circle. */
+        public boolean scoutDirectVisionContact = false;
         public float netSpaceControl = 0f;
         public float seamOpportunityScore = 0f;
         public DivisionState primaryEnemyInZone = null;
@@ -417,8 +429,95 @@ public class DivisionModel {
             this.type = type;
         }
 
+        public float getEffectiveHorizonFriendlySupply() {
+            if (timeHorizonEvaluated) {
+                return engagedFriendlyTsfNow + inboundFriendlyTsf15s;
+            }
+            return friendlyTsfSupply + alliedTsfSupply;
+        }
+
         public float getSupplyToDemandRatio() {
-            return (friendlyTsfSupply + alliedTsfSupply + 8f) / Math.max(8f, hostileTsfDemand + 8f);
+            return (getEffectiveHorizonFriendlySupply() + 8f) / Math.max(8f, hostileTsfDemand + 8f);
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-22: Pre-allocated, data-driven 1..K Contested Engagement Zone ("Battle Zone") emerging wherever
+     * opposing forces actually clash or close within a 15-second Time-to-Action (TTA) horizon — never restricted to a
+     * fixed 3-slot wing template, and never crediting friendly cruisers/battleships 40 seconds away as present firepower.
+     */
+    public static class OtcEngagementZone {
+        public static final int MAX_ZONES = 6;
+
+        public boolean active = false;
+        /** Stable cluster identity across ticks (matched by spatial/objective proximity for zero-strobe UI & C2). */
+        public int persistentId = 0;
+        public float lastActiveTime = -100f;
+        public final Vector2f center = new Vector2f();
+        public final Vector2f friendlyCog = new Vector2f();
+        public final Vector2f enemyCog = new Vector2f();
+        public float radius = 900f;
+        /** Coordinates along the fleet's operational frame (s > 0 ahead of anchor, u < 0 port, u > 0 starboard). */
+        public float frameS = 0f;
+        public float frameU = 0f;
+        /** Contested BattleObjectiveAPI within this clash if fought over an objective, else null. */
+        public com.fs.starfarer.api.combat.BattleObjectiveAPI anchorObjective = null;
+        /** Clean military sector name (e.g., "NAV BUOY ALPHA", "CENTER CLASH", "PORT FLANK", "FAR STBD CLASH", "REAR SECTOR"). */
+        public String zoneTitle = "CENTER CLASH";
+
+        /** Horizon 1 (Now, TTA <= 3.5s): Friendly + Allied TSF currently able to bring weapons to bear in this clash. */
+        public float engagedFriendlyTsfNow = 0f;
+        /** Horizon 2 (3.5s < TTA <= 15.0s): Time-discounted uncommitted Friendly + Allied TSF closing on this clash. */
+        public float inboundFriendlyTsf15s = 0f;
+        /** Horizon 1 (Now, TTA <= 3.5s): FoW-visible Hostile TSF currently bearing on this clash. */
+        public float engagedHostileTsfNow = 0f;
+        /** Horizon 2 (3.5s < TTA <= 15.0s): Time-discounted FoW-visible Hostile TSF closing on this clash. */
+        public float inboundHostileTsf15s = 0f;
+
+        /** Earliest arrival ETA (seconds) of a friendly cruiser/capital main-body division still closing (3.5s < ETA <= 45s). */
+        public float mainBodyArrivalEtaSec = -1f;
+        public DivisionState inboundMainBodyDivision = null;
+        public DivisionState leadFriendlyDivision = null;
+        public DivisionState primaryEnemyDivision = null;
+        public int engagedFriendlyDivCount = 0;
+        public int engagedEnemyDivCount = 0;
+
+        /** True when light/vanguard forces are severely outgunned right now (< 0.65x) while heavy main-body units are > 12s back. */
+        public boolean vanguardOutgunnedTrap = false;
+        /** Exposed enemy flank opportunity inside this clash (-1 = enemy port flank exposed, +1 = enemy starboard flank exposed, 0 = none). */
+        public int exposedEnemyFlankSide = 0;
+        public float exposedFlankScore = 0f;
+
+        public float getImmediateForceRatio() {
+            float enemyNow = Math.max(4f, engagedHostileTsfNow);
+            return engagedFriendlyTsfNow / enemyNow;
+        }
+
+        public float getHorizon15sForceRatio() {
+            float friend15 = engagedFriendlyTsfNow + inboundFriendlyTsf15s;
+            float enemy15 = Math.max(4f, engagedHostileTsfNow + inboundHostileTsf15s);
+            return friend15 / enemy15;
+        }
+
+        public void reset() {
+            active = false;
+            radius = 900f;
+            frameS = 0f;
+            frameU = 0f;
+            anchorObjective = null;
+            engagedFriendlyTsfNow = 0f;
+            inboundFriendlyTsf15s = 0f;
+            engagedHostileTsfNow = 0f;
+            inboundHostileTsf15s = 0f;
+            mainBodyArrivalEtaSec = -1f;
+            inboundMainBodyDivision = null;
+            leadFriendlyDivision = null;
+            primaryEnemyDivision = null;
+            engagedFriendlyDivCount = 0;
+            engagedEnemyDivCount = 0;
+            vanguardOutgunnedTrap = false;
+            exposedEnemyFlankSide = 0;
+            exposedFlankScore = 0f;
         }
     }
 
@@ -853,6 +952,10 @@ public class DivisionModel {
                 PermanentDivisionManager.LineStation.CENTER;
         public OtcBattleZoneType assignedBattleZone = OtcBattleZoneType.CENTER_ANVIL;
         public OtcBattleZoneType observedBattleZone = OtcBattleZoneType.CENTER_ANVIL;
+        /** Active 1..K Engagement Zone index [0..OtcEngagementZone.MAX_ZONES-1] this division is fighting in or closing on (-1 if out of contact). */
+        public int activeEngagementZoneIndex = -1;
+        /** Physical Time-to-Action (seconds) to bring this division's main battery to bear on its activeEngagementZoneIndex (0s if already in range). */
+        public float activeEngagementZoneTtaSec = 99f;
         public FleetRelativeDivisionRole fleetRelativeRole = FleetRelativeDivisionRole.HEAVY_LINE_ANVIL;
         public float unengagedFlankDwellSec = 0f;
         public float lastFlankDwellUpdateTime = -100f;
@@ -1576,9 +1679,12 @@ public class DivisionModel {
         public float battleZoneAxisY = 1f;
         public boolean battleZoneAxisInitialized = false;
         public float battleZoneAxisLastTime = -999f;
-        // Spec 01 C2-INV-18 & C2-INV-19: Pre-allocated 3-Way TSFC Field-Intersection Battle Zones, Allied Coupling & Guide Pacing
+        // Spec 01 C2-INV-18..22: Pre-allocated 3-Way TSFC Field-Intersection Sectors + 1..K Two-Horizon Contested Engagement Zones
         public final OtcBattleZone[] battleZones = new OtcBattleZone[OtcBattleZoneType.values().length];
         public final OtcTsfcBattleZoneField battleZoneField = new OtcTsfcBattleZoneField();
+        public final OtcEngagementZone[] engagementZones = new OtcEngagementZone[OtcEngagementZone.MAX_ZONES];
+        public int activeEngagementZoneCount = 0;
+        public int nextEngagementZonePersistentId = 1;
         public BattleGroupState coBelligerentAlliedGroup = null;
         public boolean mainBodyContactDeveloped = false;
         public float unspottedEnemyReserveDemandTsf = 0f;
@@ -1724,6 +1830,9 @@ public class DivisionModel {
             OtcBattleZoneType[] zTypes = OtcBattleZoneType.values();
             for (int i = 0; i < zTypes.length; i++) {
                 this.battleZones[i] = new OtcBattleZone(zTypes[i]);
+            }
+            for (int i = 0; i < OtcEngagementZone.MAX_ZONES; i++) {
+                this.engagementZones[i] = new OtcEngagementZone();
             }
         }
     }

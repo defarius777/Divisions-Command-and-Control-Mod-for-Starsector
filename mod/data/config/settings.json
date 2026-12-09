@@ -2,6 +2,7 @@
 	"divisionai_enableDynamicBattleMusic": true,
 	"divisionai_enableDebugLogging": false,
 	"divisionai_verboseAiDebugLogging": false,
+	"divisionai_enableBattleFlightRecorder": false,
 	"plugins": {
 		"divisionai_combat_plugin": "divisionai.DivisionAICombatPlugin"
 	},

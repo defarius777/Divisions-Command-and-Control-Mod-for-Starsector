@@ -237,7 +237,9 @@ public class ShipCapabilityProfile {
         float antiShipMissileWeight = 0f;
         float weaponOnlyOpSum = 0f;
         float directGunWeightSum = 0f;
+        float pureDirectGunWeightSum = 0f;
         java.util.ArrayList<float[]> directGunRangeWeights = null;
+        java.util.ArrayList<float[]> pureDirectGunRangeWeights = null;
         int largeMissileCount = 0;
         int mediumMissileCount = 0;
         String hullIdLower = (spec != null && spec.getHullId() != null)
@@ -297,11 +299,22 @@ public class ShipCapabilityProfile {
                         if (directGunRangeWeights == null) {
                             directGunRangeWeights = new java.util.ArrayList<>(8);
                         }
+                        boolean isHybridOrPdHint = fireClass == BattlefieldFirepowerEvaluator.FireClassification.HYBRID
+                                || w.hasAIHint(AIHints.PD)
+                                || w.hasAIHint(AIHints.PD_ALSO)
+                                || w.hasAIHint(AIHints.PD_ONLY);
                         float gunWt = (fireClass == BattlefieldFirepowerEvaluator.FireClassification.HYBRID)
                                 ? weight * 0.65f
                                 : weight;
                         directGunRangeWeights.add(new float[]{range, gunWt});
                         directGunWeightSum += gunWt;
+                        if (!isHybridOrPdHint) {
+                            if (pureDirectGunRangeWeights == null) {
+                                pureDirectGunRangeWeights = new java.util.ArrayList<>(8);
+                            }
+                            pureDirectGunRangeWeights.add(new float[]{range, weight});
+                            pureDirectGunWeightSum += weight;
+                        }
                     }
                     if (fireClass == BattlefieldFirepowerEvaluator.FireClassification.HYBRID) {
                         // Hybrid weapons (Large/Medium Flak, Devastators, Dual Flak, HMG, Paladin PD, PD_ALSO)
@@ -371,11 +384,24 @@ public class ShipCapabilityProfile {
                 }
             }
             this.mainBatteryGunRange = chosenMainGun;
-            float bearTarget = directGunWeightSum * 0.30f;
+            // Spec 01 C2-INV-11: Size P30 main-battery bearing range strictly over non-PD/non-hybrid anti-ship guns
+            // whenever present (matching campaign computeDivisionLongestGunRangeFromMembers), so dual-role PD mounts
+            // (Heavy Burst Lasers, Guardian PD, Devastators, HMGs) never drag a capital/cruiser down to PD range.
+            java.util.ArrayList<float[]> bearingWeights =
+                    (pureDirectGunRangeWeights != null && !pureDirectGunRangeWeights.isEmpty() && pureDirectGunWeightSum > 0.1f)
+                            ? pureDirectGunRangeWeights
+                            : directGunRangeWeights;
+            float bearingWeightSum = (bearingWeights == pureDirectGunRangeWeights)
+                    ? pureDirectGunWeightSum
+                    : directGunWeightSum;
+            if (bearingWeights == pureDirectGunRangeWeights) {
+                java.util.Collections.sort(bearingWeights, (a, b) -> Float.compare(a[0], b[0]));
+            }
+            float bearTarget = bearingWeightSum * 0.30f;
             float bearCum = 0f;
-            float chosenBearing = chosenMainGun;
-            for (int i = 0, n = directGunRangeWeights.size(); i < n; i++) {
-                float[] rw = directGunRangeWeights.get(i);
+            float chosenBearing = bearingWeights.get(bearingWeights.size() - 1)[0];
+            for (int i = 0, n = bearingWeights.size(); i < n; i++) {
+                float[] rw = bearingWeights.get(i);
                 bearCum += rw[1];
                 if (bearCum >= bearTarget - 0.001f) {
                     chosenBearing = rw[0];

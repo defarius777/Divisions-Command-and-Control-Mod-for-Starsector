@@ -106,6 +106,36 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private Object lastObservedOrderTarget = null;
     private com.fs.starfarer.api.combat.CombatAssignmentType lastObservedOrderType = null;
     private boolean lastObservedDirectShipOrder = false;
+    float lastMobilityVetoAt = -999f;
+    float lastVentVetoAt = -999f;
+
+    static void stampCaptainMobilityVeto(CombatEngineAPI engine, ShipAPI ship) {
+        if (engine == null || ship == null) return;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        if (cap != null) {
+            cap.lastMobilityVetoAt = engine.getTotalElapsedTime(false);
+        }
+    }
+
+    static void stampCaptainVentVeto(CombatEngineAPI engine, ShipAPI ship) {
+        if (engine == null || ship == null) return;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        if (cap != null) {
+            cap.lastVentVetoAt = engine.getTotalElapsedTime(false);
+        }
+    }
+
+    public static boolean hadRecentMobilityVeto(ShipAPI ship, float now, float windowSec) {
+        if (ship == null) return false;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        return cap != null && cap.lastMobilityVetoAt >= 0f && (now - cap.lastMobilityVetoAt) <= windowSec;
+    }
+
+    public static boolean hadRecentVentVeto(ShipAPI ship, float now, float windowSec) {
+        if (ship == null) return false;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        return cap != null && cap.lastVentVetoAt >= 0f && (now - cap.lastVentVetoAt) <= windowSec;
+    }
 
     public ShipCaptainAI(ShipAPI ship, ShipAIPlugin delegate) {
         this.ship = ship;
@@ -1389,6 +1419,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                     if (vToward > 35f && eDist <= safeFloor + stopD * 0.95f) {
                         ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
                         ship.giveCommand(ShipCommand.DECELERATE, null, 0);
+                        stampCaptainMobilityVeto(engine, ship);
                     }
                 }
             }
@@ -1411,6 +1442,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                     float distToHold = DivisionCommanderAI.distance(loc, holdAnchor);
                     if (distToHold <= Math.max(820f, projectedStop * 1.15f + 320f)) {
                         ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                        stampCaptainMobilityVeto(engine, ship);
                         return;
                     }
                 }
@@ -1432,6 +1464,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                         // While retreating/venting, never fire a forward burst TOWARD the enemy!
                         if (bowDotEnemy > 0.25f) {
                             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                            stampCaptainMobilityVeto(engine, ship);
                         }
                     } else if (bowDotEnemy > 0.45f) {
                         float projectedBurstSpd = Math.max(spd + 160f, maxSpd * 1.70f);
@@ -1439,6 +1472,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                         float standoffFloor = Math.max(520f, div.standoffRange * 0.82f);
                         if (eDist <= standoffFloor + projectedStop * 0.90f) {
                             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                            stampCaptainMobilityVeto(engine, ship);
                         }
                     }
                 }
@@ -1657,6 +1691,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
             }
             ship.giveCommand(ShipCommand.DECELERATE, null, 0);
+            stampCaptainMobilityVeto(engine, ship);
         }
     }
 
@@ -1699,6 +1734,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // venting in open enemy gun arcs below 88% flux gets cruisers/destroyers deleted instantly.
         if (flux < 0.88f && div.currentIntent != DivisionIntentType.HAUL_OUT_TO_VENT) {
             ship.blockCommandForOneFrame(ShipCommand.VENT_FLUX);
+            stampCaptainVentVeto(engine, ship);
         }
 
         // B. Early Shielded Disengagement under Compressed Hull Speeds:
@@ -1739,6 +1775,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || ShipCapabilityProfile.hasTruePhaseCloak(ship);
         if (hasActiveDefense && inboundDmg >= 450f && ship.getFluxLevel() < 0.94f) {
             ship.blockCommandForOneFrame(ShipCommand.VENT_FLUX);
+            stampCaptainVentVeto(engine, ship);
         }
 
         boolean allOutCharge = div.currentIntent == DivisionIntentType.PRESS_HOME

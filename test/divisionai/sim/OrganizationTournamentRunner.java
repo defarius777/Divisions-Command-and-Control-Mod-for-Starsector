@@ -61,6 +61,10 @@ public class OrganizationTournamentRunner {
     static java.util.Set<String> firedThisTick = new java.util.HashSet<>();
     static Map<String, float[]> deathT = new java.util.TreeMap<>();
     static Map<String, float[]> intentDeaths = new java.util.TreeMap<>();
+    public static boolean RECORD_FLIGHT_TELEMETRY = false;
+    public static BattleReplayAnalyzer.CohortAccumulator activeCohortAccumulator = null;
+    public static final List<String> retainedCohortPayloads = new ArrayList<>();
+    public static final List<String> retainedCohortLabels = new ArrayList<>();
 
     public static class BattleOutcome {
         public int winnerSide; // 0 = Side 0 (Perfect), 1 = Side 1 (Test Org), -1 = Draw
@@ -75,6 +79,7 @@ public class OrganizationTournamentRunner {
         public int side1OverloadsInflicted;
         public float side0FocusFireConcentration;
         public float side1FocusFireConcentration;
+        public BattleReplayAnalyzer.BattleStatisticalReport statisticalReport;
     }
 
     private static class ShipSpecTemplate {
@@ -373,6 +378,14 @@ public class OrganizationTournamentRunner {
         float focusSamples0 = 0f, focusSum0 = 0f;
         float focusSamples1 = 0f, focusSum1 = 0f;
 
+        boolean captureFlightRecorder = RECORD_FLIGHT_TELEMETRY || activeCohortAccumulator != null;
+        divisionai.BattleFlightRecorder flightRecorder = null;
+        if (captureFlightRecorder) {
+            flightRecorder = new divisionai.BattleFlightRecorder();
+            flightRecorder.reset();
+            flightRecorder.setForceEnabledForHarness(true);
+        }
+
         for (int step = 0; step < steps; step++) {
             float now = arena.elapsedTime;
             int alive0 = 0, alive1 = 0;
@@ -458,6 +471,10 @@ public class OrganizationTournamentRunner {
                 focusSamples1 += 1f;
             }
             arena.elapsedTime += dt;
+            if (flightRecorder != null && (step % 2 == 0)) {
+                flightRecorder.sampleIfDue(
+                        arena.engineProxy, group0, null, group1, arena.elapsedTime, 1250000L, 120000L, true);
+            }
         }
 
         if (STALL_DUMP) {
@@ -508,6 +525,43 @@ public class OrganizationTournamentRunner {
         } else {
             outcome.winnerSide = -1; // INVALID: no decisive annihilation within the time cap
             invalidCount++;
+        }
+
+        if (flightRecorder != null && flightRecorder.getRecordedFrameCount() > 0) {
+            String outStr = outcome.winnerSide == 0 ? "SIDE0_VICTORY"
+                    : (outcome.winnerSide == 1 ? "SIDE1_VICTORY" : "TIME_CAP_DRAW");
+            float[] dpSummary = new float[]{
+                    outcome.side0SurvivingFp,
+                    Math.max(0f, 216f - outcome.side0SurvivingFp),
+                    0f,
+                    outcome.side1SurvivingFp,
+                    Math.max(0f, 216f - outcome.side1SurvivingFp),
+                    0f
+            };
+            String ndjson = flightRecorder.buildInMemoryPayload(
+                    arena.engineProxy, group0, group1, dpSummary, outStr, outcome.durationSeconds);
+            if (ndjson != null && !ndjson.isEmpty()) {
+                BattleReplayAnalyzer.RecordedBattle rb = BattleReplayAnalyzer.parseNdjson(ndjson);
+                rb.sourceLabel = String.format(
+                        Locale.ROOT,
+                        "%s(%s)_vs_%s(%s)_seed_%d",
+                        side0Org.name(), side0Convergence ? "Conv" : "Hum",
+                        side1Org.name(), side1Convergence ? "Conv" : "Hum",
+                        battleSeed);
+                BattleReplayAnalyzer.BattleStatisticalReport rep = BattleReplayAnalyzer.analyze(rb);
+                outcome.statisticalReport = rep;
+                if (activeCohortAccumulator != null) {
+                    activeCohortAccumulator.addBattleReport(rep);
+                    if (retainedCohortPayloads.size() < 4 || !rep.anomalies.isEmpty()) {
+                        if (retainedCohortPayloads.size() >= 5) {
+                            retainedCohortPayloads.remove(0);
+                            retainedCohortLabels.remove(0);
+                        }
+                        retainedCohortPayloads.add(ndjson);
+                        retainedCohortLabels.add(rb.sourceLabel);
+                    }
+                }
+            }
         }
         return outcome;
     }
@@ -1413,8 +1467,75 @@ public class OrganizationTournamentRunner {
 
     }
 
+    public static BattleReplayAnalyzer.CohortAccumulator runCohortTournament(
+            int numBattles,
+            OrganizationRating side0Org,
+            OrganizationRating side1Org,
+            boolean side0Conv,
+            boolean side1Conv,
+            boolean exportViewerAndReport) {
+        String title = String.format(
+                Locale.ROOT,
+                "%d-Battle Cohort: %s(%s) vs %s(%s)",
+                numBattles,
+                side0Org.name(), side0Conv ? "Convergence" : "Human",
+                side1Org.name(), side1Conv ? "Convergence" : "Human");
+        BattleReplayAnalyzer.CohortAccumulator cohort = new BattleReplayAnalyzer.CohortAccumulator(title);
+        activeCohortAccumulator = cohort;
+        RECORD_FLIGHT_TELEMETRY = true;
+        retainedCohortPayloads.clear();
+        retainedCohortLabels.clear();
+        try {
+            for (int b = 1; b <= numBattles; b++) {
+                long seed = (side1Org.ordinal() + 1) * 1000L + b * 97L + (side0Conv ? 10000L : 0L) + (side1Conv ? 20000L : 0L);
+                runSingleBattle(side0Org, side1Org, side0Conv, side1Conv, seed);
+            }
+            if (exportViewerAndReport) {
+                try {
+                    java.io.File outDir = new java.io.File("build/replays");
+                    outDir.mkdirs();
+                    String summaryTxt = cohort.formatCohortSummary();
+                    try (java.io.Writer w = new java.io.OutputStreamWriter(
+                            new java.io.FileOutputStream(new java.io.File(outDir, "tournament_cohort_report.txt")),
+                            java.nio.charset.StandardCharsets.UTF_8)) {
+                        w.write(summaryTxt);
+                    }
+                    if (!retainedCohortPayloads.isEmpty()) {
+                        BattleReplayAnalyzer.exportInteractiveViewerHtml(
+                                retainedCohortPayloads,
+                                retainedCohortLabels,
+                                new java.io.File(outDir, "tournament_cohort_viewer.html"));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            activeCohortAccumulator = null;
+            RECORD_FLIGHT_TELEMETRY = false;
+        }
+        return cohort;
+    }
+
     public static void main(String[] args) {
         org.apache.log4j.Logger.getRootLogger().setLevel(org.apache.log4j.Level.WARN);
+        if (args.length > 0 && args[0].equals("cohort")) {
+            int n = args.length > 1 ? Integer.parseInt(args[1]) : 20;
+            OrganizationRating opp = args.length > 2 ? OrganizationRating.valueOf(args[2]) : OrganizationRating.NONE;
+            boolean c0 = args.length > 3 && args[3].equals("true");
+            boolean c1 = args.length > 4 && args[4].equals("true");
+            BattleReplayAnalyzer.CohortAccumulator cohort = runCohortTournament(
+                    n, OrganizationRating.PERFECT, opp, c0, c1, true);
+            System.out.print(cohort.formatCohortSummary());
+            return;
+        }
+        boolean enableCohortAllBrackets = args.length > 0 && "--cohort".equals(args[0]);
+        if (enableCohortAllBrackets) {
+            activeCohortAccumulator = new BattleReplayAnalyzer.CohortAccumulator(
+                    "160-Battle Organization & Convergence Tournament Cohort");
+            RECORD_FLIGHT_TELEMETRY = true;
+            retainedCohortPayloads.clear();
+            retainedCohortLabels.clear();
+        }
         if (args.length > 0 && args[0].equals("vanilla")) {
             runVsVanilla40("RUN 1 (40 BATTLES): OUR FLEET AI (HUMAN OTC) vs PURE VANILLA AI", false);
             runVsVanilla40("RUN 2 (40 BATTLES): OUR FLEET AI (CONVERGENCE OTC) vs PURE VANILLA AI", true);
@@ -1543,5 +1664,11 @@ public class OrganizationTournamentRunner {
         long elapsed = System.currentTimeMillis() - t0;
         System.out.println("Completed all tournament brackets in " + elapsed + " ms.");
         System.out.printf(Locale.ROOT, "VALIDITY: invalid (non-annihilation) battles = %d | longest battle = %.1fs (cap %.0fs)%n", invalidCount, maxTimeSeen, MAX_BATTLE_SECONDS);
+        if (activeCohortAccumulator != null) {
+            System.out.println();
+            System.out.print(activeCohortAccumulator.formatCohortSummary());
+            activeCohortAccumulator = null;
+            RECORD_FLIGHT_TELEMETRY = false;
+        }
     }
 }

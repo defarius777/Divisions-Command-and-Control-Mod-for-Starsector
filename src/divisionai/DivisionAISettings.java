@@ -47,12 +47,15 @@ public class DivisionAISettings {
     public static final String SETTINGS_JSON_ENABLE_BATTLE_MUSIC_KEY = "divisionai_enableDynamicBattleMusic";
     public static final String ENABLE_DEBUG_LOGGING_FIELD_ID = "divai_enable_debug_logging";
     public static final String VERBOSE_AI_DEBUG_LOGGING_FIELD_ID = "divai_verbose_ai_debug_logging";
+    public static final String ENABLE_BATTLE_FLIGHT_RECORDER_FIELD_ID = "divai_enable_battle_flight_recorder";
     public static final String SETTINGS_JSON_ENABLE_DEBUG_LOGGING_KEY = "divisionai_enableDebugLogging";
     public static final String SETTINGS_JSON_VERBOSE_AI_DEBUG_LOGGING_KEY = "divisionai_verboseAiDebugLogging";
+    public static final String SETTINGS_JSON_ENABLE_BATTLE_FLIGHT_RECORDER_KEY = "divisionai_enableBattleFlightRecorder";
 
     /** Optional overrides used by headless unit tests (null in normal gameplay). */
     public static Boolean testDebugLoggingEnabledOverride = null;
     public static Boolean testVerboseAiDebugLoggingOverride = null;
+    public static Boolean testBattleFlightRecorderEnabledOverride = null;
 
     public static final String OVERRIDE_FLEET_BATTLE_SIZE_FIELD_ID = "divai_override_fleet_battle_size";
     public static final String MAX_BATTLE_SIZE_FIELD_ID = "divai_max_battle_size";
@@ -564,6 +567,24 @@ public class DivisionAISettings {
         } catch (Throwable ignored) {
         }
         return getBool(VERBOSE_AI_DEBUG_LOGGING_FIELD_ID, defaultVal);
+    }
+
+    /**
+     * Returns true if 2D battle flight-recorder replay capture is enabled (default false).
+     * Controlled via LunaSettings 'divai_enable_battle_flight_recorder' or settings.json 'divisionai_enableBattleFlightRecorder'.
+     */
+    public static boolean isBattleFlightRecorderEnabled() {
+        if (testBattleFlightRecorderEnabledOverride != null) {
+            return testBattleFlightRecorderEnabledOverride;
+        }
+        boolean defaultVal = false;
+        try {
+            if (Global.getSettings() != null) {
+                defaultVal = Global.getSettings().getBoolean(SETTINGS_JSON_ENABLE_BATTLE_FLIGHT_RECORDER_KEY);
+            }
+        } catch (Throwable ignored) {
+        }
+        return getBool(ENABLE_BATTLE_FLIGHT_RECORDER_FIELD_ID, defaultVal);
     }
 
     public static boolean isCriticalDivisionIntent(DivisionIntentType intent) {

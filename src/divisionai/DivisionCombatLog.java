@@ -30,6 +30,7 @@ public class DivisionCombatLog {
     public static List<String> simLogSink = null;
 
     private static void emitLogLine(float now, String text) {
+        BattleFlightRecorder.recordActiveEvent(now, text);
         if (DivisionAISettings.isDebugLoggingEnabled()) {
             LOG.info(text);
             if (simLogSink != null) {
@@ -274,6 +275,22 @@ public class DivisionCombatLog {
      * Logs a OTC orchestration order (strike plans, relief, pursuit, pincer sides).
      * Throttling is done by the caller per order key.
      */
+    /**
+     * Log-only C2 note (never a radio message) for plan state that changes while the side's OTC is disrupted, so the
+     * disrupted OTC is never shown issuing orders.
+     */
+    public static void logOtcDisruptedNote(CombatEngineAPI engine, BattleGroupState battleGroup, String noteText) {
+        if (battleGroup == null || noteText == null) return;
+        String otcTelemetryTag = (battleGroup.side == 0)
+                ? (battleGroup.isAlliedAi ? "[ally_otc]" : "[player_otc]")
+                : "[enemy_otc]";
+        float now = engine != null ? engine.getTotalElapsedTime(false) : 0f;
+        emitLogLine(now, String.format("%s %s OTC disrupted: %s",
+                resolveOtcTag(battleGroup),
+                otcTelemetryTag,
+                appendDivisionTelemetryTagsForLog(battleGroup, noteText)));
+    }
+
     public static void logOtcOrder(CombatEngineAPI engine, BattleGroupState battleGroup, String orderText) {
         if (battleGroup == null || orderText == null) return;
         String sideTag = resolveOtcTag(battleGroup);

@@ -182,6 +182,7 @@ public class OtcBattlePlanner {
         if (!fullAssault && !endgameMopUp && !isPursuitInterception && auth.allowsPositioning()) {
             evaluateAndAssignFleetFeignedRetreat(engine, myGroup, active, visibleEnemies, now, expires, tasked);
             evaluateAndAssignFleetTradeSpaceForTime(engine, myGroup, active, visibleEnemies, now, expires, tasked);
+            evaluateAndAssignVanguardOutgunnedDelay(engine, myGroup, active, now, expires, tasked);
         }
 
         // 1b. Timed strikes (claims its participants from remaining untasked divisions; skipped under Fire Distribution Only
@@ -232,28 +233,42 @@ public class OtcBattlePlanner {
             if (reservePlay
                     && !fullAssault
                     && myGroup.engagedDivisionCount >= 1) {
-                // Proactive Battle Zone Fire-Inferiority relief: if an active frontline Battle Zone is in clear Fire Inferiority
-                // (< 0.75x supply/demand, demand >= 20 TSF) and its engaged division is under mounting gun/flux pressure,
-                // allow a nearby unengaged/rear-lee division to reinforce before the sector collapses into a full crisis!
+                // Proactive Engagement Zone Two-Horizon Fire-Inferiority relief: if an active 1..K Engagement Zone (or
+                // time-horizon Battle Zone) remains in Fire Inferiority (< 0.75x) even over the 15-second arrival horizon,
+                // dispatch a nearby unengaged/rear-lee division before the clash collapses into a crisis!
                 DivisionState sectorInferiorityDiv = null;
                 float bestSectorNeed = 0f;
                 for (DivisionState cand : active) {
                     if (cand == null || !cand.isAbleCombatEffective() || cand.effectiveEngagementLevel < 0.25f) continue;
-                    DivisionModel.OtcBattleZoneType bzType = cand.observedBattleZone != null
-                            ? cand.observedBattleZone
-                            : cand.assignedBattleZone;
-                    if (bzType == null || myGroup.battleZones == null) continue;
-                    if (bzType != DivisionModel.OtcBattleZoneType.CENTER_ANVIL
-                            && bzType != DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
-                            && bzType != DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR) {
-                        continue;
+                    float zSup = -1f;
+                    float zDem = 0f;
+                    if (cand.activeEngagementZoneIndex >= 0
+                            && cand.activeEngagementZoneIndex < myGroup.activeEngagementZoneCount) {
+                        DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[cand.activeEngagementZoneIndex];
+                        if (ez != null && ez.active && ez.engagedHostileTsfNow >= 18f) {
+                            zSup = ez.engagedFriendlyTsfNow + ez.inboundFriendlyTsf15s;
+                            zDem = ez.engagedHostileTsfNow + ez.inboundHostileTsf15s;
+                        }
                     }
-                    DivisionModel.OtcBattleZone bz = myGroup.battleZones[bzType.ordinal()];
-                    if (bz == null || !bz.active || bz.hostileTsfDemand < 20f) continue;
-                    float sup = bz.friendlyTsfSupply + bz.alliedTsfSupply;
-                    float zRatio = sup / Math.max(1f, bz.hostileTsfDemand);
-                    if (zRatio < 0.75f && (cand.avgFluxLevel >= 0.44f || cand.localForceRatio < 0.72f)) {
-                        float need = (bz.hostileTsfDemand - sup) * (1.0f + cand.avgFluxLevel);
+                    if (zSup < 0f) {
+                        DivisionModel.OtcBattleZoneType bzType = cand.observedBattleZone != null
+                                ? cand.observedBattleZone
+                                : cand.assignedBattleZone;
+                        if (bzType != null && myGroup.battleZones != null
+                                && (bzType == DivisionModel.OtcBattleZoneType.CENTER_ANVIL
+                                        || bzType == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                                        || bzType == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)) {
+                            DivisionModel.OtcBattleZone bz = myGroup.battleZones[bzType.ordinal()];
+                            if (bz != null && bz.active && bz.hostileTsfDemand >= 20f) {
+                                zSup = bz.getEffectiveHorizonFriendlySupply();
+                                zDem = bz.hostileTsfDemand;
+                            }
+                        }
+                    }
+                    if (zSup < 0f || zDem < 18f) continue;
+                    float zRatio = zSup / Math.max(1f, zDem);
+                    if (zRatio < 0.75f && (cand.avgFluxLevel >= 0.42f || cand.localForceRatio < 0.74f)) {
+                        float need = (zDem - zSup) * (1.0f + cand.avgFluxLevel);
                         if (need > bestSectorNeed) {
                             bestSectorNeed = need;
                             sectorInferiorityDiv = cand;
@@ -743,12 +758,14 @@ public class OtcBattlePlanner {
                 // Spec 01 C2-INV-21: the deadline alone never sends a scattered package in piecemeal. At the go signal
                 // the strike goes in only with at least half of its surface divisions in position or still on time for the
                 // planned impact; else it is called off.
-                int[] pos = countSurfaceParticipantsInPosition(engine, myGroup, plan, now);
-                boolean quorum = pos[1] == 0 || pos[0] * 2 >= pos[1];
+                countSurfaceParticipantsInPositionInto(engine, myGroup, plan, active, visibleEnemies, now, SCRATCH_STRIKE_POS_COUNTS);
+                int inPosCnt = SCRATCH_STRIKE_POS_COUNTS[0];
+                int totalSurfCnt = SCRATCH_STRIKE_POS_COUNTS[1];
+                boolean quorum = totalSurfCnt == 0 || inPosCnt * 2 >= totalSurfCnt;
                 if (!quorum && !allMarshalled(engine, myGroup, plan)) {
                     logOrder(engine, myGroup, "strike_abort", String.format(
                             "Strike on \"%s\" cancelled (only %d of %d strike divisions on time).",
-                            plan.target.displayName, pos[0], pos[1]), now);
+                            plan.target.displayName, inPosCnt, totalSurfCnt), now);
                     endStrikePlan(myGroup, now);
                     myGroup.lastStrikePlanEndTime = now - STRIKE_COOLDOWN + 12f;
                     myGroup.activeMultiDivisionSetpiece = MultiDivisionSetpiece.NONE;
@@ -764,7 +781,7 @@ public class OtcBattlePlanner {
                         "Execute: %d division(s) strike \"%s\" together (%d of %d on time)%s.",
                         plan.participants.size(),
                         plan.target.displayName,
-                        pos[0], pos[1],
+                        inPosCnt, totalSurfCnt,
                         plan.focusShip != null ? " (focus " + plan.focusShip.getName() + ")" : ""), now);
             }
         }
@@ -933,34 +950,84 @@ public class OtcBattlePlanner {
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         boolean mainEffortCanFix = canMainEffortFixStrikeTarget(myGroup.mainEffortDivision, target, targetPos, rScale);
 
-        // Scope Item 2: If Multi-Division Setpiece Doctrine is enabled and we have >= 2 combat-ready divisions
-        // within reach of the target, allow non-missile maneuver divisions to join a coordinated Multi-Division Setpiece!
+        // Scope Item 2 & C2-INV-21: If Multi-Division Setpiece Doctrine is enabled (including AUTO_DOCTRINAL once
+        // main-body contact has developed) and our Main Effort can fix the target, allow nearby unengaged / on-target
+        // maneuver divisions to augment a sub-quorum strike package (< 2 strikers), ranked by corridor-adjusted ETA
+        // so gun-focused fleets execute real setpieces without drafting congested rear divisions across the map.
         MultiDivisionSetpiece docSp = myGroup.multiDivisionSetpieceDoctrine != null
                 ? myGroup.multiDivisionSetpieceDoctrine
                 : MultiDivisionSetpiece.AUTO_DOCTRINAL;
-        if (strikers.isEmpty()
-                && docSp != MultiDivisionSetpiece.NONE
-                && docSp != MultiDivisionSetpiece.AUTO_DOCTRINAL
+        boolean explicitSetpieceDoctrine = docSp != MultiDivisionSetpiece.NONE
+                && docSp != MultiDivisionSetpiece.AUTO_DOCTRINAL;
+        boolean targetSoftenedForGunSetpiece = target.avgFluxLevel >= 0.48f
+                || target.avgHullLevel < 0.72f
+                || (now >= 55f && target.isWeakPoint && target.crossfireCordonIndex < 0.24f);
+        boolean autoManeuverSetpieceEligible = docSp == MultiDivisionSetpiece.AUTO_DOCTRINAL
+                && !myGroup.useConvergence
+                && myGroup.mainBodyContactDeveloped
+                && targetSoftenedForGunSetpiece;
+        if (strikers.size() < 2
+                && (explicitSetpieceDoctrine || autoManeuverSetpieceEligible)
                 && active.size() >= 2
-                && mainEffortCanFix) {
+                && mainEffortCanFix
+                && targetPos != null) {
+            float maxManeuverReach = (explicitSetpieceDoctrine ? 3400f : 2750f) * rScale;
+            List<DivisionState> manCands = null;
             for (DivisionState d : active) {
                 if (d == myGroup.mainEffortDivision || d == myGroup.reserveDivision || d == myGroup.reinforcingDivision) continue;
+                if (strikers.contains(d)) continue;
                 if (d.archetype == DivisionArchetype.SERVICE_GROUP || !d.detachedStragglerIds.isEmpty()) continue;
+                if (!explicitSetpieceDoctrine) {
+                    if (d.archetype == DivisionArchetype.BATTLESHIP_DIVISION || d.isDurableLineAnvil()) continue;
+                    if (d.lineStation == PermanentDivisionManager.LineStation.REAR || d.hasRouteWaypoint) continue;
+                    if (d.otcOrder != null && d.otcOrder.isActive(now)
+                            && d.otcOrder.type == OtcOrderType.FLANK
+                            && target.avgFluxLevel < 0.56f) {
+                        continue;
+                    }
+                    if (DivisionCommanderAI.isCarrierStandoffPosture(d, now)
+                            || (d.archetype != null && d.archetype.isCarrierArchetype())) {
+                        continue;
+                    }
+                }
                 DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
                 StrikeCraftMissionType dScMis = DivisionCommanderAI.resolveActiveStrikeCraftMission(d, now);
                 if (dMis == DivisionMissionType.COMBAT_SPACE_PATROL
                         || dMis == DivisionMissionType.SPACE_SUPERIORITY
                         || dMis == DivisionMissionType.SCREEN
                         || dMis == DivisionMissionType.RESERVE) continue;
+                if (!explicitSetpieceDoctrine
+                        && (dMis == DivisionMissionType.SCOUTING
+                                || dMis == DivisionMissionType.STANDOFF_ENGAGEMENT)) {
+                    continue;
+                }
                 if (DivisionCommanderAI.isCarrierStandoffPosture(d, now)) {
                     if (dScMis != StrikeCraftMissionType.ALPHA_STRIKE) continue;
                     if (d.voidstrikeEgressActive || d.voidstrikeStage == 2 || d.activeVoidstrikeSortieNumber > 0) continue;
                 }
                 if (d.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
-                        || d.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE) continue;
-                if (d.avgFluxLevel >= 0.48f || d.effectiveHpRatio < 0.55f) continue;
-                if (DivisionUiWidgets.distance(d.centroid, targetPos) <= 3400f * rScale) {
-                    strikers.add(d);
+                        || d.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                        || d.currentIntent.isWithdrawalOrBreakout()) continue;
+                float maxFlux = explicitSetpieceDoctrine ? 0.48f : 0.45f;
+                float minEhp = explicitSetpieceDoctrine ? 0.55f : 0.58f;
+                if (d.avgFluxLevel >= maxFlux || d.effectiveHpRatio < minEhp) continue;
+                if (DivisionUiWidgets.distance(d.centroid, targetPos) > maxManeuverReach) continue;
+                if (!isInStrikeGunEnvelope(engine, d, targetPos)
+                        && isEngagedAwayFromStrikeTarget(engine, myGroup, d, target, targetPos, visibleEnemies)) {
+                    continue;
+                }
+                if (manCands == null) manCands = new ArrayList<>(4);
+                manCands.add(d);
+            }
+            if (manCands != null && !manCands.isEmpty()) {
+                if (manCands.size() > 1) {
+                    java.util.Collections.sort(manCands, (a, b) -> Float.compare(
+                            estimateStrikeEtaSec(engine, myGroup, a, target, targetPos.x, targetPos.y, rScale, active, visibleEnemies),
+                            estimateStrikeEtaSec(engine, myGroup, b, target, targetPos.x, targetPos.y, rScale, active, visibleEnemies)));
+                }
+                int maxAdd = explicitSetpieceDoctrine ? manCands.size() : Math.min(manCands.size(), Math.max(1, 3 - strikers.size()));
+                for (int mi = 0; mi < maxAdd; mi++) {
+                    strikers.add(manCands.get(mi));
                 }
             }
         }
@@ -1087,6 +1154,24 @@ public class OtcBattlePlanner {
         float fperpX = -fdy;
         float fperpY = fdx;
 
+        // Spec 01 C2-INV-21: sort strikers port-to-starboard along fperp for Cannae double-envelopment so wing
+        // assignments follow real spatial order instead of arbitrary division creation order (zero X-crossing).
+        if (chosenSetpiece == MultiDivisionSetpiece.CANNAAE_DOUBLE_ENVELOPMENT
+                && strikers.size() >= 2
+                && targetPos != null) {
+            final float sortPerpX = fperpX;
+            final float sortPerpY = fperpY;
+            final float sortTx = targetPos.x;
+            final float sortTy = targetPos.y;
+            java.util.Collections.sort(strikers, (a, b) -> {
+                float la = (a != null && a.centroid != null) ? ((a.centroid.x - sortTx) * sortPerpX + (a.centroid.y - sortTy) * sortPerpY) : 0f;
+                float lb = (b != null && b.centroid != null) ? ((b.centroid.x - sortTx) * sortPerpX + (b.centroid.y - sortTy) * sortPerpY) : 0f;
+                return Float.compare(la, lb);
+            });
+        }
+        int cannaeNegAssigned = 0;
+        int cannaePosAssigned = 0;
+
         for (int idx = 0; idx < strikers.size(); idx++) {
             DivisionState d = strikers.get(idx);
             float dx = d.centroid.x - targetPos.x;
@@ -1135,15 +1220,27 @@ public class OtcBattlePlanner {
                         break;
                     }
                     case CANNAAE_DOUBLE_ENVELOPMENT: {
-                        float side = (idx % 2 == 0) ? 1f : -1f;
+                        // Spec 01 C2-INV-21: keep every striker >220u off-bore on its own natural wing so Cannae never
+                        // routes a Port division across a 19-division gunline to Starboard (or vice versa). Only split
+                        // dead-center strikers across (-1, +1), and fan multiple same-side strikers across outer/inner bearings.
+                        float lat = (d.centroid.x - targetPos.x) * fperpX + (d.centroid.y - targetPos.y) * fperpY;
+                        float side;
+                        if (Math.abs(lat) > 220f * rScale) {
+                            side = (lat >= 0f) ? 1f : -1f;
+                        } else {
+                            side = (cannaeNegAssigned <= cannaePosAssigned) ? -1f : 1f;
+                        }
+                        int sameSideRank = (side < 0f) ? cannaeNegAssigned++ : cannaePosAssigned++;
                         spAtk = (d.getAliveMembers().size() >= 3)
                                 ? DivisionSetpieceAttack.HORNS_OF_THE_BULL
                                 : DivisionSetpieceAttack.ECHELON_STRIKE;
                         spForm = (spAtk == DivisionSetpieceAttack.HORNS_OF_THE_BULL)
                                 ? DivisionFormation.FORWARD_SEMICIRCLE
                                 : (side > 0f ? DivisionFormation.ECHELON_LEFT : DivisionFormation.ECHELON_RIGHT);
-                        float vx = fdx * 0.45f + fperpX * side * 0.89f;
-                        float vy = fdy * 0.45f + fperpY * side * 0.89f;
+                        float fwdC = (sameSideRank == 0) ? 0.45f : 0.76f;
+                        float latC = (sameSideRank == 0) ? 0.89f : 0.65f;
+                        float vx = fdx * fwdC + fperpX * side * latC;
+                        float vy = fdy * fwdC + fperpY * side * latC;
                         offset = new Vector2f(vx * marshalDist, vy * marshalDist);
                         break;
                     }
@@ -1202,7 +1299,8 @@ public class OtcBattlePlanner {
             plan.participantFormations.put(d.id, spForm);
             plan.participants.add(d);
 
-            float eta = estimateStrikeEtaSec(d, new Vector2f(targetPos.x + offset.x, targetPos.y + offset.y), rScale);
+            float eta = estimateStrikeEtaSec(
+                    engine, myGroup, d, target, targetPos.x + offset.x, targetPos.y + offset.y, rScale, active, visibleEnemies);
             strikerEtas[idx] = (Float.isNaN(eta) || Float.isInfinite(eta)) ? 999f : eta;
             if (!Float.isNaN(eta) && !Float.isInfinite(eta) && eta > maxEta) {
                 maxEta = eta;
@@ -1227,10 +1325,11 @@ public class OtcBattlePlanner {
         if (!concentrateFireNow) {
             // Spec 01 C2-INV-21: a strike that needs a marshal phase recruits only divisions that will actually get
             // there: candidates already in the target's gun envelope join in place; candidates fighting a separate
-            // battle (they would decline MARSHAL) are left out. Distance alone never excludes a candidate: missile
-            // divisions engage from far outside the marshal ring, and the on-time quorum at the go signal catches a
-            // package that falls behind its own schedule.
+            // battle (they would decline MARSHAL) are left out. Missile and carrier divisions are never excluded by
+            // arrival time (they strike from standoff), while traffic-congested short-range surface gun outliers are
+            // trimmed when a cohesive local strike package is already ready.
             maxEta = 0f;
+            float minSurfaceEta = Float.MAX_VALUE;
             for (int i = strikers.size() - 1; i >= 0; i--) {
                 DivisionState p = strikers.get(i);
                 boolean isCarrierPart = DivisionCommanderAI.isCarrierStandoffPosture(p, now)
@@ -1243,9 +1342,58 @@ public class OtcBattlePlanner {
                     plan.marshalOffsets.remove(p.id);
                     plan.participantSetpieces.remove(p.id);
                     plan.participantFormations.remove(p.id);
+                    strikerEtas[i] = -1f;
                     continue;
                 }
-                if (!inPlace && strikerEtas[i] < 900f && strikerEtas[i] > maxEta) {
+                if (!isCarrierPart) {
+                    float effEta = inPlace ? 0f : strikerEtas[i];
+                    if (effEta >= 0f && effEta < minSurfaceEta) {
+                        minSurfaceEta = effEta;
+                    }
+                }
+            }
+            int minPackageSize = mainEffortCanFix ? 1 : 2;
+            if (minSurfaceEta < 900f && plan.participants.size() > minPackageSize) {
+                float outlierEtaCeil = Math.max(14.5f, minSurfaceEta + 8.5f);
+                while (plan.participants.size() > minPackageSize) {
+                    int worstIdx = -1;
+                    float worstEta = outlierEtaCeil;
+                    for (int i = 0; i < strikers.size(); i++) {
+                        if (strikerEtas[i] <= worstEta) continue;
+                        DivisionState p = strikers.get(i);
+                        if (!plan.participants.contains(p)) continue;
+                        boolean isCarrierOrMissileStandoff = DivisionCommanderAI.isCarrierStandoffPosture(p, now)
+                                || (p.archetype != null && (p.archetype.isCarrierArchetype() || p.archetype.isMissileArchetype()))
+                                || p.primaryMissileLoadoutRatio >= 0.55f
+                                || (p.hasMissileStrikeCapability && p.usableStrikeAmmoCount > 0);
+                        if (isCarrierOrMissileStandoff || isInStrikeGunEnvelope(engine, p, targetPos)) continue;
+                        // Never trim down to a lone already-in-range surface gun division (which C2-INV-02 rejects).
+                        if (plan.participants.size() == 2) {
+                            DivisionState other = (plan.participants.get(0) == p) ? plan.participants.get(1) : plan.participants.get(0);
+                            boolean otherStandoffAlpha = DivisionCommanderAI.isCarrierStandoffPosture(other, now)
+                                    || DivisionCommanderAI.resolveActiveMission(other, now) == DivisionMissionType.TOT_ALPHA_STRIKE
+                                    || (other.archetype != null && other.archetype.isMissileArchetype());
+                            if (!otherStandoffAlpha && (other.inRangeFirepowerScore > 0f || isInStrikeGunEnvelope(engine, other, targetPos))) {
+                                continue;
+                            }
+                        }
+                        worstEta = strikerEtas[i];
+                        worstIdx = i;
+                    }
+                    if (worstIdx < 0) break;
+                    DivisionState drop = strikers.get(worstIdx);
+                    plan.participants.remove(drop);
+                    plan.marshalOffsets.remove(drop.id);
+                    plan.participantSetpieces.remove(drop.id);
+                    plan.participantFormations.remove(drop.id);
+                    strikerEtas[worstIdx] = -1f;
+                }
+            }
+            for (int i = 0; i < strikers.size(); i++) {
+                if (strikerEtas[i] < 0f) continue;
+                DivisionState p = strikers.get(i);
+                if (!plan.participants.contains(p)) continue;
+                if (!isInStrikeGunEnvelope(engine, p, targetPos) && strikerEtas[i] < 900f && strikerEtas[i] > maxEta) {
                     maxEta = strikerEtas[i];
                 }
             }
@@ -1424,6 +1572,8 @@ public class OtcBattlePlanner {
         return best;
     }
 
+    private static final int[] SCRATCH_STRIKE_POS_COUNTS = new int[2];
+
     /** Spec 01 C2-INV-21: planning speed of a striker's approach run (time-weighted speed, floor 45 u/s). */
     static float estimateStrikeApproachSpeed(DivisionState d) {
         float rawTimeSpd = (!Float.isNaN(d.weightedTimeSpeed) && d.weightedTimeSpeed > 1f)
@@ -1432,12 +1582,96 @@ public class OtcBattlePlanner {
         return Math.max(45f, Float.isNaN(rawTimeSpd) ? 60f : rawTimeSpd);
     }
 
+    /**
+     * Spec 01 C2-INV-21: estimates path detour / congestion delay (in world units) caused by friendly battleline hulls
+     * or non-target enemy formations sitting directly across a surface striker's approach chord to its marshal point.
+     */
+    public static float estimateStrikeCorridorDetourUnits(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            DivisionState d,
+            DivisionState target,
+            float marshalX,
+            float marshalY,
+            float rScale,
+            List<DivisionState> active,
+            List<DivisionState> visibleEnemies) {
+        if (d == null || d.centroid == null) return 0f;
+        if (d.archetype != null && (d.archetype.isCarrierArchetype() || d.archetype.isMissileArchetype())) return 0f;
+        if (d.primaryMissileLoadoutRatio >= 0.55f) return 0f;
+        float sx = d.centroid.x;
+        float sy = d.centroid.y;
+        float dx = marshalX - sx;
+        float dy = marshalY - sy;
+        float segLen = (float) Math.sqrt(dx * dx + dy * dy);
+        if (segLen <= 320f * rScale) return 0f;
+        float ux = dx / segLen;
+        float uy = dy / segLen;
+        float detour = 0f;
+        if (active != null) {
+            for (int i = 0, n = active.size(); i < n; i++) {
+                DivisionState f = active.get(i);
+                if (f == null || f == d || !f.isCombatEffective() || f.centroid == null) continue;
+                if (f.archetype != null && (f.archetype.isCarrierArchetype() || f.archetype == DivisionArchetype.SERVICE_GROUP)) {
+                    continue;
+                }
+                float rx = f.centroid.x - sx;
+                float ry = f.centroid.y - sy;
+                float proj = rx * ux + ry * uy;
+                if (proj <= 90f * rScale || proj >= segLen - 90f * rScale) continue;
+                float perp = Math.abs(rx * (-uy) + ry * ux);
+                float clearRad = Math.max(220f * rScale, f.spreadRadius * 0.85f + 160f * rScale);
+                if (perp < clearRad) {
+                    float blockFrac = 1.0f - (perp / clearRad);
+                    detour += blockFrac * (f.isDurableLineAnvil() ? 420f : 260f) * rScale;
+                }
+            }
+        }
+        if (visibleEnemies != null && myGroup != null) {
+            for (int i = 0, n = visibleEnemies.size(); i < n; i++) {
+                DivisionState e = visibleEnemies.get(i);
+                if (e == null || e == target || !e.isCombatEffective()) continue;
+                Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, e);
+                if (ePos == null) continue;
+                float rx = ePos.x - sx;
+                float ry = ePos.y - sy;
+                float proj = rx * ux + ry * uy;
+                if (proj <= 90f * rScale || proj >= segLen - 90f * rScale) continue;
+                float perp = Math.abs(rx * (-uy) + ry * ux);
+                float eClear = Math.max(480f * rScale, e.spreadRadius + 320f * rScale);
+                if (perp < eClear) {
+                    detour += (1.0f - (perp / eClear)) * 620f * rScale;
+                }
+            }
+        }
+        return Math.min(2200f * rScale, detour);
+    }
+
     /** Spec 01 C2-INV-21: seconds for a striker to reach its marshal point (250u arrival radius, blink discount). */
     static float estimateStrikeEtaSec(DivisionState d, Vector2f marshalPoint, float rScale) {
         if (d == null || d.centroid == null || marshalPoint == null) return 999f;
+        return estimateStrikeEtaSec(null, null, d, null, marshalPoint.x, marshalPoint.y, rScale, null, null);
+    }
+
+    static float estimateStrikeEtaSec(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            DivisionState d,
+            DivisionState target,
+            float marshalX,
+            float marshalY,
+            float rScale,
+            List<DivisionState> active,
+            List<DivisionState> visibleEnemies) {
+        if (d == null || d.centroid == null) return 999f;
         float blinkBurstDiscount = (d.blinkMemberCount > 0 && d.archetype != null && !d.archetype.isCarrierArchetype())
                 ? 280f * rScale : 0f;
-        float travel = Math.max(0f, DivisionUiWidgets.distance(d.centroid, marshalPoint) - 250f - blinkBurstDiscount);
+        float dx = marshalX - d.centroid.x;
+        float dy = marshalY - d.centroid.y;
+        float rawDist = (float) Math.sqrt(dx * dx + dy * dy);
+        float detour = estimateStrikeCorridorDetourUnits(
+                engine, myGroup, d, target, marshalX, marshalY, rScale, active, visibleEnemies);
+        float travel = Math.max(0f, rawDist + detour - 250f - blinkBurstDiscount);
         return travel / estimateStrikeApproachSpeed(d);
     }
 
@@ -1447,6 +1681,19 @@ public class OtcBattlePlanner {
      * able to reach its marshal point within {@link #STRIKE_ON_TIME_SLACK_SEC} of the plan's planned impact time.
      */
     public static int[] countSurfaceParticipantsInPosition(CombatEngineAPI engine, BattleGroupState myGroup, StrikePlan plan, float now) {
+        int[] out = new int[2];
+        countSurfaceParticipantsInPositionInto(engine, myGroup, plan, myGroup != null ? myGroup.divisions : null, null, now, out);
+        return out;
+    }
+
+    private static void countSurfaceParticipantsInPositionInto(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            StrikePlan plan,
+            List<DivisionState> active,
+            List<DivisionState> visibleEnemies,
+            float now,
+            int[] outCounts) {
         int inPos = 0;
         int total = 0;
         Vector2f rawVis = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, plan.target);
@@ -1455,7 +1702,8 @@ public class OtcBattlePlanner {
                 : (plan.anchorInitialized ? plan.anchorPos : plan.target.centroid);
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float iScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalDivisionIntervalMult());
-        for (DivisionState p : plan.participants) {
+        for (int i = 0, n = plan.participants.size(); i < n; i++) {
+            DivisionState p = plan.participants.get(i);
             if (p == null) continue;
             boolean isCarrierPart = DivisionCommanderAI.isCarrierStandoffPosture(p, now)
                     || (p.archetype != null && p.archetype.isCarrierArchetype());
@@ -1468,14 +1716,16 @@ public class OtcBattlePlanner {
             Vector2f offset = plan.marshalOffsets.get(p.id);
             boolean onTime = false;
             if (offset != null && plan.plannedImpactTime > 0f) {
-                float remainingEta = estimateStrikeEtaSec(p, new Vector2f(targetPos.x + offset.x, targetPos.y + offset.y), rScale);
+                float remainingEta = estimateStrikeEtaSec(
+                        engine, myGroup, p, plan.target, targetPos.x + offset.x, targetPos.y + offset.y, rScale, active, visibleEnemies);
                 onTime = remainingEta <= Math.max(0f, plan.plannedImpactTime - now) + STRIKE_ON_TIME_SLACK_SEC;
             }
             if (inGunEnvelope || offset == null || dist <= offset.length() + 350f * iScale || onTime) {
                 inPos++;
             }
         }
-        return new int[]{inPos, total};
+        outCounts[0] = inPos;
+        outCounts[1] = total;
     }
 
     private static boolean allMarshalled(CombatEngineAPI engine, BattleGroupState myGroup, StrikePlan plan) {
@@ -1544,6 +1794,53 @@ public class OtcBattlePlanner {
         }
         myGroup.strikePlan = null;
         myGroup.lastStrikePlanEndTime = now;
+    }
+
+    /**
+     * Spec 01 C2-INV-02: while this side's OTC is disrupted, {@link OtcAI#evaluateOtcStrategy} stops planning, so the
+     * strike plan's lifecycle runs here on its own. An uncommitted plan is cancelled (no one is left to give the go
+     * signal); a committed plan runs out the same window {@link #runStrikePlan} would give it and then ends. Left alone,
+     * a stale plan keeps {@link #isStrikeExecutingOn} true, keeps solo missile strikes on hold
+     * ({@link DivisionCommanderAI#isSoloStrikeAllowed}) and keeps the plan's focus ship for the whole blackout.
+     */
+    public static void retireStrikePlanDuringOtcDisruption(CombatEngineAPI engine, BattleGroupState myGroup, float now) {
+        if (myGroup == null) return;
+        StrikePlan plan = myGroup.strikePlan;
+        if (plan == null) return;
+        String targetName = plan.target != null ? plan.target.displayName : "?";
+        boolean targetGone = plan.target == null || !plan.target.isAbleCombatEffective();
+        if (!plan.committed || targetGone) {
+            if (!plan.committed && !targetGone) {
+                DivisionCombatLog.logOtcDisruptedNote(engine, myGroup, String.format(
+                        "Strike on \"%s\" cancelled before the go signal.", targetName));
+            }
+            endStrikePlan(myGroup, now);
+            myGroup.activeMultiDivisionSetpiece = MultiDivisionSetpiece.NONE;
+            return;
+        }
+        boolean hasCarrierParticipant = false;
+        float maxCarrierPackageWindow = 36f;
+        for (int i = 0, n = plan.participants.size(); i < n; i++) {
+            DivisionState p = plan.participants.get(i);
+            if (p == null) continue;
+            if (DivisionCommanderAI.isCarrierStandoffPosture(p, now)
+                    || (p.archetype != null && p.archetype.isCarrierArchetype())) {
+                hasCarrierParticipant = true;
+                float pkgWin = p.lastVoidstrikeApproachTimeoutSec + p.lastVoidstrikePassTimeoutSec;
+                if (pkgWin > maxCarrierPackageWindow) {
+                    maxCarrierPackageWindow = pkgWin;
+                }
+            }
+        }
+        float effStrikeWindow = hasCarrierParticipant
+                ? (plan.carrierSortieCommitted ? maxCarrierPackageWindow : Math.max(STRIKE_WINDOW, 22f))
+                : STRIKE_WINDOW;
+        if (now - plan.commitTime > effStrikeWindow) {
+            DivisionCombatLog.logOtcDisruptedNote(engine, myGroup, String.format(
+                    "Strike on \"%s\" ran out its window and lapsed.", targetName));
+            endStrikePlan(myGroup, now);
+            myGroup.activeMultiDivisionSetpiece = MultiDivisionSetpiece.NONE;
+        }
     }
 
     /** True while a committed strike is running against the given enemy division. */
@@ -2641,7 +2938,7 @@ public class OtcBattlePlanner {
                         DivisionModel.OtcBattleZone wz = myGroup.battleZones[wingZoneType.ordinal()];
                         if (wz != null && wz.active
                                 && wz.hostileTsfDemand >= 28f
-                                && wz.hostileTsfDemand > (wz.friendlyTsfSupply + wz.alliedTsfSupply) * 1.15f) {
+                                && wz.hostileTsfDemand > wz.getEffectiveHorizonFriendlySupply() * 1.15f) {
                             score += 120f;
                         }
                     }
@@ -3308,6 +3605,67 @@ public class OtcBattlePlanner {
             logOrder(engine, myGroup, "trade_space:" + primary.id, String.format(
                     "Tactical Retreat [Trade Space for Time]: %d divisions offsetting centroid by (%.0f, %.0f) against \"%s\".",
                     taskedCount, myGroup.fleetSpaceOffsetVector.x, myGroup.fleetSpaceOffsetVector.y, primary.displayName), now);
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-22: Vanguard / Outpost Trap Prevention.
+     * When an active Engagement Zone shows our forward frigates/destroyers severely outgunned right now (< 0.65x) AND
+     * still outgunned over the 15-second horizon (< 0.85x) because our heavy cruisers/capitals are still closing from
+     * far astern (> 10s away), orders those forward light divisions to give ground toward the approaching main body
+     * rather than brawling unsupported against enemy battleships.
+     */
+    private static void evaluateAndAssignVanguardOutgunnedDelay(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            List<DivisionState> active,
+            float now,
+            float expires,
+            Set<DivisionState> tasked) {
+        if (myGroup == null || myGroup.activeEngagementZoneCount <= 0 || myGroup.fleetFeignedRetreatActive) return;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+
+        for (int zi = 0; zi < myGroup.activeEngagementZoneCount; zi++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[zi];
+            if (ez == null || !ez.active || !ez.vanguardOutgunnedTrap || ez.primaryEnemyDivision == null) continue;
+            // Only fall back when there IS a heavier friendly main body astern to fall back onto!
+            if (ez.inboundMainBodyDivision == null || ez.mainBodyArrivalEtaSec <= 8.0f) continue;
+            Vector2f mainPos = ez.inboundMainBodyDivision.centroid;
+            Vector2f enemyPos = ez.enemyCog;
+            if (mainPos == null) continue;
+
+            for (int di = 0, dn = active.size(); di < dn; di++) {
+                DivisionState d = active.get(di);
+                if (d == null || tasked.contains(d) || d.activeEngagementZoneIndex != zi || d.centroid == null) continue;
+                if (d == myGroup.mainEffortDivision || d.isDurableLineAnvil()) continue;
+                if (d.archetype != null && (!d.archetype.isFrigateArchetype() && !d.archetype.isDestroyerArchetype())) {
+                    continue;
+                }
+                if (d.isUnderAnyPlayerCommandOrder()
+                        || d.currentIntent == DivisionModel.DivisionIntentType.TAKE_AND_HOLD
+                        || d.currentIntent.isWithdrawalOrBreakout()) {
+                    continue;
+                }
+                if (d.activeEngagementZoneTtaSec > 3.5f) continue;
+                if (hasFriendlyDivisionLeftBehindOrExposed(engine, myGroup, d, ez.primaryEnemyDivision)) continue;
+
+                // Pull 520u * rScale back along the vector from the enemy cluster toward our closing heavy main body
+                float vx = mainPos.x - enemyPos.x;
+                float vy = mainPos.y - enemyPos.y;
+                float vLen = (float) Math.sqrt(vx * vx + vy * vy);
+                if (vLen < 100f) continue;
+                vx /= vLen;
+                vy /= vLen;
+                float stepBack = 520f * rScale;
+                d.spaceOffsetVector.set(vx * stepBack, vy * stepBack);
+                d.otcOrder.set(OtcOrderType.TACTICAL_RETREAT, ez.primaryEnemyDivision, null, 0f, expires,
+                        String.format(java.util.Locale.ROOT,
+                                "OTC: delaying action — fall back toward \"%s\" (ETA %.0fs)",
+                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec));
+                d.otcOrder.hasStation = true;
+                d.otcOrder.station.set(d.centroid.x + d.spaceOffsetVector.x, d.centroid.y + d.spaceOffsetVector.y);
+                tasked.add(d);
+            }
         }
     }
 

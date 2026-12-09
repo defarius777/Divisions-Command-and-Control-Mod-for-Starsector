@@ -52,3 +52,4 @@ divai_base_num_officers,Base Officers (Player Fleet),Int,8,,"Base officer limit 
 divai_debugLoggingHeader,Debug Logging,Header,Debug Logging,,,,,
 divai_enable_debug_logging,Enable Debug Logging,Boolean,false,,"Write C2 orders, division intents, OTC succession, and battle summaries to starsector.log. Disable to silence file logging.",,,
 divai_verbose_ai_debug_logging,Extended AI Debug Trace,Boolean,false,,"Write detailed AI decision traces (overkill caps, center of gravity, formation consent, succession scores) to starsector.log.",,,
+divai_enable_battle_flight_recorder,Record Battle Flight-Recorder Replays,Boolean,false,,"Record 2D ship, division, and fleet C2 telemetry during combat and write replay files to saves/common/division_ai_replays/ at battle end for statistical analysis and 2D replay.",,,

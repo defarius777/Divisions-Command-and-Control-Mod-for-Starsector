@@ -125,8 +125,11 @@ public class OtcAI {
     public static void updateTelemetry(CombatEngineAPI engine, BattleGroupState battleGroup) {
         if (engine != null) {
             float now = engine.getTotalElapsedTime(false);
+            float maxRoseReuseAge = BattlefieldFirepowerEvaluator.isRealCombatEngine(engine) ? 0.085f : 1e-4f;
+            float roseAge = now - BattlefieldFirepowerEvaluator.lastRoseUpdateTime;
             if (BattlefieldFirepowerEvaluator.lastRoseUpdateEngine != engine
-                    || Math.abs(now - BattlefieldFirepowerEvaluator.lastRoseUpdateTime) > 1e-4f
+                    || roseAge < -1e-4f
+                    || roseAge > maxRoseReuseAge
                     || BattlefieldFirepowerEvaluator.getRoseCount() == 0) {
                 BattlefieldFirepowerEvaluator.updateBattlefieldRoses(engine, now);
             }
@@ -943,7 +946,7 @@ public class OtcAI {
             }
             if (d == group.mainEffortDivision) {
                 w *= 2.0f;
-            } else if (isWingWorkerForLineAnchor(d, now)) {
+            } else if (isWingWorkerForLineAnchor(d, group.useConvergence, now)) {
                 w *= 0.20f;
             }
             sumX += d.centroid.x * w;
@@ -966,15 +969,32 @@ public class OtcAI {
 
     /** Spec 01 C2-INV-21: divisions working a wing (flank, envelopment, scouting) that must not pull the line anchor. */
     public static boolean isWingWorkerForLineAnchor(DivisionState d, float now) {
+        return isWingWorkerForLineAnchor(d, false, now);
+    }
+
+    public static boolean isWingWorkerForLineAnchor(DivisionState d, boolean useConvergence, float now) {
         if (d == null) return false;
         if (d.currentIntent == DivisionModel.DivisionIntentType.WORK_FLANK) return true;
         if (d.otcOrder != null && d.otcOrder.isActive(now) && d.otcOrder.type == DivisionModel.OtcOrderType.FLANK) {
             return true;
         }
         DivisionMissionType m = DivisionCommanderAI.resolveActiveMission(d, now);
-        return m == DivisionMissionType.ENVELOPMENT
+        if (m == DivisionMissionType.ENVELOPMENT
                 || m == DivisionMissionType.SCOUTING
-                || m == DivisionMissionType.ARMED_RECONNAISSANCE;
+                || m == DivisionMissionType.ARMED_RECONNAISSANCE) {
+            return true;
+        }
+        // Under Linear Warfare, keep non-anvil flankers at 0.20x weight even after they turn the enemy flank and
+        // transition from WORK_FLANK into CLOSE_AND_ENGAGE / HARASS / EXECUTE_STRIKE inside a wing sector, preventing
+        // a 5x weight snap deep on the flanks without discounting Convergence Action Groups.
+        if (!useConvergence
+                && !d.isDurableLineAnvil()
+                && d.consentedWingSide != 0
+                && (d.observedBattleZone == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                        || d.observedBattleZone == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -1659,6 +1679,12 @@ public class OtcAI {
             z.friendlyTsfSupply = 0f;
             z.alliedTsfSupply = 0f;
             z.hostileTsfDemand = 0f;
+            z.spottedHostileTsfDemand = 0f;
+            z.engagedFriendlyTsfNow = 0f;
+            z.inboundFriendlyTsf15s = 0f;
+            z.earliestReinforceEtaSec = -1f;
+            z.timeHorizonEvaluated = false;
+            z.scoutDirectVisionContact = false;
             z.netSpaceControl = 0f;
             z.seamOpportunityScore = 0f;
             z.primaryEnemyInZone = null;
@@ -2330,38 +2356,53 @@ public class OtcAI {
 
                 float dPort = zPort.active ? DivisionUiWidgets.distance(ep, zPort.peakPoint) : Float.MAX_VALUE;
                 float dStbd = zStbd.active ? DivisionUiWidgets.distance(ep, zStbd.peakPoint) : Float.MAX_VALUE;
+                float dVan = zVan.active ? DivisionUiWidgets.distance(ep, zVan.peakPoint) : Float.MAX_VALUE;
                 float wingCapR = 1750f * rScale;
+                boolean scoutVisionHit = zVan.active
+                        && !myGroup.mainBodyContactDeveloped
+                        && isEnemyInsideForwardScoutVisionCircle(engine, myGroup, ed, now);
+                if (scoutVisionHit) {
+                    zVan.scoutDirectVisionContact = true;
+                }
 
                 if (s < -360f * rScale) {
                     zRear.hostileTsfDemand += visTsf;
+                    zRear.spottedHostileTsfDemand += visTsf;
                     if (visTsf > bestRearE) {
                         bestRearE = visTsf;
                         zRear.primaryEnemyInZone = ed;
                     }
-                } else if (zPort.active && (u < -420f * rScale || dPort <= wingCapR) && dPort < dStbd) {
+                } else if (zPort.active && u < -180f * rScale && (u < -420f * rScale || dPort <= wingCapR) && dPort < dStbd) {
                     zPort.hostileTsfDemand += visTsf;
+                    zPort.spottedHostileTsfDemand += visTsf;
                     zPort.seamOpportunityScore += seamVal;
                     if (visTsf > bestPortE) {
                         bestPortE = visTsf;
                         zPort.primaryEnemyInZone = ed;
                     }
-                } else if (zStbd.active && (u > 420f * rScale || dStbd <= wingCapR) && dStbd < dPort) {
+                } else if (zStbd.active && u > 180f * rScale && (u > 420f * rScale || dStbd <= wingCapR) && dStbd < dPort) {
                     zStbd.hostileTsfDemand += visTsf;
+                    zStbd.spottedHostileTsfDemand += visTsf;
                     zStbd.seamOpportunityScore += seamVal;
                     if (visTsf > bestStbdE) {
                         bestStbdE = visTsf;
                         zStbd.primaryEnemyInZone = ed;
                     }
-                } else if (zVan.active && (!myGroup.mainBodyContactDeveloped && visTsf < 24f)) {
+                } else if (zVan.active && !myGroup.mainBodyContactDeveloped && visTsf < 24f
+                        && (scoutVisionHit || dVan <= Math.max(1850f * rScale, zVan.effectiveRadius * 1.35f))) {
                     zVan.hostileTsfDemand += visTsf;
+                    zVan.spottedHostileTsfDemand += visTsf;
                     if (visTsf > bestVanE) {
                         bestVanE = visTsf;
                         zVan.primaryEnemyInZone = ed;
                     }
                 } else {
                     zAnvil.hostileTsfDemand += visTsf;
-                    if (zVan.active && SCRATCH_BZ_EFAST[Math.min(i, MAX_BZ_DIVS - 1)]) {
-                        zVan.hostileTsfDemand += visTsf * 0.35f;
+                    zAnvil.spottedHostileTsfDemand += visTsf;
+                    if (zVan.active && (scoutVisionHit || SCRATCH_BZ_EFAST[Math.min(i, MAX_BZ_DIVS - 1)])) {
+                        float vanShare = scoutVisionHit ? visTsf : (visTsf * 0.35f);
+                        zVan.hostileTsfDemand += vanShare;
+                        zVan.spottedHostileTsfDemand += vanShare;
                         if (visTsf > bestVanE) {
                             bestVanE = visTsf;
                             zVan.primaryEnemyInZone = ed;
@@ -2449,6 +2490,679 @@ public class OtcAI {
                 obsZ.friendlyTsfSupply += liveTsf * 0.5f;
             }
         }
+
+        // 9. Spec 01 C2-INV-22: Physical Two-Horizon Time-to-Action (TTA) Firepower Accounting + 1..K Engagement Zones
+        //    Replaces infinite-range administrative supply with real weapon-reach TTA (Horizon 1: <= 3.5s, Horizon 2: <= 15s)
+        //    and clusters active clashes into 1..K emergent Engagement Zones symmetrically across all OTCs.
+        evaluatePhysicalTimeHorizonOnBattleZones(engine, myGroup, allyGroup, rScale);
+        updateContestedEngagementZones(engine, myGroup, allyGroup, enemyGroup, latOx, latOy, ax, ay, px, py, rScale, now);
+    }
+
+    // Pre-allocated scratch buffers for 1..K Engagement Zone clustering (zero per-tick heap allocations)
+    private static final int MAX_EZ_ENEMY = 32;
+    private static final DivisionState[] SCRATCH_EZ_EDIV = new DivisionState[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_EX = new float[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_EY = new float[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_ETSF = new float[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_EGUN = new float[MAX_EZ_ENEMY];
+    private static final int[] SCRATCH_EZ_PARENT = new int[MAX_EZ_ENEMY];
+    private static final int[] SCRATCH_EZ_ROOT_TO_SLOT = new int[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_SUM_EX = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_SUM_EY = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_SUM_EW = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_SUM_FX = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_SUM_FY = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_SUM_FW = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_BEST_ETSF = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_BEST_FTSF = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_PREV_X = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_PREV_Y = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final int[] SCRATCH_EZ_PREV_ID = new int[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final String[] SCRATCH_EZ_PREV_TITLE = new String[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final boolean[] SCRATCH_EZ_PREV_USED = new boolean[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final int[] SCRATCH_EZ_SORT_IDX = new int[DivisionModel.OtcEngagementZone.MAX_ZONES];
+
+    /**
+     * Computes physical Time-to-Action (seconds) for {@code div} to bring its effective weapons to bear on {@code targetPos}.
+     * Carriers with active strike craft project across strike range; surface ships close at {@code weightedTimeSpeed}.
+     */
+    public static float computeDivisionTimeToActionSec(
+            DivisionState div, Vector2f targetPos, float targetRadius, float rScale) {
+        if (div == null || div.centroid == null || targetPos == null) return 999f;
+        boolean isCarrier = div.archetype != null && div.archetype.isCarrierArchetype();
+        if (isCarrier) {
+            float scRange = Math.max(3400f * rScale, div.standoffRange * 1.15f);
+            float dist = DivisionUiWidgets.distance(div.centroid, targetPos);
+            if (dist <= scRange + targetRadius * 0.5f) return 1.5f;
+            float scSpd = Math.max(150f, div.weightedTimeSpeed * 2.2f);
+            return 1.5f + (dist - scRange) / scSpd;
+        }
+        float rawReach = Math.max(div.avgEngageRange, div.standoffRange);
+        if (div.primaryMissileLoadoutRatio >= 0.55f || (div.archetype != null && div.archetype.isMissileArchetype())) {
+            rawReach = Math.max(rawReach, 1850f * rScale);
+        }
+        float effReach = Math.max(580f * rScale, rawReach) + div.spreadRadius * 0.45f + Math.min(480f * rScale, targetRadius * 0.45f);
+        float dist = DivisionUiWidgets.distance(div.centroid, targetPos);
+        float gap = dist - effReach;
+        if (gap <= 0f) return 0f;
+        float spd = Math.max(38f, div.weightedTimeSpeed > 15f ? div.weightedTimeSpeed : div.avgMaxSpeed);
+        return gap / spd;
+    }
+
+    private static float computeHorizon15sInboundDiscount(float ttaSec) {
+        if (ttaSec <= 3.5f) return 1.0f;
+        if (ttaSec > 15.0f) return 0.0f;
+        float norm = (ttaSec - 3.5f) / 7.5f;
+        return 1.0f / (1.0f + norm * norm);
+    }
+
+    private static boolean isDivisionHeldOrUnavailableForImmediateArrival(BattleGroupState grp, DivisionState d) {
+        if (d == null || !d.isCombatEffective()) return true;
+        if (d.archetype == DivisionArchetype.SERVICE_GROUP) return true;
+        if (d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT
+                || d.currentIntent == DivisionModel.DivisionIntentType.BREAK_OFF_AND_RETIRE) {
+            return true;
+        }
+        return grp != null && d == grp.reserveDivision && !grp.reserveCommitted;
+    }
+
+    private static void evaluatePhysicalTimeHorizonOnBattleZones(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            BattleGroupState allyGroup,
+            float rScale) {
+        if (myGroup == null || myGroup.battleZones == null) return;
+        for (int zi = 0; zi < myGroup.battleZones.length; zi++) {
+            DivisionModel.OtcBattleZone z = myGroup.battleZones[zi];
+            if (z == null || !z.active) continue;
+            if (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY
+                    || z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX) {
+                continue;
+            }
+            if (z.spottedHostileTsfDemand < 4f) {
+                // Pre-contact or uncontested sector: keep structural march supply intact
+                continue;
+            }
+            Vector2f clashPos = (z.primaryEnemyInZone != null)
+                    ? getVisibleCentroidForSide(engine, myGroup.side, z.primaryEnemyInZone)
+                    : null;
+            if (clashPos == null) {
+                clashPos = z.peakPoint;
+            }
+            float tgtRad = (z.primaryEnemyInZone != null) ? Math.max(250f, z.primaryEnemyInZone.spreadRadius) : 350f;
+            float engNow = 0f;
+            float inb15 = 0f;
+            float bestHeavyEta = -1f;
+
+            for (int pass = 0; pass < 2; pass++) {
+                BattleGroupState grp = (pass == 0) ? myGroup : allyGroup;
+                if (grp == null || grp.divisions.isEmpty()) continue;
+                for (int i = 0, n = grp.divisions.size(); i < n; i++) {
+                    DivisionState d = grp.divisions.get(i);
+                    if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+                    float tsf = Math.max(0f, d.getLiveTsfPower());
+                    if (d.archetype != null && d.archetype.isCarrierArchetype()) {
+                        // Carriers contribute strike-craft projection rather than surface line hull mass
+                        tsf *= 0.45f;
+                    }
+                    float tta = computeDivisionTimeToActionSec(d, clashPos, tgtRad, rScale);
+                    if (tta <= 3.5f) {
+                        if (d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT) {
+                            engNow += tsf * 0.35f;
+                        } else {
+                            engNow += tsf;
+                        }
+                    } else if (!isDivisionHeldOrUnavailableForImmediateArrival(grp, d)) {
+                        // Do not credit a division tied down in a separate distant fight (> 1,600u away from this clash)
+                        boolean pinnedElsewhere = d.effectiveEngagementLevel >= 0.32f
+                                && d.localEnemyStrength >= 10f
+                                && DivisionUiWidgets.distance(d.centroid, clashPos) > Math.max(1750f * rScale, d.avgEngageRange * 1.35f);
+                        if (!pinnedElsewhere) {
+                            if (tta <= 15.0f) {
+                                inb15 += tsf * computeHorizon15sInboundDiscount(tta);
+                            }
+                            boolean isHeavyMain = d.isDurableLineAnvil()
+                                    || (d.archetype != null && (d.archetype.isHeavyLineArchetype() || d.archetype == DivisionArchetype.CRUISER_DIVISION));
+                            if (isHeavyMain && tta <= 90.0f && (bestHeavyEta < 0f || tta < bestHeavyEta)) {
+                                bestHeavyEta = tta;
+                            }
+                        }
+                    }
+                }
+            }
+            z.engagedFriendlyTsfNow = engNow;
+            z.inboundFriendlyTsf15s = inb15;
+            z.earliestReinforceEtaSec = bestHeavyEta;
+            z.timeHorizonEvaluated = true;
+        }
+    }
+
+    private static int findEzRoot(int x) {
+        while (SCRATCH_EZ_PARENT[x] != x) {
+            SCRATCH_EZ_PARENT[x] = SCRATCH_EZ_PARENT[SCRATCH_EZ_PARENT[x]];
+            x = SCRATCH_EZ_PARENT[x];
+        }
+        return x;
+    }
+
+    /**
+     * Spec 01 C2-INV-22: Builds 1..K data-driven Contested Engagement Zones from live FoW-visible enemy contacts and
+     * engaged/closing friendly forces, preserving persistent cluster IDs across ticks so Battle Zones never blink out
+     * from arbitrary 3-slot limits or crossfire normalization penalties.
+     */
+    private static void updateContestedEngagementZones(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            BattleGroupState allyGroup,
+            BattleGroupState enemyGroup,
+            float frameOx, float frameOy,
+            float ax, float ay,
+            float px, float py,
+            float rScale,
+            float now) {
+        if (myGroup == null || myGroup.engagementZones == null) return;
+
+        // Snapshot previous active engagement zones for sticky persistentId continuity
+        int prevCount = 0;
+        for (int i = 0; i < DivisionModel.OtcEngagementZone.MAX_ZONES; i++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[i];
+            if (ez.active && ez.persistentId > 0 && (now - ez.lastActiveTime) <= 4.0f) {
+                SCRATCH_EZ_PREV_X[prevCount] = ez.center.x;
+                SCRATCH_EZ_PREV_Y[prevCount] = ez.center.y;
+                SCRATCH_EZ_PREV_ID[prevCount] = ez.persistentId;
+                SCRATCH_EZ_PREV_TITLE[prevCount] = ez.zoneTitle;
+                SCRATCH_EZ_PREV_USED[prevCount] = false;
+                prevCount++;
+            }
+            ez.reset();
+        }
+        myGroup.activeEngagementZoneCount = 0;
+        for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+            DivisionState d = myGroup.divisions.get(i);
+            if (d != null) {
+                d.activeEngagementZoneIndex = -1;
+                d.activeEngagementZoneTtaSec = 99f;
+            }
+        }
+        if (enemyGroup == null) return;
+
+        // 1. Gather FoW-visible combat-effective enemy divisions
+        List<DivisionState> effEnemies = getEffectiveEnemyDivisions(engine, enemyGroup);
+        int eCnt = 0;
+        for (int i = 0, n = effEnemies.size(); i < n && eCnt < MAX_EZ_ENEMY; i++) {
+            DivisionState ed = effEnemies.get(i);
+            if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
+            Vector2f ep = getVisibleCentroidForSide(engine, myGroup.side, ed);
+            if (ep == null) continue;
+            float eTsf = getVisibleTsfPowerForSide(engine, myGroup.side, ed) * Math.max(0.35f, ed.combatThreatWeight);
+            if (eTsf < 2.5f) continue;
+            SCRATCH_EZ_EDIV[eCnt] = ed;
+            SCRATCH_EZ_EX[eCnt] = ep.x;
+            SCRATCH_EZ_EY[eCnt] = ep.y;
+            SCRATCH_EZ_ETSF[eCnt] = eTsf;
+            SCRATCH_EZ_EGUN[eCnt] = Math.max(700f * rScale,
+                    (ed.avgEngageRange > 250f ? ed.avgEngageRange : ed.standoffRange) + ed.spreadRadius * 0.5f);
+            SCRATCH_EZ_PARENT[eCnt] = eCnt;
+            SCRATCH_EZ_ROOT_TO_SLOT[eCnt] = -1;
+            eCnt++;
+        }
+        if (eCnt == 0) return;
+
+        // 2. Single-linkage tactical coupling: two enemy divisions belong to the same Engagement Zone if their weapon
+        //    envelopes overlap / mutually support (dist <= max(1850u * rScale, 0.85 * (gunA + gunB))) OR both are
+        //    fighting the same friendly division right now.
+        for (int i = 0; i < eCnt; i++) {
+            for (int j = i + 1; j < eCnt; j++) {
+                float dx = SCRATCH_EZ_EX[i] - SCRATCH_EZ_EX[j];
+                float dy = SCRATCH_EZ_EY[i] - SCRATCH_EZ_EY[j];
+                float mergeDist = Math.max(1850f * rScale, (SCRATCH_EZ_EGUN[i] + SCRATCH_EZ_EGUN[j]) * 0.82f);
+                mergeDist = Math.min(3100f * rScale, mergeDist);
+                if (dx * dx + dy * dy <= mergeDist * mergeDist) {
+                    int ri = findEzRoot(i);
+                    int rj = findEzRoot(j);
+                    if (ri != rj) SCRATCH_EZ_PARENT[rj] = ri;
+                }
+            }
+        }
+
+        // 3. Aggregate raw components (if > MAX_ZONES, merge smallest tail cluster into nearest active cluster)
+        int rawClusters = 0;
+        for (int i = 0; i < DivisionModel.OtcEngagementZone.MAX_ZONES; i++) {
+            SCRATCH_EZ_SUM_EX[i] = 0f;
+            SCRATCH_EZ_SUM_EY[i] = 0f;
+            SCRATCH_EZ_SUM_EW[i] = 0f;
+            SCRATCH_EZ_SUM_FX[i] = 0f;
+            SCRATCH_EZ_SUM_FY[i] = 0f;
+            SCRATCH_EZ_SUM_FW[i] = 0f;
+            SCRATCH_EZ_BEST_ETSF[i] = 0f;
+            SCRATCH_EZ_BEST_FTSF[i] = 0f;
+        }
+        for (int i = 0; i < eCnt; i++) {
+            int root = findEzRoot(i);
+            int slot = SCRATCH_EZ_ROOT_TO_SLOT[root];
+            if (slot < 0) {
+                if (rawClusters < DivisionModel.OtcEngagementZone.MAX_ZONES) {
+                    slot = rawClusters++;
+                    SCRATCH_EZ_ROOT_TO_SLOT[root] = slot;
+                } else {
+                    // Fold overflow enemy contact into nearest existing slot
+                    float bestD2 = Float.MAX_VALUE;
+                    slot = 0;
+                    for (int s = 0; s < rawClusters; s++) {
+                        float cx = SCRATCH_EZ_SUM_EX[s] / Math.max(1f, SCRATCH_EZ_SUM_EW[s]);
+                        float cy = SCRATCH_EZ_SUM_EY[s] / Math.max(1f, SCRATCH_EZ_SUM_EW[s]);
+                        float dx = SCRATCH_EZ_EX[i] - cx;
+                        float dy = SCRATCH_EZ_EY[i] - cy;
+                        float d2 = dx * dx + dy * dy;
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            slot = s;
+                        }
+                    }
+                }
+            }
+            float w = SCRATCH_EZ_ETSF[i];
+            SCRATCH_EZ_SUM_EX[slot] += SCRATCH_EZ_EX[i] * w;
+            SCRATCH_EZ_SUM_EY[slot] += SCRATCH_EZ_EY[i] * w;
+            SCRATCH_EZ_SUM_EW[slot] += w;
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[slot];
+            ez.engagedHostileTsfNow += w;
+            ez.engagedEnemyDivCount++;
+            if (w > SCRATCH_EZ_BEST_ETSF[slot]) {
+                SCRATCH_EZ_BEST_ETSF[slot] = w;
+                ez.primaryEnemyDivision = SCRATCH_EZ_EDIV[i];
+            }
+            DivisionState ed = SCRATCH_EZ_EDIV[i];
+            float flankOpp = (ed.isWeakPoint ? 22f : 0f) + Math.max(0f, 1.0f - ed.crossfireCordonIndex) * 16f;
+            if (flankOpp > ez.exposedFlankScore) {
+                ez.exposedFlankScore = flankOpp;
+            }
+        }
+
+        // Finalize initial enemy CoG and bounding radius for each candidate cluster
+        for (int s = 0; s < rawClusters; s++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+            float ew = Math.max(1f, SCRATCH_EZ_SUM_EW[s]);
+            ez.enemyCog.set(SCRATCH_EZ_SUM_EX[s] / ew, SCRATCH_EZ_SUM_EY[s] / ew);
+            float maxR = 650f * rScale;
+            for (int i = 0; i < eCnt; i++) {
+                int root = findEzRoot(i);
+                if (SCRATCH_EZ_ROOT_TO_SLOT[root] != s) continue;
+                float dx = SCRATCH_EZ_EX[i] - ez.enemyCog.x;
+                float dy = SCRATCH_EZ_EY[i] - ez.enemyCog.y;
+                float r = (float) Math.sqrt(dx * dx + dy * dy) + Math.max(320f * rScale, SCRATCH_EZ_EDIV[i].spreadRadius + 240f * rScale);
+                if (r > maxR) maxR = r;
+            }
+            ez.radius = Math.min(2400f * rScale, maxR);
+        }
+
+        // 4. Couple Friendly + Allied divisions to clusters via physical Time-to-Action (TTA)!
+        //    A cluster becomes an active contested Engagement Zone ONLY if at least one friendly/allied division is
+        //    within a 15-second closing horizon (TTA <= 15s) or actively targeting an enemy in that cluster (no distant
+        //    uncontested FoW blips pretending to be active firefights!).
+        for (int pass = 0; pass < 2; pass++) {
+            BattleGroupState grp = (pass == 0) ? myGroup : allyGroup;
+            if (grp == null || grp.divisions.isEmpty()) continue;
+            boolean isOwn = (pass == 0);
+            for (int i = 0, n = grp.divisions.size(); i < n; i++) {
+                DivisionState d = grp.divisions.get(i);
+                if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+                boolean isCarrier = d.archetype != null && d.archetype.isCarrierArchetype();
+                float rawTsf = Math.max(0f, d.getLiveTsfPower());
+                float tsf = isCarrier ? (rawTsf * 0.45f) : rawTsf;
+
+                int bestSlot = -1;
+                float bestTta = 999f;
+                for (int s = 0; s < rawClusters; s++) {
+                    DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+                    float tta = computeDivisionTimeToActionSec(d, ez.enemyCog, ez.radius, rScale);
+                    // Bias slightly toward the cluster containing d's explicit targetEnemyDivision
+                    boolean targetsCluster = d.targetEnemyDivision != null && d.targetEnemyDivision == ez.primaryEnemyDivision;
+                    float scoreTta = targetsCluster ? Math.max(0f, tta - 2.0f) : tta;
+                    if (scoreTta < bestTta) {
+                        bestTta = scoreTta;
+                        bestSlot = s;
+                    }
+                }
+                if (bestSlot < 0) continue;
+                DivisionModel.OtcEngagementZone bestEz = myGroup.engagementZones[bestSlot];
+                float trueTta = computeDivisionTimeToActionSec(d, bestEz.enemyCog, bestEz.radius, rScale);
+
+                if (isOwn && trueTta <= 22.0f) {
+                    d.activeEngagementZoneIndex = bestSlot;
+                    d.activeEngagementZoneTtaSec = trueTta;
+                }
+
+                if (trueTta <= 3.5f) {
+                    float eff = (d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT) ? (tsf * 0.35f) : tsf;
+                    bestEz.engagedFriendlyTsfNow += eff;
+                    if (!isCarrier) {
+                        bestEz.engagedFriendlyDivCount++;
+                        SCRATCH_EZ_SUM_FX[bestSlot] += d.centroid.x * eff;
+                        SCRATCH_EZ_SUM_FY[bestSlot] += d.centroid.y * eff;
+                        SCRATCH_EZ_SUM_FW[bestSlot] += eff;
+                        if (isOwn && rawTsf > SCRATCH_EZ_BEST_FTSF[bestSlot]) {
+                            SCRATCH_EZ_BEST_FTSF[bestSlot] = rawTsf;
+                            bestEz.leadFriendlyDivision = d;
+                        }
+                    }
+                } else if (!isDivisionHeldOrUnavailableForImmediateArrival(grp, d)) {
+                    if (trueTta <= 15.0f) {
+                        bestEz.inboundFriendlyTsf15s += tsf * computeHorizon15sInboundDiscount(trueTta);
+                    }
+                    boolean isHeavyMain = !isCarrier && (d.isDurableLineAnvil()
+                            || (d.archetype != null && (d.archetype.isHeavyLineArchetype()
+                                    || d.archetype == DivisionArchetype.CRUISER_DIVISION)));
+                    if (isOwn && isHeavyMain && trueTta <= 90.0f
+                            && (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec)) {
+                        bestEz.mainBodyArrivalEtaSec = trueTta;
+                        bestEz.inboundMainBodyDivision = d;
+                    }
+                }
+            }
+        }
+
+        // Cross-cluster enemy inbound reinforcement (other enemy clusters within 4..15s of an active clash)
+        for (int s = 0; s < rawClusters; s++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+            for (int i = 0; i < eCnt; i++) {
+                int root = findEzRoot(i);
+                if (SCRATCH_EZ_ROOT_TO_SLOT[root] == s) continue;
+                DivisionState ed = SCRATCH_EZ_EDIV[i];
+                float ttaE = computeDivisionTimeToActionSec(ed, ez.enemyCog, ez.radius, rScale);
+                if (ttaE <= 15.0f) {
+                    ez.inboundHostileTsf15s += SCRATCH_EZ_ETSF[i] * computeHorizon15sInboundDiscount(Math.max(4.0f, ttaE));
+                }
+            }
+        }
+
+        // 5. Filter to genuinely contested / closing clashes, compute Clash Center, match sticky IDs, and assign clean military titles
+        List<com.fs.starfarer.api.combat.BattleObjectiveAPI> objectives = (engine != null) ? engine.getObjectives() : null;
+        int activeCount = 0;
+        for (int s = 0; s < rawClusters; s++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+            boolean contestedOrClosing = (ez.engagedFriendlyTsfNow >= 2.5f)
+                    || (ez.inboundFriendlyTsf15s >= 5.0f)
+                    || (myGroup.mainBodyContactDeveloped && ez.engagedHostileTsfNow >= 12f
+                            && ez.mainBodyArrivalEtaSec > 0f && ez.mainBodyArrivalEtaSec <= 22f);
+            if (!contestedOrClosing) {
+                ez.reset();
+                continue;
+            }
+            ez.active = true;
+            ez.lastActiveTime = now;
+
+            if (SCRATCH_EZ_SUM_FW[s] > 1f) {
+                ez.friendlyCog.set(SCRATCH_EZ_SUM_FX[s] / SCRATCH_EZ_SUM_FW[s], SCRATCH_EZ_SUM_FY[s] / SCRATCH_EZ_SUM_FW[s]);
+                // Clash center sits along the line of contact weighted slightly toward the enemy front
+                ez.center.set(ez.friendlyCog.x * 0.42f + ez.enemyCog.x * 0.58f,
+                        ez.friendlyCog.y * 0.42f + ez.enemyCog.y * 0.58f);
+                float halfSpan = 0.5f * DivisionUiWidgets.distance(ez.friendlyCog, ez.enemyCog) + 420f * rScale;
+                ez.radius = Math.min(2600f * rScale, Math.max(ez.radius, halfSpan));
+            } else {
+                ez.friendlyCog.set(frameOx, frameOy);
+                ez.center.set(ez.enemyCog);
+            }
+
+            float relX = ez.center.x - frameOx;
+            float relY = ez.center.y - frameOy;
+            ez.frameS = relX * ax + relY * ay;
+            ez.frameU = relX * px + relY * py;
+            ez.exposedEnemyFlankSide = (ez.exposedFlankScore >= 16f)
+                    ? (ez.frameU < -120f ? -1 : (ez.frameU > 120f ? 1 : 0))
+                    : 0;
+
+            // Detect Battle 2's Vanguard / Outpost Trap: light forward forces severely outgunned right now while heavy
+            // cruisers/capitals are > 10s away!
+            float immRatio = ez.getImmediateForceRatio();
+            float horRatio = ez.getHorizon15sForceRatio();
+            boolean leadIsLight = ez.leadFriendlyDivision != null
+                    && !ez.leadFriendlyDivision.isDurableLineAnvil()
+                    && (ez.leadFriendlyDivision.archetype == null
+                            || ez.leadFriendlyDivision.archetype.isFrigateArchetype()
+                            || ez.leadFriendlyDivision.archetype.isDestroyerArchetype());
+            ez.vanguardOutgunnedTrap = ez.engagedFriendlyTsfNow >= 2.5f
+                    && ez.engagedHostileTsfNow >= 16f
+                    && immRatio < 0.65f
+                    && horRatio < 0.85f
+                    && (leadIsLight || ez.mainBodyArrivalEtaSec > 10.0f);
+
+            // Match nearby objective if this fight is anchored around one
+            if (objectives != null) {
+                float bestObjD = Math.max(1350f * rScale, ez.radius * 1.05f);
+                for (int oi = 0, on = objectives.size(); oi < on; oi++) {
+                    com.fs.starfarer.api.combat.BattleObjectiveAPI obj = objectives.get(oi);
+                    if (obj == null || obj.getLocation() == null) continue;
+                    float dObj = DivisionUiWidgets.distance(ez.center, obj.getLocation());
+                    if (dObj <= bestObjD) {
+                        bestObjD = dObj;
+                        ez.anchorObjective = obj;
+                    }
+                }
+            }
+
+            // Match sticky persistentId from previous tick
+            int matchedId = 0;
+            float bestPrevD = 2200f * rScale;
+            for (int p = 0; p < prevCount; p++) {
+                if (SCRATCH_EZ_PREV_USED[p]) continue;
+                float dx = ez.center.x - SCRATCH_EZ_PREV_X[p];
+                float dy = ez.center.y - SCRATCH_EZ_PREV_Y[p];
+                float d = (float) Math.sqrt(dx * dx + dy * dy);
+                if (d <= bestPrevD) {
+                    bestPrevD = d;
+                    matchedId = SCRATCH_EZ_PREV_ID[p];
+                }
+            }
+            if (matchedId > 0) {
+                String prevTitle = "";
+                for (int p = 0; p < prevCount; p++) {
+                    if (SCRATCH_EZ_PREV_ID[p] == matchedId) {
+                        SCRATCH_EZ_PREV_USED[p] = true;
+                        prevTitle = SCRATCH_EZ_PREV_TITLE[p];
+                        break;
+                    }
+                }
+                ez.persistentId = matchedId;
+                ez.zoneTitle = prevTitle != null ? prevTitle : "";
+            } else {
+                ez.persistentId = myGroup.nextEngagementZonePersistentId++;
+                ez.zoneTitle = "";
+            }
+
+            SCRATCH_EZ_SORT_IDX[activeCount++] = s;
+        }
+
+        // Compact active zones into [0..activeCount-1] sorted port-to-starboard (frameU ascending) and assign unique titles
+        if (activeCount > 0) {
+            for (int i = 1; i < activeCount; i++) {
+                int keySlot = SCRATCH_EZ_SORT_IDX[i];
+                float keyU = myGroup.engagementZones[keySlot].frameU;
+                int j = i - 1;
+                while (j >= 0 && myGroup.engagementZones[SCRATCH_EZ_SORT_IDX[j]].frameU > keyU) {
+                    SCRATCH_EZ_SORT_IDX[j + 1] = SCRATCH_EZ_SORT_IDX[j];
+                    j--;
+                }
+                SCRATCH_EZ_SORT_IDX[j + 1] = keySlot;
+            }
+            // Remap division activeEngagementZoneIndex to compacted index if needed
+            for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+                DivisionState d = myGroup.divisions.get(i);
+                if (d == null || d.activeEngagementZoneIndex < 0) continue;
+                int oldSlot = d.activeEngagementZoneIndex;
+                int newIdx = -1;
+                for (int k = 0; k < activeCount; k++) {
+                    if (SCRATCH_EZ_SORT_IDX[k] == oldSlot) {
+                        newIdx = k;
+                        break;
+                    }
+                }
+                d.activeEngagementZoneIndex = newIdx;
+            }
+            // In-place compaction when slots had inactive gaps or reordered
+            if (activeCount < rawClusters || (activeCount > 1)) {
+                // Copy active fields via lightweight swap only if indices differ
+                // Since MAX_ZONES = 6 is tiny, assign titles directly on sorted order first, then compact active slots
+                assignEngagementZoneTitles(myGroup, SCRATCH_EZ_SORT_IDX, activeCount, rScale);
+                for (int targetIdx = 0; targetIdx < activeCount; targetIdx++) {
+                    int srcSlot = SCRATCH_EZ_SORT_IDX[targetIdx];
+                    if (srcSlot == targetIdx) continue;
+                    DivisionModel.OtcEngagementZone tmp = myGroup.engagementZones[targetIdx];
+                    myGroup.engagementZones[targetIdx] = myGroup.engagementZones[srcSlot];
+                    myGroup.engagementZones[srcSlot] = tmp;
+                    for (int m = targetIdx + 1; m < activeCount; m++) {
+                        if (SCRATCH_EZ_SORT_IDX[m] == targetIdx) {
+                            SCRATCH_EZ_SORT_IDX[m] = srcSlot;
+                        }
+                    }
+                }
+            } else {
+                assignEngagementZoneTitles(myGroup, SCRATCH_EZ_SORT_IDX, activeCount, rScale);
+            }
+        }
+        myGroup.activeEngagementZoneCount = activeCount;
+    }
+
+    private static void assignEngagementZoneTitles(
+            BattleGroupState myGroup, int[] sortedSlots, int count, float rScale) {
+        boolean usedCenter = false;
+        boolean usedPort = false;
+        boolean usedStbd = false;
+        boolean usedRear = false;
+        float flankBand = 620f * rScale;
+
+        for (int k = 0; k < count; k++) {
+            DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[sortedSlots[k]];
+            String prevSpatialTitle = ez.zoneTitle;
+            if (ez.anchorObjective != null && ez.anchorObjective.getDisplayName() != null) {
+                String objName = ez.anchorObjective.getDisplayName().trim();
+                if (!objName.isEmpty()) {
+                    ez.zoneTitle = objName.toUpperCase(java.util.Locale.ROOT);
+                    continue;
+                }
+            }
+            // Apply +/- 320u * rScale angular hysteresis so a persistent clash does not rename mid-wheel
+            if ("CENTER LINE".equals(prevSpatialTitle)
+                    && !usedCenter
+                    && ez.frameS >= -420f * rScale
+                    && Math.abs(ez.frameU) <= flankBand + 320f * rScale) {
+                ez.zoneTitle = "CENTER LINE";
+                usedCenter = true;
+                continue;
+            }
+            if ("PORT FLANK".equals(prevSpatialTitle)
+                    && !usedPort
+                    && ez.frameS >= -420f * rScale
+                    && ez.frameU < -(flankBand - 280f * rScale)) {
+                ez.zoneTitle = "PORT FLANK";
+                usedPort = true;
+                continue;
+            }
+            if ("STBD FLANK".equals(prevSpatialTitle)
+                    && !usedStbd
+                    && ez.frameS >= -420f * rScale
+                    && ez.frameU > (flankBand - 280f * rScale)) {
+                ez.zoneTitle = "STBD FLANK";
+                usedStbd = true;
+                continue;
+            }
+            if (ez.frameS < -420f * rScale && !usedRear) {
+                ez.zoneTitle = "REAR SECTOR";
+                usedRear = true;
+            } else if (count == 1 && Math.abs(ez.frameU) <= flankBand * 1.35f) {
+                ez.zoneTitle = "CENTER LINE";
+                usedCenter = true;
+            } else if (ez.frameU < -flankBand) {
+                if (!usedPort) {
+                    ez.zoneTitle = "PORT FLANK";
+                    usedPort = true;
+                } else {
+                    ez.zoneTitle = "OUTER PORT FLANK";
+                }
+            } else if (ez.frameU > flankBand) {
+                if (!usedStbd) {
+                    ez.zoneTitle = "STBD FLANK";
+                    usedStbd = true;
+                } else {
+                    ez.zoneTitle = "OUTER STBD FLANK";
+                }
+            } else if (!usedCenter) {
+                ez.zoneTitle = "CENTER LINE";
+                usedCenter = true;
+            } else if (ez.frameU < 0f && !usedPort) {
+                ez.zoneTitle = "PORT FLANK";
+                usedPort = true;
+            } else if (!usedStbd) {
+                ez.zoneTitle = "STBD FLANK";
+                usedStbd = true;
+            } else {
+                ez.zoneTitle = "SECTOR " + (k + 1);
+            }
+        }
+    }
+
+    /**
+     * Exact Starsector combat Fog-of-War vision circle radius for a ship ({@code sightRadiusMod.computeEffective(3000f)}).
+     */
+    public static float computeEffectiveShipVisionRadius(ShipAPI ship) {
+        final float baseVisionRadius = 3000.0f;
+        if (ship == null) return baseVisionRadius;
+        com.fs.starfarer.api.combat.MutableShipStatsAPI stats = ship.getMutableStats();
+        if (stats == null || stats.getSightRadiusMod() == null) return baseVisionRadius;
+        float eff = stats.getSightRadiusMod().computeEffective(baseVisionRadius);
+        return (Float.isNaN(eff) || Float.isInfinite(eff) || eff <= 50f) ? baseVisionRadius : eff;
+    }
+
+    /**
+     * Returns true only when at least one FoW-visible live hull of {@code enemyDiv} sits inside the actual combat
+     * vision circle of a friendly surface forward-screen / scouting ship (excluding carrier recon strike craft,
+     * captured objective pads, or distant flank ships outside the scouts' own vision circles).
+     */
+    public static boolean isEnemyInsideForwardScoutVisionCircle(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            DivisionState enemyDiv,
+            float now) {
+        if (myGroup == null || enemyDiv == null || myGroup.divisions.isEmpty() || enemyDiv.members.isEmpty()) {
+            return false;
+        }
+        FogOfWarAPI fog = (engine != null) ? engine.getFogOfWar(myGroup.side) : null;
+        for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+            DivisionState d = myGroup.divisions.get(i);
+            if (d == null || !d.isCombatEffective() || d == myGroup.mainEffortDivision) continue;
+            if (d.archetype != null && (d.archetype.isCarrierArchetype()
+                    || d.archetype.isMissileArchetype()
+                    || d.archetype == DivisionArchetype.SERVICE_GROUP)) {
+                continue;
+            }
+            DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
+            boolean isForwardScoutOrScreen = dMis == DivisionMissionType.SCOUTING
+                    || dMis == DivisionMissionType.SCREEN
+                    || d.lineStation == PermanentDivisionManager.LineStation.VAN;
+            if (!isForwardScoutOrScreen) continue;
+            List<ShipAPI> scouts = d.members;
+            for (int si = 0, sn = scouts.size(); si < sn; si++) {
+                ShipAPI sc = scouts.get(si);
+                if (sc == null || !sc.isAlive() || sc.isHulk() || sc.isFighter()) continue;
+                Vector2f sLoc = sc.getLocation();
+                if (sLoc == null) continue;
+                float visR = computeEffectiveShipVisionRadius(sc);
+                float visRSq = visR * visR;
+                for (int ei = 0, en = enemyDiv.members.size(); ei < en; ei++) {
+                    ShipAPI es = enemyDiv.members.get(ei);
+                    if (es == null || !es.isAlive() || es.isHulk() || es.isFighter()) continue;
+                    if (fog != null && !fog.isVisible(es)) continue;
+                    Vector2f eLoc = es.getLocation();
+                    if (eLoc == null) continue;
+                    float dx = eLoc.x - sLoc.x;
+                    float dy = eLoc.y - sLoc.y;
+                    if (dx * dx + dy * dy <= visRSq) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static void extractBattleZoneLobeFromField(
@@ -3446,6 +4160,8 @@ public class OtcAI {
         // If this side's OTC is disabled due to flagship destruction (120s for overall commander, 30s for lower/no station),
         // suspend OTC phase changes, battle-plan retasking, and independent fleet signals until command is restored.
         if (DivisionOtcCommandManager.isOtcDisabled(myGroup, now)) {
+            // Spec 01 C2-INV-02: no planner runs during the blackout, so the strike plan must lapse on its own clock.
+            OtcBattlePlanner.retireStrikePlanDuringOtcDisruption(engine, myGroup, now);
             return;
         }
         if (myGroup.otcDisabledWarningActive) {

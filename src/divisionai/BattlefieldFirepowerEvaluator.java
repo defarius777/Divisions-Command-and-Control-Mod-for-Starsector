@@ -931,23 +931,41 @@ public class BattlefieldFirepowerEvaluator {
     private static final float[] SCRATCH_RAW_ALPHA_RANGE = new float[NUM_SECTORS];
 
     private static int lastRoseUpdateShipCount = -1;
+    private static int lastRoseNonFighterFingerprint = 0;
     private static final Vector2f SCRATCH_EVAL_SQ_CENTROID = new Vector2f();
+
+    private static int computeNonFighterRoseRosterFingerprint(List<ShipAPI> ships) {
+        if (ships == null || ships.isEmpty()) return 0;
+        int fp = 1;
+        int count = 0;
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI s = ships.get(i);
+            if (s == null || s.isFighter() || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
+            fp = 31 * fp + System.identityHashCode(s);
+            count++;
+        }
+        return (fp * 31) ^ count;
+    }
 
     public static boolean hasAnyMissingEligibleShipRose(CombatEngineAPI engine) {
         if (engine == null) return false;
         List<ShipAPI> ships = engine.getShips();
         if (ships == null || ships.isEmpty()) return false;
-        if (engine == lastRoseUpdateEngine && !rosesByShipId.isEmpty() && ships.size() == lastRoseUpdateShipCount) {
+        int nonFighterFp = computeNonFighterRoseRosterFingerprint(ships);
+        if (engine == lastRoseUpdateEngine && !rosesByShipId.isEmpty() && nonFighterFp == lastRoseNonFighterFingerprint) {
             return false;
         }
         for (int i = 0, n = ships.size(); i < n; i++) {
             ShipAPI ship = ships.get(i);
-            if (!isEligibleFirepowerUnit(ship)) continue;
+            // Fighter squadron leader roses refresh automatically on the 0.10s TSFC cadence; ignore mid-frame fighter
+            // launches/deaths here so flak dogfights never force full OpenGL Warroom rose rebuilds.
+            if (ship == null || ship.isFighter() || !isEligibleFirepowerUnit(ship)) continue;
             String id = ship.getId();
             if (id != null && !rosesByShipId.containsKey(id)) {
                 return true;
             }
         }
+        lastRoseNonFighterFingerprint = nonFighterFp;
         lastRoseUpdateShipCount = ships.size();
         return false;
     }
@@ -961,6 +979,7 @@ public class BattlefieldFirepowerEvaluator {
         if (lastRoseUpdateEngine != null && lastRoseUpdateEngine != engine) {
             rosesByShipId.clear();
             lastRoseUpdateShipCount = -1;
+            lastRoseNonFighterFingerprint = 0;
             battleMaxShipSustainedPeak = 220f;
             battleMaxShipShortDotPeak = 300f;
             battleMaxShipAlphaPeak = 480f;
@@ -972,6 +991,7 @@ public class BattlefieldFirepowerEvaluator {
         List<ShipAPI> ships = engine.getShips();
         if (ships != null && !ships.isEmpty()) {
             lastRoseUpdateShipCount = ships.size();
+            lastRoseNonFighterFingerprint = computeNonFighterRoseRosterFingerprint(ships);
             for (int i = 0, n = ships.size(); i < n; i++) {
                 ShipAPI ship = ships.get(i);
                 if (!isEligibleFirepowerUnit(ship)) continue;

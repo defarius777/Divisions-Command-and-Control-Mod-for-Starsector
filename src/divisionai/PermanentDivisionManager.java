@@ -5590,6 +5590,8 @@ public class PermanentDivisionManager {
             ShipVariantAPI variant = m.getVariant();
             if (variant == null) continue;
 
+            List<float[]> pureAntiShipGunWeights = new ArrayList<>();
+            float pureAntiShipGunWeightSum = 0f;
             List<float[]> directGunWeights = new ArrayList<>();
             float directGunWeightSum = 0f;
             List<float[]> missileWeights = new ArrayList<>();
@@ -5603,6 +5605,10 @@ public class PermanentDivisionManager {
                 boolean pdOnly = hints != null && (hints.contains(AIHints.PD_ONLY)
                         || (hints.contains(AIHints.PD) && !hints.contains(AIHints.ANTI_FTR) && wSpec.getMaxRange() <= 550f));
                 if (pdOnly) continue;
+                boolean hasAnyPdHint = hints != null
+                        && (hints.contains(AIHints.PD)
+                                || hints.contains(AIHints.PD_ALSO)
+                                || hints.contains(AIHints.PD_ONLY));
 
                 float baseRange = wSpec.getMaxRange();
                 if (baseRange <= 0f) continue;
@@ -5632,19 +5638,26 @@ public class PermanentDivisionManager {
                 } else {
                     directGunWeights.add(new float[]{effectiveRange, opWt});
                     directGunWeightSum += opWt;
+                    if (!hasAnyPdHint) {
+                        pureAntiShipGunWeights.add(new float[]{effectiveRange, opWt});
+                        pureAntiShipGunWeightSum += opWt;
+                    }
                 }
             }
 
+            List<float[]> bearingPool = !pureAntiShipGunWeights.isEmpty() ? pureAntiShipGunWeights : directGunWeights;
+            float bearingPoolSum = !pureAntiShipGunWeights.isEmpty() ? pureAntiShipGunWeightSum : directGunWeightSum;
+
             float shipRefRange = 0f;
-            if (!directGunWeights.isEmpty() && (!isMissileArchetype || missileWeightSum < directGunWeightSum * 0.62f)) {
-                shipRefRange = computeOpWeightedRangePercentile(directGunWeights, directGunWeightSum, MATCH_GUNS_BEARING_PERCENTILE);
+            if (!bearingPool.isEmpty() && (!isMissileArchetype || missileWeightSum < directGunWeightSum * 0.62f)) {
+                shipRefRange = computeOpWeightedRangePercentile(bearingPool, bearingPoolSum, MATCH_GUNS_BEARING_PERCENTILE);
             } else if (!missileWeights.isEmpty()) {
                 float mslP70 = computeOpWeightedP70Range(missileWeights, missileWeightSum);
                 float mslCap = 1650f * Math.max(CombatPhysicsProfile.getGlobalWeaponRangeScale(),
                         mslP70 > 2000f ? Math.min(4f, mslP70 / 1500f) : 1f);
                 shipRefRange = Math.max(980f, Math.min(mslCap, mslP70));
-            } else if (!directGunWeights.isEmpty()) {
-                shipRefRange = computeOpWeightedRangePercentile(directGunWeights, directGunWeightSum, MATCH_GUNS_BEARING_PERCENTILE);
+            } else if (!bearingPool.isEmpty()) {
+                shipRefRange = computeOpWeightedRangePercentile(bearingPool, bearingPoolSum, MATCH_GUNS_BEARING_PERCENTILE);
             }
 
             if (shipRefRange > 0f) {
