@@ -156,6 +156,7 @@ public class DivisionAITestSuite {
         testJsonExternalizedNomenclatureAndSubmodOverrides();
         testOpeningFleetFormationCruiseBearingHoldAndStrafeConn();
         testDeconflictedPassingLanesReliefRotationEscapeHelmAndNonSuicidalChase();
+        testDivisionTuningRegistryAndHarnessOnlyWrites();
         testZeroReflectionInCompiledJar();
 
         File replayOut = new File("build/sim_replay.html");
@@ -3753,7 +3754,8 @@ public class DivisionAITestSuite {
         divisionai.DivisionCombatLog.simLogSink = null;
         boolean summaryCachedDpOk = !chaseSink.isEmpty()
                 && chaseSink.get(0).contains("survDP=80, lostDP=0, retDP=0")
-                && chaseSink.get(0).contains("survDP=40, lostDP=20, retDP=0");
+                && chaseSink.get(0).contains("survDP=40, lostDP=20, retDP=0")
+                && chaseSink.get(0).contains(" tuning=" + divisionai.DivisionTuning.TUNING_ID);
 
         check(gauntletAnchorSticky && fiveShipSingleOutlierStays && chaseSignalDeduped && summaryCachedDpOk,
                 "Gauntlet rally hysteresis, 4+ ship single-outlier retention, General Chase radio dedup & cached DP summary verified",
@@ -3773,6 +3775,139 @@ public class DivisionAITestSuite {
                 "UI/UX Testing Harness passes all layout, succinctness, and button-width audits",
                 "checksPassed=" + uiRes.checksPassed + ", checksFailed=" + uiRes.checksFailed
                         + ", preview=" + uiPreviewOut.getPath());
+    }
+
+    /**
+     * Spec 05 DST-INV-01 / DST-INV-08: the DivisionTuning value table.
+     *  1. Registry: every id round-trips through set / setAt / getAt, authority-split ids hold one entry per
+     *     OtcAuthority, unknown ids and out-of-range indexes are refused, and the defaults are restored afterwards.
+     *  2. Harness-only writes: no class in DivisionAI.jar except DivisionTuning references set / setAt / setTuningId.
+     *  3. Zero DP/FP: DivisionTuning references none of the Deployment Point / Fleet Point getters.
+     */
+    private static void testDivisionTuningRegistryAndHarnessOnlyWrites() throws Exception {
+        System.out.println("\n--- Spec 05 DST-INV-01/08: DivisionTuning Registry & Harness-Only Writes ---");
+        String[] ids = divisionai.DivisionTuning.IDS;
+        int authorityCount = divisionai.PermanentDivisionManager.OtcAuthority.values().length;
+        boolean registryOk = authorityCount == divisionai.DivisionTuning.AUTHORITY_COUNT
+                && new java.util.HashSet<>(java.util.Arrays.asList(ids)).size() == ids.length;
+        int splitIds = 0;
+        StringBuilder registryErrors = new StringBuilder();
+        for (String id : ids) {
+            int n = divisionai.DivisionTuning.size(id);
+            if (n != 1 && n != authorityCount) {
+                registryErrors.append(id).append(":size=").append(n).append(' ');
+                registryOk = false;
+                continue;
+            }
+            if (n > 1) splitIds++;
+            float[] original = new float[n];
+            for (int i = 0; i < n; i++) original[i] = divisionai.DivisionTuning.getAt(id, i);
+            boolean ok = divisionai.DivisionTuning.set(id, 0.123f);
+            for (int i = 0; i < n; i++) ok &= divisionai.DivisionTuning.getAt(id, i) == 0.123f;
+            ok &= divisionai.DivisionTuning.setAt(id, n - 1, 0.456f)
+                    && divisionai.DivisionTuning.getAt(id, n - 1) == 0.456f
+                    && (n == 1 || divisionai.DivisionTuning.getAt(id, 0) == 0.123f);
+            ok &= !divisionai.DivisionTuning.setAt(id, n, 0.789f) && !divisionai.DivisionTuning.setAt(id, -1, 0.789f);
+            for (int i = 0; i < n; i++) divisionai.DivisionTuning.setAt(id, i, original[i]);
+            for (int i = 0; i < n; i++) ok &= divisionai.DivisionTuning.getAt(id, i) == original[i];
+            if (!ok) {
+                registryErrors.append(id).append(":roundtrip ");
+                registryOk = false;
+            }
+        }
+        registryOk &= !divisionai.DivisionTuning.set("noSuchTuningId", 1f)
+                && divisionai.DivisionTuning.size("noSuchTuningId") == 0
+                && !divisionai.DivisionTuning.set(null, 1f)
+                && divisionai.DivisionTuning.authorityIndex(null) == 0;
+
+        java.util.Set<String> writers = new java.util.HashSet<>(java.util.Arrays.asList("set", "setAt", "setTuningId"));
+        java.util.Set<String> dpFp = new java.util.HashSet<>(java.util.Arrays.asList(
+                "getDeploymentPointsCost", "getUnmodifiedDeploymentPointsCost", "getDeployCost",
+                "getFleetPoints", "getFleetPointCost"));
+        List<String> writerRefs = new ArrayList<>();
+        List<String> dpFpRefs = new ArrayList<>();
+        int scannedClasses = scanJarMethodRefs(new File("mod/jars/DivisionAI.jar"), (entry, owner, name) -> {
+            if ("divisionai/DivisionTuning".equals(owner) && writers.contains(name)
+                    && !"divisionai/DivisionTuning.class".equals(entry)) {
+                writerRefs.add(entry + "->" + name);
+            }
+            if ("divisionai/DivisionTuning.class".equals(entry) && dpFp.contains(name)) {
+                dpFpRefs.add(owner + "." + name);
+            }
+        });
+        boolean writeGuardOk = scannedClasses > 0 && writerRefs.isEmpty() && dpFpRefs.isEmpty();
+
+        check(registryOk && writeGuardOk,
+                "DivisionTuning registry round-trips, authority splits match OtcAuthority, writes are harness-only, zero DP/FP",
+                String.format(Locale.ROOT, "ids=%d, authoritySplit=%d, tuningId=%s, scannedClasses=%d, foreignWriters=%s, dpFp=%s%s",
+                        ids.length, splitIds, divisionai.DivisionTuning.TUNING_ID, scannedClasses, writerRefs, dpFpRefs,
+                        registryErrors.length() > 0 ? ", errors=" + registryErrors : ""));
+    }
+
+    private interface MethodRefVisitor {
+        void visit(String entryName, String ownerInternalName, String methodName);
+    }
+
+    /** Visits every Methodref / InterfaceMethodref in every class of the jar; returns the number of classes scanned. */
+    private static int scanJarMethodRefs(File jar, MethodRefVisitor visitor) throws Exception {
+        if (jar == null || !jar.isFile()) return 0;
+        int scanned = 0;
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(jar)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                java.util.zip.ZipEntry ze = en.nextElement();
+                if (!ze.getName().endsWith(".class")) continue;
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(zf.getInputStream(ze).readAllBytes());
+                if (buf.getInt() != 0xCAFEBABE) continue;
+                buf.getShort();
+                buf.getShort();
+                int cpCount = buf.getShort() & 0xFFFF;
+                int[] tags = new int[cpCount];
+                String[] utf8 = new String[cpCount];
+                int[] refA = new int[cpCount];
+                int[] refB = new int[cpCount];
+                for (int i = 1; i < cpCount; i++) {
+                    int tag = buf.get() & 0xFF;
+                    tags[i] = tag;
+                    switch (tag) {
+                        case 1: {
+                            byte[] s = new byte[buf.getShort() & 0xFFFF];
+                            buf.get(s);
+                            utf8[i] = new String(s, java.nio.charset.StandardCharsets.UTF_8);
+                            break;
+                        }
+                        case 7: case 8: case 16: case 19: case 20:
+                            refA[i] = buf.getShort() & 0xFFFF;
+                            break;
+                        case 9: case 10: case 11: case 12: case 17: case 18:
+                            refA[i] = buf.getShort() & 0xFFFF;
+                            refB[i] = buf.getShort() & 0xFFFF;
+                            break;
+                        case 15:
+                            buf.get();
+                            buf.getShort();
+                            break;
+                        case 3: case 4:
+                            buf.getInt();
+                            break;
+                        case 5: case 6:
+                            buf.getLong();
+                            i++;
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                scanned++;
+                for (int i = 1; i < cpCount; i++) {
+                    if (tags[i] != 10 && tags[i] != 11) continue;
+                    String owner = utf8[refA[refA[i]]];
+                    String name = utf8[refA[refB[i]]];
+                    visitor.visit(ze.getName(), owner, name);
+                }
+            }
+        }
+        return scanned;
     }
 
     /**

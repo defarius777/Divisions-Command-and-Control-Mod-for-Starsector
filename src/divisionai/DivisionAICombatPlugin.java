@@ -2029,11 +2029,12 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
             String line = String.format(
                     java.util.Locale.ROOT,
-                    "[DivisionAI] BATTLE SUMMARY: outcome=%s duration=%.1fs | Player(divs=%d, auth=%s, conduct=%s, conv=%b, form=%s, survDP=%.0f, lostDP=%.0f, retDP=%.0f) vs Enemy(faction=%s, divs=%d, survDP=%.0f, lostDP=%.0f, retDP=%.0f)%s",
+                    "[DivisionAI] BATTLE SUMMARY: outcome=%s duration=%.1fs | Player(divs=%d, auth=%s, conduct=%s, conv=%b, form=%s, survDP=%.0f, lostDP=%.0f, retDP=%.0f) vs Enemy(faction=%s, divs=%d, survDP=%.0f, lostDP=%.0f, retDP=%.0f) tuning=%s%s",
                     outcome,
                     duration,
                     pDivs, pAuth, pConduct, pConv, pForm, pDeployedDp, pDestroyedDp, pRetreatedDp,
                     eFaction, eDivs, eDeployedDp, eDestroyedDp, eRetreatedDp,
+                    DivisionTuning.TUNING_ID,
                     extraSuffix != null ? extraSuffix : "");
             if (DivisionAISettings.isDebugLoggingEnabled()) {
                 LOG.info(line);

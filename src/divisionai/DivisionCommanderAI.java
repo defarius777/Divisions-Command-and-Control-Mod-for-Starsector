@@ -1069,7 +1069,7 @@ public class DivisionCommanderAI {
 
     /** Requires actual flux buildup (or critical damage under heavy local overmatch / L-U crossfire cordon) so fresh divisions never retreat. */
     public static boolean isUnderHighFluxPressure(DivisionState div, BattleGroupState myGroup) {
-        boolean inCrossfireCordon = div.crossfireCordonIndex >= 0.36f && div.localEnemyStrength >= 10f;
+        boolean inCrossfireCordon = div.crossfireCordonIndex >= DivisionTuning.crossfireCordonEntry && div.localEnemyStrength >= 10f;
         boolean isLoneFrigateDiv = (div.getAliveMembers().size() == 1)
                 && (div.getLiveTsfPower() <= 10f
                 || (div.archetype != null && div.archetype.isFrigateArchetype()));
@@ -1104,8 +1104,8 @@ public class DivisionCommanderAI {
             if (m == null || !m.isAlive() || m.isHulk()) continue;
             if (aiAliveCount >= 1 && OtcAI.isPlayerManuallyPiloting(refEng, m)) continue;
             boolean overloaded = m.getFluxTracker() != null && m.getFluxTracker().isOverloadedOrVenting();
-            boolean highFluxOrLowHull = m.getFluxLevel() >= 0.66f
-                    || (m.getHullLevel() < 0.58f && m.getFluxLevel() >= 0.40f);
+            boolean highFluxOrLowHull = m.getFluxLevel() >= DivisionTuning.memberHighFlux
+                    || (m.getHullLevel() < DivisionTuning.memberLowHull && m.getFluxLevel() >= DivisionTuning.memberLowHullFlux);
             boolean ramRecoveringUnderFire = false;
             ShipSystemCoordinator.ShipSkillProfile sp = ShipSystemCoordinator.getSkillProfile(m);
             if (sp.isDesignedToRam && m.getSystem() != null && !m.getSystem().isActive() && !m.getSystem().isChargeup()) {
@@ -1124,8 +1124,9 @@ public class DivisionCommanderAI {
         }
         boolean multiShipExtractionNeeded = div.localEnemyStrength >= 10f
                 && ((alive.size() >= 2 && endangeredMemberCount >= 2 && endangeredMemberCount * 2 >= alive.size()
-                && div.avgFluxLevel >= 0.48f
-                && (div.localForceRatio < 0.85f || inCrossfireCordon || div.avgFluxLevel >= 0.56f))
+                && div.avgFluxLevel >= DivisionTuning.multiShipExtractionFlux
+                && (div.localForceRatio < DivisionTuning.multiShipExtractionForceRatio || inCrossfireCordon
+                || div.avgFluxLevel >= DivisionTuning.multiShipExtractionHighFlux))
                 || (postRamExposedCount >= 2 && div.avgFluxLevel >= 0.46f
                 && (div.localForceRatio < 0.78f || inCrossfireCordon || div.avgFluxLevel >= 0.52f)));
 
@@ -1147,7 +1148,7 @@ public class DivisionCommanderAI {
                 && !isHeavyLineDiv
                 && div != myGroup.mainEffortDivision;
         float effFluxThreshold = Math.max(
-                skirmishWithdrawDiscipline ? 0.54f : 0.64f,
+                skirmishWithdrawDiscipline ? DivisionTuning.haulEntryFluxFloorSkirmish : DivisionTuning.haulEntryFluxFloor,
                 div.commander.rotationFluxThreshold - (skirmishWithdrawDiscipline ? 0.10f : 0f));
         boolean skirmishSalvoSpentUnderFire = skirmishWithdrawDiscipline
                 && div.localEnemyStrength >= 10f
@@ -1935,29 +1936,34 @@ public class DivisionCommanderAI {
         // 2. High flux / damaged division -> Rotate to reserve behind a friendly division
         // Hold HAUL_OUT_TO_VENT until BOTH average flux and the most fluxed ship (e.g. a second Hammerhead)
         // have vented down to safe levels when in an L/U crossfire pocket, preventing premature re-entry!
+        // Spec 05 DST-INV-02 (G1b): hold & release values live in DivisionTuning; authority-split ones use authIdx.
+        int authIdx = DivisionTuning.authorityIndex(myGroup);
         boolean frontRankReadyToReengage = div.inDoubleLineRelief
-                && div.crossfireCordonIndex < 0.30f
-                && div.avgFluxLevel < 0.48f;
+                && div.crossfireCordonIndex < DivisionTuning.frontRankReengageCordon
+                && div.avgFluxLevel < DivisionTuning.frontRankReengageFlux;
         // Spec 01 C2-INV-04 & C2-INV-25: Release HAUL_OUT_TO_VENT once flux drops below 42% if locally overmatching (>= 1.35x),
         // while holding a minimum 3.2s rotation commitment in contested non-relief fights (localForceRatio < 1.30x, avgFlux >= 34%)
         // so 1-2% flux ticks never oscillate HAUL_OUT_TO_VENT <-> TRADE_SPACE_FOR_TIME at 0.5s cadence.
         boolean minVentDwellActive = prevIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                 && !frontRankReadyToReengage
-                && div.localForceRatio < 1.30f
+                && div.localForceRatio < DivisionTuning.ventDwellMaxForceRatio
                 && div.lastIntentChangeTime > 0f
-                && (now - div.lastIntentChangeTime) < 3.2f
-                && div.avgFluxLevel >= 0.34f;
+                && (now - div.lastIntentChangeTime) < DivisionTuning.ventDwellSeconds
+                && div.avgFluxLevel >= DivisionTuning.ventDwellMinFlux;
         boolean winningLocalRelease = !minVentDwellActive
-                && div.avgFluxLevel < 0.42f
-                && div.maxMemberFluxLevel < 0.56f
-                && div.localForceRatio >= 1.35f;
+                && div.avgFluxLevel < DivisionTuning.releaseAvgFlux[authIdx]
+                && div.maxMemberFluxLevel < DivisionTuning.releaseMaxMemberFlux[authIdx]
+                && div.localForceRatio >= DivisionTuning.releaseForceRatio[authIdx];
         boolean stillRotating = prevIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                 && (minVentDwellActive
                 || (!frontRankReadyToReengage
                 && !winningLocalRelease
-                && (div.avgFluxLevel >= div.commander.rotationFluxThreshold * 0.52f
-                || (div.avgFluxLevel >= 0.22f && div.maxMemberFluxLevel >= 0.48f && div.crossfireCordonIndex >= 0.34f)
-                || (div.crossfireCordonIndex >= 0.40f && div.avgFluxLevel >= 0.30f))));
+                && (div.avgFluxLevel >= div.commander.rotationFluxThreshold * DivisionTuning.haulHoldRotationMult[authIdx]
+                || (div.avgFluxLevel >= DivisionTuning.haulHoldCordonAvgFlux
+                && div.maxMemberFluxLevel >= DivisionTuning.haulHoldCordonMaxFlux
+                && div.crossfireCordonIndex >= DivisionTuning.haulHoldCordonIndex)
+                || (div.crossfireCordonIndex >= DivisionTuning.haulHoldDeepCordonIndex
+                && div.avgFluxLevel >= DivisionTuning.haulHoldDeepCordonAvgFlux))));
         boolean fightingRetirementVent = (myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT && div.avgFluxLevel >= 0.32f);
         if (isUnderHighFluxPressure(div, myGroup) || stillRotating || fightingRetirementVent) {
             // Low-flux overmatch guard: if the division has almost no flux (< 28% avg and < 52% max) outside a fleet-wide
@@ -1965,8 +1971,8 @@ public class DivisionCommanderAI {
             // in and out of HAUL_OUT_TO_VENT at 6%-25% flux.
             if (!fightingRetirementVent
                     && !stillRotating
-                    && div.avgFluxLevel < 0.28f
-                    && div.maxMemberFluxLevel < 0.52f) {
+                    && div.avgFluxLevel < DivisionTuning.lowFluxGuardAvgFlux
+                    && div.maxMemberFluxLevel < DivisionTuning.lowFluxGuardMaxFlux) {
                 if (nearestEnemyDiv != null && nearestEnemyDiv.isCombatEffective()) {
                     div.targetEnemyDivision = nearestEnemyDiv;
                     BattlefieldFirepowerEvaluator.computeTradeSpaceForTimeOffset(
