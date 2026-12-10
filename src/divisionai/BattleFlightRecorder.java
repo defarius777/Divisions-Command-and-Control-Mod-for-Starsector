@@ -1014,7 +1014,7 @@ public final class BattleFlightRecorder {
         shipDp[idx] = Math.max(1f, dp);
         shipMaxHp[idx] = Math.max(1f, s.getMaxHitpoints());
         shipMaxFlux[idx] = Math.max(1f, s.getMaxFlux());
-        shipMaxSpeed[idx] = Math.max(1f, s.getMaxSpeed());
+        shipMaxSpeed[idx] = Math.max(1f, ShipCaptainAI.resolveUngovernedMaxSpeed(s));
         shipColRad[idx] = Math.max(20f, s.getCollisionRadius());
 
         float maxGunR = computePrimaryWeaponRange(s);

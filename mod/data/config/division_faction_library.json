@@ -1,11 +1,710 @@
 {
   "#_comment_overview": "Submod-friendly Faction & Fleet-Role Library for Divisions: Command and Control (division_ai). Automatically merged across all enabled mods via Global.getSettings().getMergedJSONForMod('data/config/division_faction_library.json', 'division_ai').",
+  "#_comment_nomenclature": "ALL Nomenclatures are exposed here for players and submodders: 'namingPresets' (player-selectable presets in the Fleet Nomenclature tab AND NPC faction basePresets; add your own custom preset IDs with 'playerSelectable': true and they appear automatically in-game!), 'convergenceOrigins' (synthetic/AI OTC header 'prefix' + 'jitterWord' pairs), 'culturalPools' (phoneticCallsigns, pirateIndieUnitNouns, perseanUnitNouns, shortRoleWords), 'specialNomenclatures' (postAiWar, derelict, threat frame templates & unit/type tables, abyssal), and per-faction 'otcTitle', 'commanderOtcTitlePattern' (supports {commander}), 'otcTitleApplyToAliases', 'convergenceOrigin', 'convergencePrefix', 'convergenceJitterWord', 'voidstrikeTerm', 'basePreset', 'warFleetPrefixes', and role prefixes inside 'factions'.",
   "#_comment_organization_ratings": "Supported organizationRating values: 'none' (0% of ships in a division), 'low' (25%), 'average' (50%), 'high' (80% - default fallback for any faction not listed here), 'very_high' (90%), 'perfect' (100%).",
   "#_comment_fleet_roles": "Non-war fleets adapt both their organization rating (via patrolOrganizationRating, merchantOrganizationRating, smugglerOrganizationRating, scavengerOrganizationRating) and their nomenclature (via merchantFleetPrefixes / merchantConvoyNouns / merchantEscortNouns, smugglerFleetPrefixes, scavengerFleetPrefixes). Merchant fleets never call their merchant divisions 'Service Groups'.",
   "#_comment_division_schemes": "Doctrinal division-organization flags: separatesBattlecarriers (if false, e.g. Hegemony/XIV/Iron Shell/Luddic Church, capital battlecarriers like the Legion stay inside Battleship Divisions on the line of battle), separatesBattlecruisers, separatesStrikeScreen (Strike Destroyer / Strike Frigate split), separatesPhaseSpecialists (Phase Cruiser / Missile Phase split), plus optional per-cell autoAssignSchemes overrides (e.g. {'BATTLECARRIER:BATTLESHIP': false}).",
   "#_comment_submod_api": "Submodders can either place a partial data/config/division_faction_library.json in their own mod or call divisionai.FactionLibrary.registerFaction(factionId, attributes) / FactionLibrary.getOrCreateFaction(factionId) in Java.",
   "defaultOrganizationRating": "high",
   "defaultVoidstrikeTerm": "Space Strike",
+  "namingPresets": {
+    "NAVAL_STANDARD": {
+      "displayName": "Naval Standard",
+      "summary": "Battle Div, Carrier Div, Line Cruiser Div, Destroyer Div, Frigate Div.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ARABIC",
+      "defaultOtcTitle": "Fleet Command",
+      "defaultVoidstrikeTerm": "Voidstrike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Battle Div",
+        "BATTLECRUISER_DIVISION": "Battlecruiser Div",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Battleship Div",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Div",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Div",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Div",
+        "FLEET_CARRIER_DIVISION": "Carrier Div",
+        "LIGHT_CARRIER_DIVISION": "Carrier Div",
+        "ESCORT_CARRIER_DIVISION": "Carrier Div",
+        "CARRIER_GROUP": "Carrier Group",
+        "CRUISER_DIVISION": "Line Cruiser Div",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Div",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Div",
+        "PHASE_CRUISER_DIVISION": "Phase Cruiser Div",
+        "DESTROYER_DIVISION": "Destroyer Div",
+        "STRIKE_DESTROYER_DIVISION": "Strike Destroyer Div",
+        "MISSILE_DESTROYER_DIVISION": "Missile Destroyer Div",
+        "FRIGATE_DIVISION": "Frigate Div",
+        "STRIKE_FRIGATE_DIVISION": "Strike Frigate Div",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Div",
+        "PHASE_DIVISION": "Phase Div",
+        "MISSILE_PHASE_DIVISION": "Missile Phase Div",
+        "SERVICE_GROUP": "Service Group",
+        "FORCE_DIVISION": "Force"
+      }
+    },
+    "CLASSIC_NAVAL": {
+      "displayName": "Detailed Naval",
+      "summary": "Battleship Div, Fleet/Light/Escort Carrier Div, Strike Cruiser Div.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ARABIC",
+      "defaultOtcTitle": "Flag Command",
+      "defaultVoidstrikeTerm": "Space Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Battleship Div",
+        "BATTLECRUISER_DIVISION": "Battlecruiser Div",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Battleship Div",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Div",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Div",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Div",
+        "FLEET_CARRIER_DIVISION": "Fleet Carrier Div",
+        "LIGHT_CARRIER_DIVISION": "Light Carrier Div",
+        "ESCORT_CARRIER_DIVISION": "Escort Carrier Div",
+        "CARRIER_GROUP": "Carrier Group",
+        "CRUISER_DIVISION": "Line Cruiser Div",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Div",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Div",
+        "PHASE_CRUISER_DIVISION": "Phase Cruiser Div",
+        "DESTROYER_DIVISION": "Destroyer Div",
+        "STRIKE_DESTROYER_DIVISION": "Strike Destroyer Div",
+        "MISSILE_DESTROYER_DIVISION": "Missile Destroyer Div",
+        "FRIGATE_DIVISION": "Frigate Div",
+        "STRIKE_FRIGATE_DIVISION": "Strike Frigate Div",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Div",
+        "PHASE_DIVISION": "Phase Div",
+        "MISSILE_PHASE_DIVISION": "Missile Phase Div",
+        "SERVICE_GROUP": "Service Group",
+        "FORCE_DIVISION": "Force"
+      }
+    },
+    "DOMAIN_ARMADA": {
+      "displayName": "Domain / Hegemony Armada",
+      "summary": "Battle Line, Carrier Wing, Cruiser Squadron, Destroyer Flotilla, Picket.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ROMAN",
+      "defaultOtcTitle": "Armada Command",
+      "defaultVoidstrikeTerm": "Space Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Battle Line",
+        "BATTLECRUISER_DIVISION": "Battlecruiser Squadron",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Battle Line",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Line",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Squadron",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Flotilla",
+        "FLEET_CARRIER_DIVISION": "Fleet Carrier Wing",
+        "LIGHT_CARRIER_DIVISION": "Light Carrier Wing",
+        "ESCORT_CARRIER_DIVISION": "Escort Carrier Wing",
+        "CARRIER_GROUP": "Carrier Task Group",
+        "CRUISER_DIVISION": "Cruiser Squadron",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Squadron",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Squadron",
+        "PHASE_CRUISER_DIVISION": "Phase Cruiser Detachment",
+        "DESTROYER_DIVISION": "Destroyer Flotilla",
+        "STRIKE_DESTROYER_DIVISION": "Strike Destroyer Flotilla",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Flotilla",
+        "FRIGATE_DIVISION": "Frigate Picket",
+        "STRIKE_FRIGATE_DIVISION": "Strike Frigate Squadron",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Picket",
+        "PHASE_DIVISION": "Phase Detachment",
+        "MISSILE_PHASE_DIVISION": "Ordnance Phase Detachment",
+        "SERVICE_GROUP": "Auxiliary Train",
+        "FORCE_DIVISION": "Task Force"
+      }
+    },
+    "TRITACHYON_CORPORATE": {
+      "displayName": "Tri-Tachyon Corporate",
+      "summary": "Capital Asset Group, Flight Group, Cruiser Security Unit, Special Phase Unit.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "PHONETIC",
+      "defaultOtcTitle": "Corporate Command",
+      "defaultVoidstrikeTerm": "Strike Package",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Capital Asset Group",
+        "BATTLECRUISER_DIVISION": "Fast Capital Group",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Capital Group",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Asset Group",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Unit",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Unit",
+        "FLEET_CARRIER_DIVISION": "Heavy Flight Group",
+        "LIGHT_CARRIER_DIVISION": "Light Flight Group",
+        "ESCORT_CARRIER_DIVISION": "Escort Flight Group",
+        "CARRIER_GROUP": "Carrier Asset Group",
+        "CRUISER_DIVISION": "Cruiser Security Unit",
+        "MISSILE_CRUISER_DIVISION": "Ordnance Cruiser Unit",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Unit",
+        "PHASE_CRUISER_DIVISION": "Heavy Phase Unit",
+        "DESTROYER_DIVISION": "Destroyer Security Unit",
+        "STRIKE_DESTROYER_DIVISION": "Rapid Response Unit",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Destroyer Unit",
+        "FRIGATE_DIVISION": "Frigate Picket Unit",
+        "STRIKE_FRIGATE_DIVISION": "Interceptor Frigate Unit",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Unit",
+        "PHASE_DIVISION": "Special Phase Unit",
+        "MISSILE_PHASE_DIVISION": "Ordnance Phase Unit",
+        "SERVICE_GROUP": "Logistics Asset Group",
+        "FORCE_DIVISION": "Security Task Group"
+      }
+    },
+    "PERSEAN_NAVARCHY": {
+      "displayName": "Persean League Navarchy",
+      "summary": "Battle Phalanx, Carrier Mora, Cruiser Mora, Destroyer Lochos, Frigate Screen.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ROMAN",
+      "defaultOtcTitle": "Navarch Command",
+      "defaultVoidstrikeTerm": "Space Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Battle Phalanx",
+        "BATTLECRUISER_DIVISION": "Battlecruiser Phalanx",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Battle Phalanx",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Phalanx",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Mora",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Lochos",
+        "FLEET_CARRIER_DIVISION": "Fleet Carrier Mora",
+        "LIGHT_CARRIER_DIVISION": "Light Carrier Mora",
+        "ESCORT_CARRIER_DIVISION": "Escort Carrier Mora",
+        "CARRIER_GROUP": "Composite Carrier Mora",
+        "CRUISER_DIVISION": "Cruiser Mora",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Mora",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Mora",
+        "PHASE_CRUISER_DIVISION": "Phase Cruiser Mora",
+        "DESTROYER_DIVISION": "Destroyer Lochos",
+        "STRIKE_DESTROYER_DIVISION": "Strike Destroyer Lochos",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Destroyer Lochos",
+        "FRIGATE_DIVISION": "Frigate Screen",
+        "STRIKE_FRIGATE_DIVISION": "Outrider Frigate Lochos",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Screen",
+        "PHASE_DIVISION": "Phase Recon Detachment",
+        "MISSILE_PHASE_DIVISION": "Missile Phase Detachment",
+        "SERVICE_GROUP": "League Supply Convoy",
+        "FORCE_DIVISION": "League Task Group"
+      }
+    },
+    "SINDRIAN_GUARD": {
+      "displayName": "Sindrian Diktat / Lion's Guard",
+      "summary": "Guard Battle Line, State Carrier Wing, Guard Cruiser Squadron, Destroyer Flotilla.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ROMAN",
+      "defaultOtcTitle": "Diktat Command",
+      "defaultVoidstrikeTerm": "Space Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Guard Battle Line",
+        "BATTLECRUISER_DIVISION": "Guard Battlecruiser Line",
+        "MISSILE_BATTLESHIP_DIVISION": "Guard Missile Line",
+        "BATTLECARRIER_DIVISION": "Guard Battlecarrier Line",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Guard Aviation Cruiser Squadron",
+        "LIGHT_BATTLECARRIER_DIVISION": "Guard Aviation Destroyer Flotilla",
+        "FLEET_CARRIER_DIVISION": "State Carrier Wing",
+        "LIGHT_CARRIER_DIVISION": "State Carrier Wing",
+        "ESCORT_CARRIER_DIVISION": "State Carrier Wing",
+        "CARRIER_GROUP": "State Carrier Group",
+        "CRUISER_DIVISION": "Guard Cruiser Squadron",
+        "MISSILE_CRUISER_DIVISION": "Guard Missile Squadron",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Squadron",
+        "PHASE_CRUISER_DIVISION": "Special Phase Cruiser Detachment",
+        "DESTROYER_DIVISION": "Guard Destroyer Flotilla",
+        "STRIKE_DESTROYER_DIVISION": "Strike Destroyer Flotilla",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Destroyer Flotilla",
+        "FRIGATE_DIVISION": "Guard Frigate Picket",
+        "STRIKE_FRIGATE_DIVISION": "Guard Strike Picket",
+        "MISSILE_FRIGATE_DIVISION": "Guard Missile Picket",
+        "PHASE_DIVISION": "Special Phase Detachment",
+        "MISSILE_PHASE_DIVISION": "Special Missile Phase Detachment",
+        "SERVICE_GROUP": "Askonia Supply Convoy",
+        "FORCE_DIVISION": "Guard Task Group"
+      }
+    },
+    "LUDDIC_ARMADA": {
+      "displayName": "Luddic Armada",
+      "summary": "Armada Battle Line, Carrier Wing, Warden Cruiser Squadron, Vigil Frigate Picket.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ROMAN",
+      "defaultOtcTitle": "Luddic Command",
+      "defaultVoidstrikeTerm": "Space Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Armada Battle Line",
+        "BATTLECRUISER_DIVISION": "Fast Battle Line",
+        "MISSILE_BATTLESHIP_DIVISION": "Missile Battle Line",
+        "BATTLECARRIER_DIVISION": "Armada Battlecarrier Line",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Warden Aviation Cruiser Squadron",
+        "LIGHT_BATTLECARRIER_DIVISION": "Warden Aviation Destroyer Flotilla",
+        "FLEET_CARRIER_DIVISION": "Armada Carrier Wing",
+        "LIGHT_CARRIER_DIVISION": "Armada Carrier Wing",
+        "ESCORT_CARRIER_DIVISION": "Armada Carrier Wing",
+        "CARRIER_GROUP": "Armada Carrier Group",
+        "CRUISER_DIVISION": "Warden Cruiser Squadron",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Squadron",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Squadron",
+        "PHASE_CRUISER_DIVISION": "Auxiliary Phase Squadron",
+        "DESTROYER_DIVISION": "Warden Destroyer Flotilla",
+        "STRIKE_DESTROYER_DIVISION": "Pursuit Destroyer Flotilla",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Destroyer Flotilla",
+        "FRIGATE_DIVISION": "Vigil Frigate Picket",
+        "STRIKE_FRIGATE_DIVISION": "Vigil Outrider Picket",
+        "MISSILE_FRIGATE_DIVISION": "Vigil Missile Picket",
+        "PHASE_DIVISION": "Auxiliary Phase Picket",
+        "MISSILE_PHASE_DIVISION": "Auxiliary Torpedo Picket",
+        "SERVICE_GROUP": "Parish Supply Convoy",
+        "FORCE_DIVISION": "Vigil Task Group"
+      }
+    },
+    "PIRATE_WOLFPACK": {
+      "displayName": "Pirate / Free Captain",
+      "summary": "Capital Raider Pack, Carrier Raider Group, Cruiser Pack, Frigate Wolfpack.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ORDINAL_PREFIX",
+      "defaultOtcTitle": "Raider Command",
+      "defaultVoidstrikeTerm": "Raider Strike",
+      "playerSelectable": true,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Capital Raider Pack",
+        "BATTLECRUISER_DIVISION": "Fast Capital Pack",
+        "MISSILE_BATTLESHIP_DIVISION": "Heavy Missile Pack",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Raider Pack",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Pack",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Pack",
+        "FLEET_CARRIER_DIVISION": "Carrier Raider Group",
+        "LIGHT_CARRIER_DIVISION": "Carrier Raider Group",
+        "ESCORT_CARRIER_DIVISION": "Carrier Raider Group",
+        "CARRIER_GROUP": "Carrier Raider Group",
+        "CRUISER_DIVISION": "Cruiser Raider Pack",
+        "MISSILE_CRUISER_DIVISION": "Missile Cruiser Pack",
+        "STRIKE_CRUISER_DIVISION": "Strike Cruiser Pack",
+        "PHASE_CRUISER_DIVISION": "Phase Cruiser Pack",
+        "DESTROYER_DIVISION": "Destroyer Raider Pack",
+        "STRIKE_DESTROYER_DIVISION": "Hunter Destroyer Pack",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Destroyer Pack",
+        "FRIGATE_DIVISION": "Frigate Wolfpack",
+        "STRIKE_FRIGATE_DIVISION": "Hunter Wolfpack",
+        "MISSILE_FRIGATE_DIVISION": "Missile Frigate Pack",
+        "PHASE_DIVISION": "Phase Raider Pack",
+        "MISSILE_PHASE_DIVISION": "Torpedo Phase Pack",
+        "SERVICE_GROUP": "Prize Supply Convoy",
+        "FORCE_DIVISION": "Raider Flotilla"
+      }
+    },
+    "REMNANT_ORDO": {
+      "displayName": "Remnant AI Echelons",
+      "summary": "Heavy Sub-Ordo, Carrier Sub-Ordo, Cruiser Sub-Ordo, Fragment.",
+      "category": "HUMAN_NAVAL",
+      "defaultNumbering": "ROMAN",
+      "defaultOtcTitle": "ORDO COGITATOR/MASTER",
+      "defaultVoidstrikeTerm": "Sub-Ordo Strike",
+      "playerSelectable": false,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Heavy Sub-Ordo",
+        "BATTLECRUISER_DIVISION": "Pursuit Sub-Ordo",
+        "MISSILE_BATTLESHIP_DIVISION": "Barrage Sub-Ordo",
+        "BATTLECARRIER_DIVISION": "Battlecarrier Sub-Ordo",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser Sub-Ordo",
+        "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer Fragment",
+        "FLEET_CARRIER_DIVISION": "Carrier Sub-Ordo",
+        "LIGHT_CARRIER_DIVISION": "Carrier Sub-Ordo",
+        "ESCORT_CARRIER_DIVISION": "Carrier Sub-Ordo",
+        "CARRIER_GROUP": "Carrier Sub-Ordo",
+        "CRUISER_DIVISION": "Cruiser Sub-Ordo",
+        "MISSILE_CRUISER_DIVISION": "Ordnance Sub-Ordo",
+        "STRIKE_CRUISER_DIVISION": "Strike Sub-Ordo",
+        "PHASE_CRUISER_DIVISION": "Phase Sub-Ordo",
+        "DESTROYER_DIVISION": "Destroyer Fragment",
+        "STRIKE_DESTROYER_DIVISION": "Hunter Fragment",
+        "MISSILE_DESTROYER_DIVISION": "Torpedo Fragment",
+        "FRIGATE_DIVISION": "Frigate Fragment",
+        "STRIKE_FRIGATE_DIVISION": "Pursuit Fragment",
+        "MISSILE_FRIGATE_DIVISION": "Missile Fragment",
+        "PHASE_DIVISION": "Phase Fragment",
+        "MISSILE_PHASE_DIVISION": "Ordnance Phase Fragment",
+        "SERVICE_GROUP": "Utility Fragment",
+        "FORCE_DIVISION": "Force Sub-Ordo"
+      }
+    },
+    "POST_AI_WAR_UNKNOWN": {
+      "displayName": "Post-AI War ('OpFor [type] Div [number]')",
+      "summary": "OTC is 'ORDO COGITATOR/MASTER'; divisions display 'OpFor BB Div 1', 'OpFor CA Div 1', etc.",
+      "category": "POST_AI_WAR",
+      "defaultNumbering": "ARABIC",
+      "defaultOtcTitle": "ORDO COGITATOR/MASTER",
+      "defaultVoidstrikeTerm": "OpFor Space Strike",
+      "playerSelectable": false,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "OpFor BB Div",
+        "BATTLECRUISER_DIVISION": "OpFor BC Div",
+        "MISSILE_BATTLESHIP_DIVISION": "OpFor BBG Div",
+        "BATTLECARRIER_DIVISION": "OpFor BCV Div",
+        "MEDIUM_BATTLECARRIER_DIVISION": "OpFor CAV Div",
+        "LIGHT_BATTLECARRIER_DIVISION": "OpFor DDV Div",
+        "FLEET_CARRIER_DIVISION": "OpFor CV Div",
+        "LIGHT_CARRIER_DIVISION": "OpFor CVL Div",
+        "ESCORT_CARRIER_DIVISION": "OpFor CVE Div",
+        "CARRIER_GROUP": "OpFor CVG Div",
+        "CRUISER_DIVISION": "OpFor CA Div",
+        "MISSILE_CRUISER_DIVISION": "OpFor CG Div",
+        "STRIKE_CRUISER_DIVISION": "OpFor CS Div",
+        "PHASE_CRUISER_DIVISION": "OpFor CP Div",
+        "DESTROYER_DIVISION": "OpFor DD Div",
+        "STRIKE_DESTROYER_DIVISION": "OpFor DDS Div",
+        "MISSILE_DESTROYER_DIVISION": "OpFor DDG Div",
+        "FRIGATE_DIVISION": "OpFor FF Div",
+        "STRIKE_FRIGATE_DIVISION": "OpFor FFS Div",
+        "MISSILE_FRIGATE_DIVISION": "OpFor FFG Div",
+        "PHASE_DIVISION": "OpFor PH Div",
+        "MISSILE_PHASE_DIVISION": "OpFor PHG Div",
+        "SERVICE_GROUP": "OpFor AUX Div",
+        "FORCE_DIVISION": "OpFor TF Div"
+      }
+    },
+    "THREAT_CORRUPTED": {
+      "displayName": "The Threat (Functional Units)",
+      "summary": "OTC is 'INTERDICTORATE PROACT: UNFABRICATE'; Standoff/Hive/Overseer/Assault/Skirmish Units.",
+      "category": "THREAT_SWARM",
+      "defaultNumbering": "NONE",
+      "defaultOtcTitle": "INTERDICTORATE PROACT: UNFABRICATE",
+      "defaultVoidstrikeTerm": "Attack Swarm",
+      "playerSelectable": false,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "STANDOFF UNIT // TYPE 300",
+        "BATTLECRUISER_DIVISION": "STANDOFF UNIT // TYPE 300",
+        "MISSILE_BATTLESHIP_DIVISION": "STANDOFF UNIT // TYPE 302",
+        "BATTLECARRIER_DIVISION": "STANDOFF UNIT // TYPE 302",
+        "MEDIUM_BATTLECARRIER_DIVISION": "OVERSEER UNIT // TYPE 250",
+        "LIGHT_BATTLECARRIER_DIVISION": "ASSAULT UNIT // TYPE 201",
+        "FLEET_CARRIER_DIVISION": "HIVE UNIT // TYPE 350",
+        "LIGHT_CARRIER_DIVISION": "HIVE UNIT // TYPE 350",
+        "ESCORT_CARRIER_DIVISION": "HIVE UNIT // TYPE 350",
+        "CARRIER_GROUP": "HIVE UNIT // TYPE 350",
+        "CRUISER_DIVISION": "OVERSEER UNIT // TYPE 250",
+        "MISSILE_CRUISER_DIVISION": "OVERSEER UNIT // TYPE 250",
+        "STRIKE_CRUISER_DIVISION": "ASSAULT UNIT // TYPE 201",
+        "PHASE_CRUISER_DIVISION": "OVERSEER UNIT // TYPE 250",
+        "DESTROYER_DIVISION": "ASSAULT UNIT // TYPE 200",
+        "STRIKE_DESTROYER_DIVISION": "ASSAULT UNIT // TYPE 201",
+        "MISSILE_DESTROYER_DIVISION": "ASSAULT UNIT // TYPE 201",
+        "FRIGATE_DIVISION": "SKIRMISH UNIT // TYPE 100",
+        "STRIKE_FRIGATE_DIVISION": "SKIRMISH UNIT // TYPE 100",
+        "MISSILE_FRIGATE_DIVISION": "SKIRMISH UNIT // TYPE 101",
+        "PHASE_DIVISION": "SKIRMISH UNIT // TYPE 101",
+        "MISSILE_PHASE_DIVISION": "SKIRMISH UNIT // TYPE 101",
+        "SERVICE_GROUP": "FABRICATOR UNIT // TYPE 450",
+        "FORCE_DIVISION": "RECLAMATION SWARM // UNFABRICATE"
+      }
+    },
+    "ABYSSAL_ERROR": {
+      "displayName": "Abyssal ('ERROR')",
+      "summary": "OTC and all divisions display 'ERROR'.",
+      "category": "ABYSSAL_ERROR",
+      "defaultNumbering": "NONE",
+      "defaultOtcTitle": "ERROR",
+      "defaultVoidstrikeTerm": "ERROR",
+      "playerSelectable": false,
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "ERROR",
+        "BATTLECRUISER_DIVISION": "ERROR",
+        "MISSILE_BATTLESHIP_DIVISION": "ERROR",
+        "BATTLECARRIER_DIVISION": "ERROR",
+        "MEDIUM_BATTLECARRIER_DIVISION": "ERROR",
+        "LIGHT_BATTLECARRIER_DIVISION": "ERROR",
+        "FLEET_CARRIER_DIVISION": "ERROR",
+        "LIGHT_CARRIER_DIVISION": "ERROR",
+        "ESCORT_CARRIER_DIVISION": "ERROR",
+        "CARRIER_GROUP": "ERROR",
+        "CRUISER_DIVISION": "ERROR",
+        "MISSILE_CRUISER_DIVISION": "ERROR",
+        "STRIKE_CRUISER_DIVISION": "ERROR",
+        "PHASE_CRUISER_DIVISION": "ERROR",
+        "DESTROYER_DIVISION": "ERROR",
+        "STRIKE_DESTROYER_DIVISION": "ERROR",
+        "MISSILE_DESTROYER_DIVISION": "ERROR",
+        "FRIGATE_DIVISION": "ERROR",
+        "STRIKE_FRIGATE_DIVISION": "ERROR",
+        "MISSILE_FRIGATE_DIVISION": "ERROR",
+        "PHASE_DIVISION": "ERROR",
+        "MISSILE_PHASE_DIVISION": "ERROR",
+        "SERVICE_GROUP": "ERROR",
+        "FORCE_DIVISION": "ERROR"
+      }
+    }
+  },
+  "convergenceOrigins": {
+    "REMNANT_COGITATOR": {
+      "prefix": "ORDO COGITATOR/",
+      "jitterWord": "MASTER"
+    },
+    "DERELICT_WARDEN": {
+      "prefix": "DERELICT COMMAND/",
+      "jitterWord": "WARDEN"
+    },
+    "OMEGA_NEXUS": {
+      "prefix": "OMEGA NEXUS/",
+      "jitterWord": "PRIME"
+    },
+    "THREAT_PROACT": {
+      "prefix": "INTERDICTORATE PROACT/",
+      "jitterWord": "UNFABRICATE"
+    },
+    "DUSTKEEPER_WARMIND": {
+      "prefix": "WARMIND NETWORK/",
+      "jitterWord": "ANNEX"
+    },
+    "PHASE_CONCORD": {
+      "prefix": "PHASE CONCORD/",
+      "jitterWord": "PRIME"
+    },
+    "AURORAN_SYNCORE": {
+      "prefix": "AUTOMATA SYNCORE/",
+      "jitterWord": "PRIME"
+    },
+    "EXOTECH_PROCESSOR": {
+      "prefix": "EXOTECH PROCESSOR/",
+      "jitterWord": "PRIME"
+    },
+    "HEL_ARCHDAEMON": {
+      "prefix": "HEL NETWORK/",
+      "jitterWord": "ARCHDAEMON"
+    },
+    "ROSENRITTER_CORE": {
+      "prefix": "SILBERHERZ/",
+      "jitterWord": "CONTROL"
+    },
+    "ABYSSAL_LOCUS": {
+      "prefix": "ABYSSAL NEXUS/",
+      "jitterWord": "LOCUS"
+    },
+    "NEURAL_IMPRINT": {
+      "prefix": "NEURAL NEXUS/",
+      "jitterWord": "PRIME"
+    },
+    "GENERIC_CONVERGENCE": {
+      "prefix": "CONVERGENCE NEXUS/",
+      "jitterWord": "MASTER"
+    }
+  },
+  "culturalPools": {
+    "phoneticCallsigns": [
+      "Alpha",
+      "Beta",
+      "Gamma",
+      "Delta",
+      "Epsilon",
+      "Zeta",
+      "Eta",
+      "Theta",
+      "Iota",
+      "Kappa",
+      "Lambda",
+      "Sigma",
+      "Omega"
+    ],
+    "pirateIndieUnitNouns": [
+      "Flotilla",
+      "Fleet",
+      "Warband",
+      "Pack",
+      "Group",
+      "Unit",
+      "Gang",
+      "Division"
+    ],
+    "perseanUnitNouns": [
+      "Division",
+      "Flotilla",
+      "Squadron",
+      "Group",
+      "Unit",
+      "Fleet",
+      "Phalanx",
+      "Task Group"
+    ],
+    "shortRoleWords": {
+      "BATTLESHIP_DIVISION": "Battle",
+      "BATTLECRUISER_DIVISION": "Battlecruiser",
+      "MISSILE_BATTLESHIP_DIVISION": "Missile Battle",
+      "BATTLECARRIER_DIVISION": "Battlecarrier",
+      "MEDIUM_BATTLECARRIER_DIVISION": "Aviation Cruiser",
+      "LIGHT_BATTLECARRIER_DIVISION": "Aviation Destroyer",
+      "FLEET_CARRIER_DIVISION": "Carrier",
+      "LIGHT_CARRIER_DIVISION": "Carrier",
+      "ESCORT_CARRIER_DIVISION": "Carrier",
+      "CARRIER_GROUP": "Carrier",
+      "CRUISER_DIVISION": "Cruiser",
+      "MISSILE_CRUISER_DIVISION": "Missile Cruiser",
+      "STRIKE_CRUISER_DIVISION": "Strike Cruiser",
+      "PHASE_CRUISER_DIVISION": "Phase Cruiser",
+      "DESTROYER_DIVISION": "Destroyer",
+      "STRIKE_DESTROYER_DIVISION": "Strike Destroyer",
+      "MISSILE_DESTROYER_DIVISION": "Torpedo",
+      "FRIGATE_DIVISION": "Frigate",
+      "STRIKE_FRIGATE_DIVISION": "Strike Frigate",
+      "MISSILE_FRIGATE_DIVISION": "Missile Frigate",
+      "PHASE_DIVISION": "Phase",
+      "MISSILE_PHASE_DIVISION": "Missile Phase",
+      "SERVICE_GROUP": "Supply",
+      "FORCE_DIVISION": "Force"
+    }
+  },
+  "specialNomenclatures": {
+    "postAiWar": {
+      "otcTitle": "ORDO COGITATOR/MASTER",
+      "divisionPrefix": "OpFor",
+      "divisionSuffix": "Div",
+      "voidstrikeTerm": "OpFor Space Strike",
+      "typeCodes": {
+        "BATTLESHIP_DIVISION": "BB",
+        "BATTLECRUISER_DIVISION": "BC",
+        "MISSILE_BATTLESHIP_DIVISION": "BBG",
+        "BATTLECARRIER_DIVISION": "BCV",
+        "MEDIUM_BATTLECARRIER_DIVISION": "CAV",
+        "LIGHT_BATTLECARRIER_DIVISION": "DDV",
+        "FLEET_CARRIER_DIVISION": "CV",
+        "LIGHT_CARRIER_DIVISION": "CVL",
+        "ESCORT_CARRIER_DIVISION": "CVE",
+        "CARRIER_GROUP": "CVG",
+        "CRUISER_DIVISION": "CA",
+        "MISSILE_CRUISER_DIVISION": "CG",
+        "STRIKE_CRUISER_DIVISION": "CS",
+        "PHASE_CRUISER_DIVISION": "CP",
+        "DESTROYER_DIVISION": "DD",
+        "STRIKE_DESTROYER_DIVISION": "DDS",
+        "MISSILE_DESTROYER_DIVISION": "DDG",
+        "FRIGATE_DIVISION": "FF",
+        "STRIKE_FRIGATE_DIVISION": "FFS",
+        "MISSILE_FRIGATE_DIVISION": "FFG",
+        "PHASE_DIVISION": "PH",
+        "MISSILE_PHASE_DIVISION": "PHG",
+        "SERVICE_GROUP": "AUX",
+        "FORCE_DIVISION": "TF"
+      }
+    },
+    "derelict": {
+      "otcTitle": "DERELICT COMMAND/WARDEN",
+      "voidstrikeTerm": "Drone Strike",
+      "iffCodes": {
+        "BATTLESHIP_DIVISION": "IFF:EXP-BB",
+        "BATTLECRUISER_DIVISION": "IFF:EXP-BC",
+        "MISSILE_BATTLESHIP_DIVISION": "IFF:EXP-BBG",
+        "BATTLECARRIER_DIVISION": "IFF:EXP-BCV",
+        "MEDIUM_BATTLECARRIER_DIVISION": "IFF:EXP-CAV",
+        "LIGHT_BATTLECARRIER_DIVISION": "IFF:EXP-DDV",
+        "FLEET_CARRIER_DIVISION": "IFF:EXP-CV",
+        "LIGHT_CARRIER_DIVISION": "IFF:EXP-CV",
+        "ESCORT_CARRIER_DIVISION": "IFF:EXP-CV",
+        "CARRIER_GROUP": "IFF:EXP-CV",
+        "CRUISER_DIVISION": "IFF:EXP-CA",
+        "MISSILE_CRUISER_DIVISION": "IFF:EXP-CG",
+        "STRIKE_CRUISER_DIVISION": "IFF:EXP-CS",
+        "PHASE_CRUISER_DIVISION": "IFF:EXP-CP",
+        "DESTROYER_DIVISION": "IFF:EXP-DD",
+        "STRIKE_DESTROYER_DIVISION": "IFF:EXP-DDS",
+        "MISSILE_DESTROYER_DIVISION": "IFF:EXP-DDG",
+        "FRIGATE_DIVISION": "IFF:EXP-FF",
+        "STRIKE_FRIGATE_DIVISION": "IFF:EXP-FFS",
+        "MISSILE_FRIGATE_DIVISION": "IFF:EXP-FFG",
+        "PHASE_DIVISION": "IFF:EXP-FFP",
+        "MISSILE_PHASE_DIVISION": "IFF:EXP-FPG",
+        "SERVICE_GROUP": "IFF:EXP-AUX",
+        "FORCE_DIVISION": "IFF:EXP-DRN"
+      },
+      "prefixes": {
+        "BATTLESHIP_DIVISION": "Drone Battle Division",
+        "BATTLECRUISER_DIVISION": "Drone Battlecruiser Division",
+        "MISSILE_BATTLESHIP_DIVISION": "Drone Missile Battle Division",
+        "BATTLECARRIER_DIVISION": "Drone Battlecarrier Division",
+        "MEDIUM_BATTLECARRIER_DIVISION": "Drone Aviation Cruiser Division",
+        "LIGHT_BATTLECARRIER_DIVISION": "Drone Aviation Destroyer Division",
+        "FLEET_CARRIER_DIVISION": "Drone Carrier Division",
+        "LIGHT_CARRIER_DIVISION": "Drone Carrier Division",
+        "ESCORT_CARRIER_DIVISION": "Drone Carrier Division",
+        "CARRIER_GROUP": "Drone Carrier Division",
+        "CRUISER_DIVISION": "Drone Cruiser Division",
+        "MISSILE_CRUISER_DIVISION": "Drone Missile Cruiser Division",
+        "STRIKE_CRUISER_DIVISION": "Drone Strike Cruiser Division",
+        "PHASE_CRUISER_DIVISION": "Drone Phase Cruiser Division",
+        "DESTROYER_DIVISION": "Drone Destroyer Division",
+        "STRIKE_DESTROYER_DIVISION": "Drone Strike Destroyer Division",
+        "MISSILE_DESTROYER_DIVISION": "Drone Missile Destroyer Division",
+        "FRIGATE_DIVISION": "Drone Frigate Division",
+        "STRIKE_FRIGATE_DIVISION": "Drone Strike Frigate Division",
+        "MISSILE_FRIGATE_DIVISION": "Drone Missile Frigate Division",
+        "PHASE_DIVISION": "Drone Phase Division",
+        "MISSILE_PHASE_DIVISION": "Drone Missile Phase Division",
+        "SERVICE_GROUP": "Drone Survey Group",
+        "FORCE_DIVISION": "Drone Division"
+      }
+    },
+    "threat": {
+      "otcTitle": "INTERDICTORATE PROACT: UNFABRICATE",
+      "voidstrikeTerm": "Attack Swarm",
+      "frameTemplates": [
+        "{unit} // {type}",
+        "???? {unit} ????",
+        "*** ALICIT: {unit} ***",
+        "{unit} // INFOSEC ERR",
+        "PROACT: {unit}",
+        "???? DELUSE // {unit}"
+      ],
+      "baseUnits": {
+        "BATTLESHIP_DIVISION": "STANDOFF UNIT",
+        "BATTLECRUISER_DIVISION": "STANDOFF UNIT",
+        "MISSILE_BATTLESHIP_DIVISION": "STANDOFF UNIT",
+        "BATTLECARRIER_DIVISION": "STANDOFF UNIT",
+        "MEDIUM_BATTLECARRIER_DIVISION": "OVERSEER UNIT",
+        "LIGHT_BATTLECARRIER_DIVISION": "ASSAULT UNIT",
+        "FLEET_CARRIER_DIVISION": "HIVE UNIT",
+        "LIGHT_CARRIER_DIVISION": "HIVE UNIT",
+        "ESCORT_CARRIER_DIVISION": "HIVE UNIT",
+        "CARRIER_GROUP": "HIVE UNIT",
+        "CRUISER_DIVISION": "OVERSEER UNIT",
+        "MISSILE_CRUISER_DIVISION": "OVERSEER UNIT",
+        "STRIKE_CRUISER_DIVISION": "ASSAULT UNIT",
+        "PHASE_CRUISER_DIVISION": "OVERSEER UNIT",
+        "DESTROYER_DIVISION": "ASSAULT UNIT",
+        "STRIKE_DESTROYER_DIVISION": "ASSAULT UNIT",
+        "MISSILE_DESTROYER_DIVISION": "ASSAULT UNIT",
+        "FRIGATE_DIVISION": "SKIRMISH UNIT",
+        "STRIKE_FRIGATE_DIVISION": "SKIRMISH UNIT",
+        "MISSILE_FRIGATE_DIVISION": "SKIRMISH UNIT",
+        "PHASE_DIVISION": "SKIRMISH UNIT",
+        "MISSILE_PHASE_DIVISION": "SKIRMISH UNIT",
+        "SERVICE_GROUP": "FABRICATOR UNIT",
+        "FORCE_DIVISION": "RECLAMATION SWARM"
+      },
+      "typeDesignations": {
+        "BATTLESHIP_DIVISION": "TYPE 300",
+        "BATTLECRUISER_DIVISION": "TYPE 300",
+        "MISSILE_BATTLESHIP_DIVISION": "TYPE 302",
+        "BATTLECARRIER_DIVISION": "TYPE 302",
+        "MEDIUM_BATTLECARRIER_DIVISION": "TYPE 250",
+        "LIGHT_BATTLECARRIER_DIVISION": "TYPE 201",
+        "FLEET_CARRIER_DIVISION": "TYPE 350",
+        "LIGHT_CARRIER_DIVISION": "TYPE 350",
+        "ESCORT_CARRIER_DIVISION": "TYPE 350",
+        "CARRIER_GROUP": "TYPE 350",
+        "CRUISER_DIVISION": "TYPE 250",
+        "MISSILE_CRUISER_DIVISION": "TYPE 250",
+        "STRIKE_CRUISER_DIVISION": "TYPE 201",
+        "PHASE_CRUISER_DIVISION": "TYPE 250",
+        "DESTROYER_DIVISION": "TYPE 200",
+        "STRIKE_DESTROYER_DIVISION": "TYPE 201",
+        "MISSILE_DESTROYER_DIVISION": "TYPE 201",
+        "FRIGATE_DIVISION": "TYPE 100",
+        "STRIKE_FRIGATE_DIVISION": "TYPE 100",
+        "MISSILE_FRIGATE_DIVISION": "TYPE 101",
+        "PHASE_DIVISION": "TYPE 101",
+        "MISSILE_PHASE_DIVISION": "TYPE 101",
+        "SERVICE_GROUP": "TYPE 450",
+        "FORCE_DIVISION": "UNFABRICATE"
+      }
+    },
+    "abyssal": {
+      "errorText": "ERROR",
+      "otcTitle": "ERROR",
+      "voidstrikeTerm": "ERROR"
+    }
+  },
   "defaultMerchantPrefixes": {
     "SERVICE_GROUP": "Merchant Convoy",
     "BATTLESHIP_DIVISION": "Heavy Convoy Escort",
@@ -122,7 +821,9 @@
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Hegemony Command",
+      "otcTitleApplyToAliases": true
     },
     "ironshell": {
       "aliases": [
@@ -152,7 +853,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Hegemony Command",
+      "otcTitleApplyToAliases": true
     },
     "ironsentinel": {
       "organizationRating": "perfect",
@@ -196,7 +899,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Strike Package"
+      "voidstrikeTerm": "Strike Package",
+      "otcTitle": "Tri-Tachyon Command",
+      "otcTitleApplyToAliases": false
     },
     "persean": {
       "aliases": [
@@ -251,7 +956,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "League Navarchy",
+      "otcTitleApplyToAliases": true
     },
     "mayasuran_guard": {
       "organizationRating": "perfect",
@@ -292,7 +999,9 @@
       },
       "basePreset": "NAVAL_STANDARD",
       "defaultNumbering": "ROMAN",
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Mayasuran Command",
+      "otcTitleApplyToAliases": true
     },
     "sindrian_diktat": {
       "aliases": [
@@ -349,7 +1058,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Diktat Command",
+      "otcTitleApplyToAliases": true
     },
     "lions_guard": {
       "organizationRating": "perfect",
@@ -384,7 +1095,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Diktat Command",
+      "otcTitleApplyToAliases": true
     },
     "diktat_achilles": {
       "organizationRating": "very_high",
@@ -438,7 +1151,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Reformer Command",
+      "otcTitleApplyToAliases": true
     },
     "luddic_church": {
       "organizationRating": "high",
@@ -470,7 +1185,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": false,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Luddic Command",
+      "otcTitleApplyToAliases": true
     },
     "knights_of_ludd": {
       "aliases": [
@@ -540,7 +1257,9 @@
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Luddic Command",
+      "otcTitleApplyToAliases": false
     },
     "luddic_path": {
       "aliases": [
@@ -590,7 +1309,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Raider Strike"
+      "voidstrikeTerm": "Raider Strike",
+      "otcTitle": "Pather Command",
+      "otcTitleApplyToAliases": false
     },
     "pirates": {
       "aliases": [
@@ -659,7 +1380,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Raider Strike"
+      "voidstrikeTerm": "Raider Strike",
+      "otcTitle": "Pirate Warlord",
+      "commanderOtcTitlePattern": "Warlord {commander}",
+      "otcTitleApplyToAliases": true
     },
     "independent": {
       "aliases": [
@@ -732,7 +1456,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Independent Command",
+      "commanderOtcTitlePattern": "{commander}",
+      "otcTitleApplyToAliases": false
     },
     "cft": {
       "aliases": [
@@ -803,7 +1530,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Strike Pack"
+      "voidstrikeTerm": "Strike Pack",
+      "otcTitle": "Independent Command",
+      "commanderOtcTitlePattern": "{commander}",
+      "otcTitleApplyToAliases": false
     },
     "hmi": {
       "aliases": [
@@ -889,7 +1619,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Space Strike"
+      "voidstrikeTerm": "Space Strike",
+      "otcTitle": "Independent Command",
+      "commanderOtcTitlePattern": "{commander}",
+      "otcTitleApplyToAliases": false
     },
     "uaf": {
       "organizationRating": "very_high",
@@ -951,7 +1684,9 @@
         "MEDIUM_BATTLECARRIER_DIVISION": "Royal Aviation Cruiser Squadron",
         "LIGHT_BATTLECARRIER_DIVISION": "Royal Aviation Destroyer Flotilla"
       },
-      "voidstrikeTerm": "Strike Sortie"
+      "voidstrikeTerm": "Strike Sortie",
+      "convergenceOrigin": "AURORAN_SYNCORE",
+      "otcTitleApplyToAliases": true
     },
     "interstellarimperium": {
       "aliases": [
@@ -1104,7 +1839,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "OpFor Space Strike"
+      "voidstrikeTerm": "OpFor Space Strike",
+      "otcTitle": "ORDO COGITATOR/MASTER",
+      "convergenceOrigin": "REMNANT_COGITATOR",
+      "otcTitleApplyToAliases": true
     },
     "derelict": {
       "aliases": [
@@ -1154,7 +1892,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Drone Strike"
+      "voidstrikeTerm": "Drone Strike",
+      "otcTitle": "DERELICT COMMAND/WARDEN",
+      "convergenceOrigin": "DERELICT_WARDEN",
+      "otcTitleApplyToAliases": true
     },
     "sotf_dustkeepers": {
       "aliases": [
@@ -1172,7 +1913,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Drone Strike"
+      "voidstrikeTerm": "Drone Strike",
+      "convergenceOrigin": "DUSTKEEPER_WARMIND",
+      "otcTitleApplyToAliases": true
     },
     "mess": {
       "aliases": [
@@ -1218,7 +1961,9 @@
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Attack Sub-Swarm"
+      "voidstrikeTerm": "Attack Sub-Swarm",
+      "otcTitle": "Mess Swarm",
+      "otcTitleApplyToAliases": true
     },
     "threat": {
       "aliases": [],
@@ -1229,7 +1974,10 @@
       "separatesBattlecruisers": false,
       "separatesStrikeScreen": false,
       "separatesPhaseSpecialists": false,
-      "voidstrikeTerm": "Attack Swarm"
+      "voidstrikeTerm": "Attack Swarm",
+      "otcTitle": "INTERDICTORATE PROACT: UNFABRICATE",
+      "convergenceOrigin": "THREAT_PROACT",
+      "otcTitleApplyToAliases": true
     },
     "dweller": {
       "aliases": [
@@ -1258,7 +2006,10 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "ERROR"
+      "voidstrikeTerm": "ERROR",
+      "otcTitle": "ERROR",
+      "convergenceOrigin": "ABYSSAL_LOCUS",
+      "otcTitleApplyToAliases": true
     },
     "koc": {
       "aliases": [
@@ -1332,7 +2083,9 @@
       "separatesBattlecruisers": true,
       "separatesStrikeScreen": true,
       "separatesPhaseSpecialists": true,
-      "voidstrikeTerm": "Assault Wave"
+      "voidstrikeTerm": "Assault Wave",
+      "convergenceOrigin": "HEL_ARCHDAEMON",
+      "otcTitleApplyToAliases": true
     },
     "maybegoogle": {
       "aliases": [

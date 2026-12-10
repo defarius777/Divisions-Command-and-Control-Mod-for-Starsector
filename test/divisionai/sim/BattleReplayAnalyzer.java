@@ -429,11 +429,21 @@ public final class BattleReplayAnalyzer {
         public float occludedFiringSec;
         public float clearSec;
         public float clearFiringSec;
+        public float sameDivOccludedSec;
+        public float otherDivOccludedSec;
+        public float hulkOccludedSec;
 
         public void add(boolean occluded, boolean firing, float dt) {
+            add(occluded, firing, dt, 0);
+        }
+
+        public void add(boolean occluded, boolean firing, float dt, int blockerKind) {
             if (occluded) {
                 occludedSec += dt;
                 if (firing) occludedFiringSec += dt;
+                if (blockerKind == 1) sameDivOccludedSec += dt;
+                else if (blockerKind == 2) otherDivOccludedSec += dt;
+                else if (blockerKind == 3) hulkOccludedSec += dt;
             } else {
                 clearSec += dt;
                 if (firing) clearFiringSec += dt;
@@ -446,6 +456,23 @@ public final class BattleReplayAnalyzer {
             occludedFiringSec += o.occludedFiringSec;
             clearSec += o.clearSec;
             clearFiringSec += o.clearFiringSec;
+            sameDivOccludedSec += o.sameDivOccludedSec;
+            otherDivOccludedSec += o.otherDivOccludedSec;
+            hulkOccludedSec += o.hulkOccludedSec;
+        }
+
+        public float attributedOccludedSec() {
+            return sameDivOccludedSec + otherDivOccludedSec + hulkOccludedSec;
+        }
+
+        public float otherDivShareOfOccludedPct() {
+            float attr = attributedOccludedSec();
+            return attr > 0.2f ? (100f * otherDivOccludedSec / attr) : 0f;
+        }
+
+        public float sameDivShareOfOccludedPct() {
+            float attr = attributedOccludedSec();
+            return attr > 0.2f ? (100f * sameDivOccludedSec / attr) : 0f;
         }
 
         public float totalSec() {
@@ -488,8 +515,11 @@ public final class BattleReplayAnalyzer {
         public float inContactSec;
         public float standoffSignedErrorMeanSu;
         public float standoffAbsErrorP90Su;
+        public float leadShipGunRangeOffsetMeanSu;
+        public float medianShipGunRangeOffsetMeanSu;
         public float approachMarchSec;
         public float approachClosingSpeedMeanSu;
+        public float stationClosingSpeedMeanSu;
         public float playerOrderSharePct;
         public float mainEffortSharePct;
         public float overkilledTargetSharePct;
@@ -510,6 +540,21 @@ public final class BattleReplayAnalyzer {
         public int enemyEzSuperiorityFrames;
         public int enemyEzMiscalibratedSuperiorityFrames;
         public float enemyEzCalibrationAccuracyPct;
+        // Continuous 15s persistent-EZ TSF arrival calibration, center drift, and single-linkage h15s==0% diagnostic
+        public int ezContinuousMatchedPairs;
+        public float ezArrivalActualOverPredP50 = 1.0f;
+        public float ezCenterDriftP50Su;
+        public float ezHostile15sZeroPct;
+        public int enemyEzContinuousMatchedPairs;
+        public float enemyEzArrivalActualOverPredP50 = 1.0f;
+        public float enemyEzHostile15sZeroPct;
+        // StrikePlan staged vs bypassed episode funnel
+        public int playerStrikeEpisodesTotal;
+        public int playerStrikeEpisodesStaged;
+        public int playerStrikeEpisodesBypassed;
+        public int enemyStrikeEpisodesTotal;
+        public int enemyStrikeEpisodesStaged;
+        public int enemyStrikeEpisodesBypassed;
         public int playerStrikeStagingFrames;
         public int playerStrikeCommittedFrames;
         public int enemyStrikeStagingFrames;
@@ -590,26 +635,36 @@ public final class BattleReplayAnalyzer {
                     fleetStats.playerWarroomOrderSharePct));
             sb.append(String.format(
                     Locale.ROOT,
-                    "  Side-0 EngagementZone 15s Calibration: evaluated=%d, supPredicted=%d, miscalibrated=%d, accuracy=%.1f%%\n",
+                    "  Side-0 EngagementZone 15s Calibration: evaluated=%d, supPredicted=%d, miscalibrated=%d, accuracy=%.1f%% | TSF-ArrivalP50=%.2fx, DriftP50=%.0fu, h15sZero=%.1f%% (pairs=%d)\n",
                     fleetStats.ezEvaluatedFrames,
                     fleetStats.ezSuperiorityFrames,
                     fleetStats.ezMiscalibratedSuperiorityFrames,
-                    fleetStats.ezCalibrationAccuracyPct));
+                    fleetStats.ezCalibrationAccuracyPct,
+                    fleetStats.ezArrivalActualOverPredP50,
+                    fleetStats.ezCenterDriftP50Su,
+                    fleetStats.ezHostile15sZeroPct,
+                    fleetStats.ezContinuousMatchedPairs));
             if (fleetStats.enemyEzEvaluatedFrames > 0) {
                 sb.append(String.format(
                         Locale.ROOT,
-                        "  Side-1 Enemy EZ 15s Calibration:       evaluated=%d, supPredicted=%d, miscalibrated=%d, accuracy=%.1f%%\n",
+                        "  Side-1 Enemy EZ 15s Calibration:       evaluated=%d, supPredicted=%d, miscalibrated=%d, accuracy=%.1f%% | TSF-ArrivalP50=%.2fx, h15sZero=%.1f%% (pairs=%d)\n",
                         fleetStats.enemyEzEvaluatedFrames,
                         fleetStats.enemyEzSuperiorityFrames,
                         fleetStats.enemyEzMiscalibratedSuperiorityFrames,
-                        fleetStats.enemyEzCalibrationAccuracyPct));
+                        fleetStats.enemyEzCalibrationAccuracyPct,
+                        fleetStats.enemyEzArrivalActualOverPredP50,
+                        fleetStats.enemyEzHostile15sZeroPct,
+                        fleetStats.enemyEzContinuousMatchedPairs));
             }
             if (fleetStats.playerStrikeStagingFrames + fleetStats.playerStrikeCommittedFrames
+                    + fleetStats.playerStrikeEpisodesTotal + fleetStats.enemyStrikeEpisodesTotal
                     + fleetStats.playerVoidstrikePackagesSeen + fleetStats.enemyVoidstrikePackagesSeen > 0) {
                 sb.append(String.format(
                         Locale.ROOT,
-                        "  Strike & Voidstrike Funnel: P-Strike(stage=%df, commit=%df) E-Strike(stage=%df, commit=%df) | P-Voidstrikes=%d(reached=%d, ftrLoss=%.0f%%) E-Voidstrikes=%d(reached=%d)\n",
+                        "  Strike & Voidstrike Funnel: P-Strike(ep=%d[staged=%d,bypass=%d], stage=%df, commit=%df) E-Strike(ep=%d[staged=%d,bypass=%d], stage=%df, commit=%df) | P-Voidstrikes=%d(reached=%d, ftrLoss=%.0f%%) E-Voidstrikes=%d(reached=%d)\n",
+                        fleetStats.playerStrikeEpisodesTotal, fleetStats.playerStrikeEpisodesStaged, fleetStats.playerStrikeEpisodesBypassed,
                         fleetStats.playerStrikeStagingFrames, fleetStats.playerStrikeCommittedFrames,
+                        fleetStats.enemyStrikeEpisodesTotal, fleetStats.enemyStrikeEpisodesStaged, fleetStats.enemyStrikeEpisodesBypassed,
                         fleetStats.enemyStrikeStagingFrames, fleetStats.enemyStrikeCommittedFrames,
                         fleetStats.playerVoidstrikePackagesSeen, fleetStats.playerVoidstrikeTargetReachedCount,
                         fleetStats.playerVoidstrikeFighterLossPct,
@@ -642,11 +697,12 @@ public final class BattleReplayAnalyzer {
                 DivisionStats ds = divisionStats.get(i);
                 if (ds.activeSec <= 0.5f) continue;
                 String standoffStr = ds.inContactSec >= 1.0f
-                        ? String.format(Locale.ROOT, "%+4.0fu(P90=%3.0fu)", ds.standoffSignedErrorMeanSu, ds.standoffAbsErrorP90Su)
-                        : "   no-contact ";
+                        ? String.format(Locale.ROOT, "%+4.0fu(lead=%+4.0fu,med=%+4.0fu)",
+                                ds.standoffSignedErrorMeanSu, ds.leadShipGunRangeOffsetMeanSu, ds.medianShipGunRangeOffsetMeanSu)
+                        : "         no-contact         ";
                 sb.append(String.format(
                         Locale.ROOT,
-                        "  [%s] %-25s arch=%-19s coh=%3.0f%% sprd(%.2f/%.2f) flips=%4.1f/m(r=%d) contactErr=%s close=%+4.0fsu/s dom=%s\n",
+                        "  [%s] %-25s arch=%-19s coh=%3.0f%% sprd(%.2f/%.2f) flips=%4.1f/m(r=%d) contactErr=%s close=%+4.0f(stn=%+4.0f)su/s dom=%s\n",
                         ds.def.side == 0 ? (ds.def.ally ? "ALLY" : "PLYR") : "ENMY",
                         truncate(ds.def.name, 25),
                         truncate(ds.def.archetype, 19),
@@ -657,6 +713,7 @@ public final class BattleReplayAnalyzer {
                         ds.rapidFlipCount,
                         standoffStr,
                         ds.approachClosingSpeedMeanSu,
+                        ds.stationClosingSpeedMeanSu,
                         ds.dominantIntent));
             }
 
@@ -672,11 +729,11 @@ public final class BattleReplayAnalyzer {
                     playerShipStragglerPct.mean));
             sb.append(String.format(
                     Locale.ROOT,
-                    "  Friendly LOF vs clear-line baseline: P(occluded=%.1f%%, fire %.1f%% occluded vs %.1f%% clear, real loss=%.1f pts) E(occluded=%.1f%%, fire %.1f%% vs %.1f%%, real loss=%.1f pts)\n",
-                    playerLofBaseRate.occludedSharePct(), playerLofBaseRate.fireRateOccludedPct(),
-                    playerLofBaseRate.fireRateClearPct(), playerLofBaseRate.realLossPts(),
-                    enemyLofBaseRate.occludedSharePct(), enemyLofBaseRate.fireRateOccludedPct(),
-                    enemyLofBaseRate.fireRateClearPct(), enemyLofBaseRate.realLossPts()));
+                    "  Friendly LOF vs clear-line baseline: P(occluded=%.1f%% [otherDiv=%.0f%%,sameDiv=%.0f%%], fire %.1f%% occluded vs %.1f%% clear, real loss=%.1f pts) E(occluded=%.1f%% [otherDiv=%.0f%%], fire %.1f%% vs %.1f%%, real loss=%.1f pts)\n",
+                    playerLofBaseRate.occludedSharePct(), playerLofBaseRate.otherDivShareOfOccludedPct(), playerLofBaseRate.sameDivShareOfOccludedPct(),
+                    playerLofBaseRate.fireRateOccludedPct(), playerLofBaseRate.fireRateClearPct(), playerLofBaseRate.realLossPts(),
+                    enemyLofBaseRate.occludedSharePct(), enemyLofBaseRate.otherDivShareOfOccludedPct(),
+                    enemyLofBaseRate.fireRateOccludedPct(), enemyLofBaseRate.fireRateClearPct(), enemyLofBaseRate.realLossPts()));
             for (int i = 0; i < shipStats.size(); i++) {
                 ShipStats ss = shipStats.get(i);
                 if (ss.def.side != 0 || ss.survivalSec <= 0.5f) continue;
@@ -799,6 +856,9 @@ public final class BattleReplayAnalyzer {
         public final List<Float> spreadP50s = new ArrayList<Float>();
         public final List<Float> flipsPerMin = new ArrayList<Float>();
         public final List<Float> inContactStandoffErrs = new ArrayList<Float>();
+        public final List<Float> inContactLeadRangeOffsets = new ArrayList<Float>();
+        public final List<Float> inContactMedRangeOffsets = new ArrayList<Float>();
+        public final List<Float> stationClosingSpeeds = new ArrayList<Float>();
         public int appearances = 0;
         public int rapidFlipTotal = 0;
     }
@@ -815,6 +875,15 @@ public final class BattleReplayAnalyzer {
         public final List<Float> fireHerfindahlMeans = new ArrayList<Float>();
         public final List<Float> ezCalibrationAccuracies = new ArrayList<Float>();
         public final List<Float> enemyEzCalibrationAccuracies = new ArrayList<Float>();
+        public final List<Float> ezArrivalRatioP50s = new ArrayList<Float>();
+        public final List<Float> ezCenterDriftP50s = new ArrayList<Float>();
+        public final List<Float> ezHostile15sZeroPcts = new ArrayList<Float>();
+        public int pStrikeEpisodesTotal = 0;
+        public int pStrikeEpisodesStaged = 0;
+        public int pStrikeEpisodesBypassed = 0;
+        public int eStrikeEpisodesTotal = 0;
+        public int eStrikeEpisodesStaged = 0;
+        public int eStrikeEpisodesBypassed = 0;
         public final List<Float> c2MaxFrameMs = new ArrayList<Float>();
         public final List<Float> side0ShipGunUptimes = new ArrayList<Float>();
         public final List<Float> side1ShipGunUptimes = new ArrayList<Float>();
@@ -866,6 +935,19 @@ public final class BattleReplayAnalyzer {
             if (rep.fleetStats.enemyEzSuperiorityFrames > 0) {
                 enemyEzCalibrationAccuracies.add(Float.valueOf(rep.fleetStats.enemyEzCalibrationAccuracyPct));
             }
+            if (rep.fleetStats.ezContinuousMatchedPairs > 0) {
+                ezArrivalRatioP50s.add(Float.valueOf(rep.fleetStats.ezArrivalActualOverPredP50));
+                ezCenterDriftP50s.add(Float.valueOf(rep.fleetStats.ezCenterDriftP50Su));
+            }
+            if (rep.fleetStats.ezEvaluatedFrames > 0) {
+                ezHostile15sZeroPcts.add(Float.valueOf(rep.fleetStats.ezHostile15sZeroPct));
+            }
+            pStrikeEpisodesTotal += rep.fleetStats.playerStrikeEpisodesTotal;
+            pStrikeEpisodesStaged += rep.fleetStats.playerStrikeEpisodesStaged;
+            pStrikeEpisodesBypassed += rep.fleetStats.playerStrikeEpisodesBypassed;
+            eStrikeEpisodesTotal += rep.fleetStats.enemyStrikeEpisodesTotal;
+            eStrikeEpisodesStaged += rep.fleetStats.enemyStrikeEpisodesStaged;
+            eStrikeEpisodesBypassed += rep.fleetStats.enemyStrikeEpisodesBypassed;
             if (rep.fleetStats.c2FrameMaxMs > 0f) {
                 c2MaxFrameMs.add(Float.valueOf(rep.fleetStats.c2FrameMaxMs));
             }
@@ -928,6 +1010,11 @@ public final class BattleReplayAnalyzer {
                     ar.flipsPerMin.add(Float.valueOf(ds.intentTransitionsPerMin));
                     if (ds.inContactSec >= 2.0f) {
                         ar.inContactStandoffErrs.add(Float.valueOf(ds.standoffSignedErrorMeanSu));
+                        ar.inContactLeadRangeOffsets.add(Float.valueOf(ds.leadShipGunRangeOffsetMeanSu));
+                        ar.inContactMedRangeOffsets.add(Float.valueOf(ds.medianShipGunRangeOffsetMeanSu));
+                    }
+                    if (Math.abs(ds.stationClosingSpeedMeanSu) > 0.01f) {
+                        ar.stationClosingSpeeds.add(Float.valueOf(ds.stationClosingSpeedMeanSu));
                     }
                 }
             }
@@ -955,6 +1042,9 @@ public final class BattleReplayAnalyzer {
             Distribution hhiDist = new Distribution(fireHerfindahlMeans);
             Distribution ezDist = new Distribution(ezCalibrationAccuracies);
             Distribution eEzDist = new Distribution(enemyEzCalibrationAccuracies);
+            Distribution ezArrDist = new Distribution(ezArrivalRatioP50s);
+            Distribution ezDriftDist = new Distribution(ezCenterDriftP50s);
+            Distribution ezZeroDist = new Distribution(ezHostile15sZeroPcts);
             Distribution pGunDist = new Distribution(side0ShipGunUptimes);
             Distribution eGunDist = new Distribution(side1ShipGunUptimes);
             Distribution lofDist = new Distribution(side0LofOccludedPcts);
@@ -992,6 +1082,14 @@ public final class BattleReplayAnalyzer {
                     eEzDist.count > 0 ? eEzDist.mean : 100f, eEzDist.count));
             sb.append(String.format(
                     Locale.ROOT,
+                    "  EZ Continuous 15s & Strikes: TSF-ArrivalP50=%.2fx, DriftP50=%.0fu, h15sZero=%.1f%% | P-StrikeEp=%d[staged=%d,bypass=%d] E-StrikeEp=%d[staged=%d,bypass=%d]\n",
+                    ezArrDist.count > 0 ? ezArrDist.mean : 1.0f,
+                    ezDriftDist.mean,
+                    ezZeroDist.mean,
+                    pStrikeEpisodesTotal, pStrikeEpisodesStaged, pStrikeEpisodesBypassed,
+                    eStrikeEpisodesTotal, eStrikeEpisodesStaged, eStrikeEpisodesBypassed));
+            sb.append(String.format(
+                    Locale.ROOT,
                     "[COHORT TIER 2 — DIVISIONS]   SpreadRatio P50: Mean=%.2f (P10=%.2f, P50=%.2f, P90=%.2f) | IntentFlips/min: Mean=%.2f (P90=%.2f)\n",
                     sprdDist.mean, sprdDist.p10, sprdDist.p50, sprdDist.p90, flipDist.mean, flipDist.p90));
             for (ArchetypeCohortRow ar : archetypeRows.values()) {
@@ -999,10 +1097,14 @@ public final class BattleReplayAnalyzer {
                 Distribution sD = new Distribution(ar.spreadP50s);
                 Distribution fD = new Distribution(ar.flipsPerMin);
                 Distribution eD = new Distribution(ar.inContactStandoffErrs);
+                Distribution lrD = new Distribution(ar.inContactLeadRangeOffsets);
+                Distribution mrD = new Distribution(ar.inContactMedRangeOffsets);
+                Distribution scD = new Distribution(ar.stationClosingSpeeds);
                 sb.append(String.format(
                         Locale.ROOT,
-                        "  [ARCH] %-24s n=%3d coh=%.0f%% spreadP50=%.2f(P90=%.2f) flips=%.1f/m(rapid=%d) contactStandoffErr=%+.0fu\n",
-                        ar.archetype, ar.appearances, cD.mean, sD.mean, sD.p90, fD.mean, ar.rapidFlipTotal, eD.mean));
+                        "  [ARCH] %-24s n=%3d coh=%.0f%% spreadP50=%.2f(P90=%.2f) flips=%.1f/m(rapid=%d) centErr=%+.0fu(leadRng=%+.0fu,medRng=%+.0fu) stnClose=%+.0fsu/s\n",
+                        ar.archetype, ar.appearances, cD.mean, sD.mean, sD.p90, fD.mean, ar.rapidFlipTotal,
+                        eD.mean, lrD.mean, mrD.mean, scD.mean));
             }
             sb.append(String.format(
                     Locale.ROOT,
@@ -1011,9 +1113,9 @@ public final class BattleReplayAnalyzer {
                     eGunDist.mean, lofDist.mean, brkDist.mean, hesDist.mean, stragDist.mean));
             sb.append(String.format(
                     Locale.ROOT,
-                    "  P0 Friendly LOF vs clear-line baseline: occluded=%.1f%% | fire %.1f%% occluded vs %.1f%% clear | real loss=%.1f pts\n",
-                    side0LofBaseRate.occludedSharePct(), side0LofBaseRate.fireRateOccludedPct(),
-                    side0LofBaseRate.fireRateClearPct(), side0LofBaseRate.realLossPts()));
+                    "  P0 Friendly LOF vs clear-line baseline: occluded=%.1f%% [otherDiv=%.0f%%,sameDiv=%.0f%%] | fire %.1f%% occluded vs %.1f%% clear | real loss=%.1f pts\n",
+                    side0LofBaseRate.occludedSharePct(), side0LofBaseRate.otherDivShareOfOccludedPct(), side0LofBaseRate.sameDivShareOfOccludedPct(),
+                    side0LofBaseRate.fireRateOccludedPct(), side0LofBaseRate.fireRateClearPct(), side0LofBaseRate.realLossPts()));
             for (HullCohortRow hr : hullRows.values()) {
                 Distribution gD = new Distribution(hr.gunUptimes);
                 Distribution lD = new Distribution(hr.lofPcts);
@@ -1644,10 +1746,11 @@ public final class BattleReplayAnalyzer {
                         st.inRangeReadySec += dt;
                         // Occlusion against its own baseline (firing or not): v3 records the flag on every frame;
                         // v1/v2 only flagged non-firing frames, so they recompute the same ray test on all frames.
+                        int blockerKind = classifyFriendlyLofBlocker(battle, shipGrid[f], si, s, def);
                         boolean occludedAnyFrame = isV3
                                 ? (s.flags & BattleFlightRecorder.SHIP_FLAG_FRIENDLY_LOF_OCCLUDED) != 0
-                                : isFriendlyLofOccludedV1Fallback(battle, shipGrid[f], si, s, def);
-                        st.lofBaseRate.add(occludedAnyFrame, firing, dt);
+                                : (blockerKind > 0);
+                        st.lofBaseRate.add(occludedAnyFrame, firing, dt, occludedAnyFrame ? blockerKind : 0);
                         if (firing) {
                             st.firingInRangeSec += dt;
                         } else {
@@ -1815,9 +1918,15 @@ public final class BattleReplayAnalyzer {
 
             List<Float> standoffSignedErrs = new ArrayList<Float>();
             List<Float> standoffAbsErrs = new ArrayList<Float>();
+            List<Float> leadGunRangeOffsets = new ArrayList<Float>();
+            List<Float> medGunRangeOffsets = new ArrayList<Float>();
             List<Float> closingSpeeds = new ArrayList<Float>();
+            List<Float> stationClosingSpeeds = new ArrayList<Float>();
+            List<Float> shipRangeScratch = new ArrayList<Float>();
             Float prevDistToTarget = null;
             int prevTargetDivIdx = -1;
+            Float prevCx = null;
+            Float prevCy = null;
 
             float playerOrderSec = 0f;
             float mainEffortSec = 0f;
@@ -1828,10 +1937,28 @@ public final class BattleReplayAnalyzer {
                 DivSample d = divGrid[f][di];
                 if (d == null || d.alive <= 0) {
                     prevDistToTarget = null;
+                    prevCx = null;
+                    prevCy = null;
                     continue;
                 }
                 float dt = dtAtFrame[f];
                 ds.activeSec += dt;
+
+                // Net closing speed toward assigned stationPoint when >600u away (measures true station-closing velocity)
+                float sdx = d.sx - d.cx;
+                float sdy = d.sy - d.cy;
+                float distToStation = (float) Math.sqrt(sdx * sdx + sdy * sdy);
+                if (prevCx != null && distToStation > 600f && dt > 0.05f) {
+                    float prevSdx = d.sx - prevCx.floatValue();
+                    float prevSdy = d.sy - prevCy.floatValue();
+                    float prevDistToCurStation = (float) Math.sqrt(prevSdx * prevSdx + prevSdy * prevSdy);
+                    float stnClose = (prevDistToCurStation - distToStation) / dt;
+                    if (Math.abs(stnClose) < 900f) {
+                        stationClosingSpeeds.add(Float.valueOf(stnClose));
+                    }
+                }
+                prevCx = Float.valueOf(d.cx);
+                prevCy = Float.valueOf(d.cy);
 
                 if ((d.divFlags & BattleFlightRecorder.DIV_FLAG_PLAYER_ORDER) != 0) playerOrderSec += dt;
                 if ((d.divFlags & BattleFlightRecorder.DIV_FLAG_MAIN_EFFORT) != 0) mainEffortSec += dt;
@@ -1935,6 +2062,22 @@ public final class BattleReplayAnalyzer {
                             float err = dist - d.standoff;
                             standoffSignedErrs.add(Float.valueOf(err));
                             standoffAbsErrs.add(Float.valueOf(Math.abs(err)));
+                            shipRangeScratch.clear();
+                            for (int si = 0; si < nShips; si++) {
+                                ShipSample ms = shipGrid[f][si];
+                                if (ms == null || ms.divIdx != di || !ms.isAlive()) continue;
+                                ShipDef sd = battle.ships.get(si);
+                                if (sd == null || sd.mainRange <= 100f) continue;
+                                float nd = computeNearestEnemyDistV1Fallback(battle, shipGrid[f], ms, sd);
+                                if (nd < 50000f) {
+                                    shipRangeScratch.add(Float.valueOf(nd - sd.mainRange));
+                                }
+                            }
+                            if (!shipRangeScratch.isEmpty()) {
+                                Collections.sort(shipRangeScratch);
+                                leadGunRangeOffsets.add(shipRangeScratch.get(0));
+                                medGunRangeOffsets.add(shipRangeScratch.get(shipRangeScratch.size() / 2));
+                            }
                         } else {
                             ds.approachMarchSec += dt;
                             if (prevDistToTarget != null && prevTargetDivIdx == tgtTrackKey && dt > 0.05f) {
@@ -1984,10 +2127,16 @@ public final class BattleReplayAnalyzer {
 
             Distribution signedStandoff = new Distribution(standoffSignedErrs);
             Distribution absStandoff = new Distribution(standoffAbsErrs);
+            Distribution leadRngDist = new Distribution(leadGunRangeOffsets);
+            Distribution medRngDist = new Distribution(medGunRangeOffsets);
             Distribution closeDist = new Distribution(closingSpeeds);
+            Distribution stnCloseDist = new Distribution(stationClosingSpeeds);
             ds.standoffSignedErrorMeanSu = signedStandoff.mean;
             ds.standoffAbsErrorP90Su = absStandoff.p90;
+            ds.leadShipGunRangeOffsetMeanSu = leadRngDist.mean;
+            ds.medianShipGunRangeOffsetMeanSu = medRngDist.mean;
             ds.approachClosingSpeedMeanSu = closeDist.mean;
+            ds.stationClosingSpeedMeanSu = stnCloseDist.mean;
             ds.playerOrderSharePct = ds.activeSec > 0.5f ? (100f * playerOrderSec / ds.activeSec) : 0f;
             ds.mainEffortSharePct = ds.activeSec > 0.5f ? (100f * mainEffortSec / ds.activeSec) : 0f;
             ds.overkilledTargetSharePct = ds.activeSec > 0.5f ? (100f * overkilledTgtSec / ds.activeSec) : 0f;
@@ -2040,6 +2189,17 @@ public final class BattleReplayAnalyzer {
         Map<Integer, Boolean> eVsReachedTarget = new HashMap<Integer, Boolean>();
         List<Float> pDeclinedLfrs = new ArrayList<Float>();
         List<Float> eDeclinedLfrs = new ArrayList<Float>();
+        List<Float> pEzArrivalRatios = new ArrayList<Float>();
+        List<Float> pEzCenterDrifts = new ArrayList<Float>();
+        List<Float> eEzArrivalRatios = new ArrayList<Float>();
+        int pEzH15ZeroCount = 0;
+        int eEzH15ZeroCount = 0;
+        boolean pStrikeActivePrev = false;
+        boolean pStrikeEpisodeSawStaging = false;
+        int pStrikePrevTargetDiv = -99;
+        boolean eStrikeActivePrev = false;
+        boolean eStrikeEpisodeSawStaging = false;
+        int eStrikePrevTargetDiv = -99;
 
         for (int f = 0; f < nFrames; f++) {
             FrameRecord fr = battle.frames.get(f);
@@ -2066,15 +2226,71 @@ public final class BattleReplayAnalyzer {
                 }
             }
 
+            boolean pHasStrikeNow = false;
+            boolean pStagingNow = false;
+            int pTargetNow = -99;
+            boolean eHasStrikeNow = false;
+            boolean eStagingNow = false;
+            int eTargetNow = -99;
             for (int sti = 0; sti < fr.strikes.size(); sti++) {
                 StrikeSample st = fr.strikes.get(sti);
                 if (st.side == 0) {
+                    pHasStrikeNow = true;
+                    pTargetNow = st.targetDivIdx;
                     if (st.committed) rep.fleetStats.playerStrikeCommittedFrames++;
-                    else rep.fleetStats.playerStrikeStagingFrames++;
+                    else {
+                        rep.fleetStats.playerStrikeStagingFrames++;
+                        pStagingNow = true;
+                    }
                 } else {
+                    eHasStrikeNow = true;
+                    eTargetNow = st.targetDivIdx;
                     if (st.committed) rep.fleetStats.enemyStrikeCommittedFrames++;
-                    else rep.fleetStats.enemyStrikeStagingFrames++;
+                    else {
+                        rep.fleetStats.enemyStrikeStagingFrames++;
+                        eStagingNow = true;
+                    }
                 }
+            }
+            if (pHasStrikeNow) {
+                if (!pStrikeActivePrev || (pTargetNow != pStrikePrevTargetDiv && pStrikePrevTargetDiv != -99 && pStagingNow)) {
+                    if (pStrikeActivePrev) {
+                        if (pStrikeEpisodeSawStaging) rep.fleetStats.playerStrikeEpisodesStaged++;
+                        else rep.fleetStats.playerStrikeEpisodesBypassed++;
+                    }
+                    rep.fleetStats.playerStrikeEpisodesTotal++;
+                    pStrikeEpisodeSawStaging = pStagingNow;
+                } else if (pStagingNow) {
+                    pStrikeEpisodeSawStaging = true;
+                }
+                pStrikeActivePrev = true;
+                pStrikePrevTargetDiv = pTargetNow;
+            } else if (pStrikeActivePrev) {
+                if (pStrikeEpisodeSawStaging) rep.fleetStats.playerStrikeEpisodesStaged++;
+                else rep.fleetStats.playerStrikeEpisodesBypassed++;
+                pStrikeActivePrev = false;
+                pStrikeEpisodeSawStaging = false;
+                pStrikePrevTargetDiv = -99;
+            }
+            if (eHasStrikeNow) {
+                if (!eStrikeActivePrev || (eTargetNow != eStrikePrevTargetDiv && eStrikePrevTargetDiv != -99 && eStagingNow)) {
+                    if (eStrikeActivePrev) {
+                        if (eStrikeEpisodeSawStaging) rep.fleetStats.enemyStrikeEpisodesStaged++;
+                        else rep.fleetStats.enemyStrikeEpisodesBypassed++;
+                    }
+                    rep.fleetStats.enemyStrikeEpisodesTotal++;
+                    eStrikeEpisodeSawStaging = eStagingNow;
+                } else if (eStagingNow) {
+                    eStrikeEpisodeSawStaging = true;
+                }
+                eStrikeActivePrev = true;
+                eStrikePrevTargetDiv = eTargetNow;
+            } else if (eStrikeActivePrev) {
+                if (eStrikeEpisodeSawStaging) rep.fleetStats.enemyStrikeEpisodesStaged++;
+                else rep.fleetStats.enemyStrikeEpisodesBypassed++;
+                eStrikeActivePrev = false;
+                eStrikeEpisodeSawStaging = false;
+                eStrikePrevTargetDiv = -99;
             }
 
             // EXECUTE_STRIKE order compliance (allied AI divisions answer to their own OTC and are left out)
@@ -2163,10 +2379,12 @@ public final class BattleReplayAnalyzer {
             // Symmetric Engagement Zone 15s Forward Calibration Check (Side 0 and Side 1)
             int fFuture = findFrameAtOrAfter(battle.frames, f, fr.time + 15.0f);
             if (fFuture > f) {
+                FrameRecord futFr = battle.frames.get(fFuture);
                 for (int zi = 0; zi < fr.zones.size(); zi++) {
                     ZoneSample zs = fr.zones.get(zi);
                     if (zs.hostileNow + zs.hostileIn15s < 4.0f) continue;
                     rep.fleetStats.ezEvaluatedFrames++;
+                    if (zs.hostileIn15s <= 0.05f) pEzH15ZeroCount++;
                     float predRatio = zs.getHorizon15sRatio();
                     if (predRatio >= 1.25f) {
                         rep.fleetStats.ezSuperiorityFrames++;
@@ -2175,11 +2393,25 @@ public final class BattleReplayAnalyzer {
                             rep.fleetStats.ezMiscalibratedSuperiorityFrames++;
                         }
                     }
+                    float predFriendly15 = zs.friendlyNow + zs.friendlyIn15s;
+                    if (predFriendly15 >= 4.0f && zs.persistentId >= 0) {
+                        for (int fzi = 0; fzi < futFr.zones.size(); fzi++) {
+                            ZoneSample fz = futFr.zones.get(fzi);
+                            if (fz.persistentId == zs.persistentId) {
+                                pEzArrivalRatios.add(Float.valueOf(fz.friendlyNow / predFriendly15));
+                                float cdx = fz.cx - zs.cx;
+                                float cdy = fz.cy - zs.cy;
+                                pEzCenterDrifts.add(Float.valueOf((float) Math.sqrt(cdx * cdx + cdy * cdy)));
+                                break;
+                            }
+                        }
+                    }
                 }
                 for (int zi = 0; zi < fr.enemyZones.size(); zi++) {
                     ZoneSample ezs = fr.enemyZones.get(zi);
                     if (ezs.hostileNow + ezs.hostileIn15s < 4.0f) continue;
                     rep.fleetStats.enemyEzEvaluatedFrames++;
+                    if (ezs.hostileIn15s <= 0.05f) eEzH15ZeroCount++;
                     float predRatio = ezs.getHorizon15sRatio();
                     if (predRatio >= 1.25f) {
                         rep.fleetStats.enemyEzSuperiorityFrames++;
@@ -2189,9 +2421,40 @@ public final class BattleReplayAnalyzer {
                             rep.fleetStats.enemyEzMiscalibratedSuperiorityFrames++;
                         }
                     }
+                    float predFriendly15 = ezs.friendlyNow + ezs.friendlyIn15s;
+                    if (predFriendly15 >= 4.0f && ezs.persistentId >= 0) {
+                        for (int fzi = 0; fzi < futFr.enemyZones.size(); fzi++) {
+                            ZoneSample fz = futFr.enemyZones.get(fzi);
+                            if (fz.persistentId == ezs.persistentId) {
+                                eEzArrivalRatios.add(Float.valueOf(fz.friendlyNow / predFriendly15));
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
+        if (pStrikeActivePrev) {
+            if (pStrikeEpisodeSawStaging) rep.fleetStats.playerStrikeEpisodesStaged++;
+            else rep.fleetStats.playerStrikeEpisodesBypassed++;
+        }
+        if (eStrikeActivePrev) {
+            if (eStrikeEpisodeSawStaging) rep.fleetStats.enemyStrikeEpisodesStaged++;
+            else rep.fleetStats.enemyStrikeEpisodesBypassed++;
+        }
+        rep.fleetStats.ezContinuousMatchedPairs = pEzArrivalRatios.size();
+        if (!pEzArrivalRatios.isEmpty()) {
+            rep.fleetStats.ezArrivalActualOverPredP50 = new Distribution(pEzArrivalRatios).p50;
+            rep.fleetStats.ezCenterDriftP50Su = new Distribution(pEzCenterDrifts).p50;
+        }
+        rep.fleetStats.ezHostile15sZeroPct = rep.fleetStats.ezEvaluatedFrames > 0
+                ? (100f * pEzH15ZeroCount / rep.fleetStats.ezEvaluatedFrames) : 0f;
+        rep.fleetStats.enemyEzContinuousMatchedPairs = eEzArrivalRatios.size();
+        if (!eEzArrivalRatios.isEmpty()) {
+            rep.fleetStats.enemyEzArrivalActualOverPredP50 = new Distribution(eEzArrivalRatios).p50;
+        }
+        rep.fleetStats.enemyEzHostile15sZeroPct = rep.fleetStats.enemyEzEvaluatedFrames > 0
+                ? (100f * eEzH15ZeroCount / rep.fleetStats.enemyEzEvaluatedFrames) : 0f;
 
         if (!pDeclinedLfrs.isEmpty()) {
             rep.fleetStats.playerStrikeDeclinedLfrP50 = new Distribution(pDeclinedLfrs).p50;
@@ -2325,18 +2588,33 @@ public final class BattleReplayAnalyzer {
             int selfIdx,
             ShipSample self,
             ShipDef selfDef) {
+        return classifyFriendlyLofBlocker(battle, frameShips, selfIdx, self, selfDef) > 0;
+    }
+
+    /**
+     * Classifies the primary hull blocking {@code self -> refEnemy}:
+     * {@code 0 = clear}, {@code 1 = SAME_DIV}, {@code 2 = OTHER_DIV}, {@code 3 = HULK}.
+     */
+    private static int classifyFriendlyLofBlocker(
+            RecordedBattle battle,
+            ShipSample[] frameShips,
+            int selfIdx,
+            ShipSample self,
+            ShipDef selfDef) {
         ShipSample refEnemy = resolveReferenceEnemyV1Fallback(battle, frameShips, self, selfDef);
-        if (refEnemy == null) return false;
+        if (refEnemy == null) return 0;
         float dx = refEnemy.x - self.x;
         float dy = refEnemy.y - self.y;
         float distSq = dx * dx + dy * dy;
-        if (distSq <= 8100f) return false;
+        if (distSq <= 8100f) return 0;
         float dist = (float) Math.sqrt(distSq);
         float ux = dx / dist;
         float uy = dy / dist;
 
         // Same ray test as BattleFlightRecorder.isFriendlyBlockingLineOfFire: live friendlies and hulks of either
-        // side block, padded by the recorded collision radius (not a hull-size guess)
+        // side block, padded by the recorded collision radius (not a hull-size guess). Prefer attributing live
+        // OTHER_DIV / SAME_DIV blockers over hulks when multiple hulls overlap the firing ray.
+        int found = 0;
         for (int i = 0; i < frameShips.length; i++) {
             if (i == selfIdx) continue;
             ShipSample blocker = frameShips[i];
@@ -2353,10 +2631,16 @@ public final class BattleReplayAnalyzer {
             float perp = Math.abs(ax * (-uy) + ay * ux);
             float blockRad = Math.max(45f, blockerDef.colRad * 0.92f + 28f);
             if (perp <= blockRad) {
-                return true;
+                if (!alive) {
+                    if (found == 0) found = 3;
+                } else if (self.divIdx >= 0 && blocker.divIdx == self.divIdx) {
+                    if (found == 0 || found == 3) found = 1;
+                } else {
+                    return 2;
+                }
             }
         }
-        return false;
+        return found;
     }
 
     private static boolean isOutOfArcV1Fallback(

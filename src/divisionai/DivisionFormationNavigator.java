@@ -308,6 +308,12 @@ public class DivisionFormationNavigator {
             if (peerDiv == null || peerDiv == div || !peerDiv.isCombatEffective()) continue;
             if (peerDiv == div.targetFriendlyDivision) continue;
             float minInter = Math.max(desiredInter, peerDiv.divisionInterval) * 0.85f;
+            // Spec 01 C2-INV-29: During pre-contact fleet-formation march, divisions already have edge-to-edge
+            // non-overlapping fleetFormationOffsets! Only apply emergency separation when centroids genuinely
+            // intrude (< 58% of normal combat interval), preventing 1,200u sideways shoves and ratcheting!
+            if (!myGroup.mainBodyContactDeveloped && div.hasFleetFormationOffset && peerDiv.hasFleetFormationOffset) {
+                minInter = Math.max(360f * iScale, minInter * 0.58f);
+            }
             float rawDx = div.centroid.x - peerDiv.centroid.x;
             float rawDy = div.centroid.y - peerDiv.centroid.y;
             float rawCentroidDist = (float) Math.sqrt(rawDx * rawDx + rawDy * rawDy);
@@ -420,6 +426,20 @@ public class DivisionFormationNavigator {
                     || div.currentIntent == DivisionIntentType.REINFORCE_DIVISION
                     || div.hasRouteWaypoint)
                     && marchDist > 680f;
+            boolean preContactFleetLineMarch = myGroup != null
+                    && !myGroup.mainBodyContactDeveloped
+                    && div.hasFleetFormationOffset
+                    && !uncapturedObjectiveMarch
+                    && !OtcAI.isPursuitBattle(engine, myGroup)
+                    && div.localEnemyStrength < 6f
+                    && div.incomingInRangeFirepower <= 0f
+                    && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
+                    && div.currentIntent != DivisionIntentType.WORK_FLANK
+                    && div.currentIntent != DivisionIntentType.TAKE_SCREENING_STATION
+                    && div.currentIntent != DivisionIntentType.REINFORCE_DIVISION
+                    && div.currentIntent != DivisionIntentType.HAUL_OUT_TO_VENT
+                    && div.currentIntent != DivisionIntentType.BREAK_OFF_AND_RETIRE
+                    && !div.hasRouteWaypoint;
             if (div.targetEnemyDivision != null && !(uncapturedObjectiveMarch && marchDist > 450f)) {
                 Vector2f visEnemy = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
                 float dx = visEnemy.x - div.centroid.x;
@@ -436,6 +456,15 @@ public class DivisionFormationNavigator {
                 } else if (len > 1f) {
                     desiredFwdX = dx / len;
                     desiredFwdY = dy / len;
+                }
+            } else if (preContactFleetLineMarch) {
+                // Spec 01 C2-INV-29: During pre-contact fleet-formation advance, lock formationHeading toward the
+                // expected enemy front (echelonAxis / map front), NEVER slewing 90 deg sideways toward a laterally
+                // shifted station point! Ships strafe smoothly into their lateral lane with bows facing the enemy.
+                if (myGroup.echelonFrameInitialized
+                        && (Math.abs(myGroup.echelonAxisX) > 0.01f || Math.abs(myGroup.echelonAxisY) > 0.01f)) {
+                    desiredFwdX = myGroup.echelonAxisX;
+                    desiredFwdY = myGroup.echelonAxisY;
                 }
             } else if (div.centroid != null && rawCenter != null) {
                 float dx = rawCenter.x - div.centroid.x;
@@ -749,18 +778,32 @@ public class DivisionFormationNavigator {
         ShipAPI refShip = (div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk()
                 && !flagshipDetachedOrPilotedAway)
                 ? div.flagship : null;
-        float refX = (refShip != null)
-                ? (refShip.getLocation().x * 0.55f + curCenterX * 0.45f)
-                : curCenterX;
-        float refY = (refShip != null)
-                ? (refShip.getLocation().y * 0.55f + curCenterY * 0.45f)
-                : curCenterY;
-        float refOffLx = (refShip != null)
-                ? (slotLx[leadIdx] * 0.55f + meanSlotLx * 0.45f)
-                : meanSlotLx;
-        float refOffLy = (refShip != null)
-                ? (slotLy[leadIdx] * 0.55f + meanSlotLy * 0.45f)
-                : meanSlotLy;
+        // Spec 01 C2-INV-29: Anchor marching rank dressing primarily to the division's formation corridor
+        // (curCenter) laterally while using refShip/slowest longitudinal progress, preventing a bumped flagship
+        // from pulling the entire division sideways across adjacent fleet lanes!
+        float refX;
+        float refY;
+        float refOffLx;
+        float refOffLy;
+        if (refShip != null && refShip.getLocation() != null) {
+            float curRelS = curCenterX * fwdX + curCenterY * fwdY;
+            float curRelP = curCenterX * latX + curCenterY * latY;
+            float shipRelS = refShip.getLocation().x * fwdX + refShip.getLocation().y * fwdY;
+            float shipRelP = refShip.getLocation().x * latX + refShip.getLocation().y * latY;
+            float maxFlagLatPull = Math.max(120f, div.stationSpacing * 0.45f);
+            float clampedLatDiff = Math.max(-maxFlagLatPull, Math.min(maxFlagLatPull, shipRelP - curRelP));
+            float refP = curRelP + clampedLatDiff * 0.25f;
+            float refS = shipRelS * 0.50f + curRelS * 0.50f;
+            refX = fwdX * refS + latX * refP;
+            refY = fwdY * refS + latY * refP;
+            refOffLx = slotLx[leadIdx] * 0.25f + meanSlotLx * 0.75f;
+            refOffLy = slotLy[leadIdx] * 0.50f + meanSlotLy * 0.50f;
+        } else {
+            refX = curCenterX;
+            refY = curCenterY;
+            refOffLx = meanSlotLx;
+            refOffLy = meanSlotLy;
+        }
 
         float minSpd = computeDivisionSustainableSpeed(div, alive);
         float maxSpd = computeDivisionMaxMemberSpeed(div, alive);
@@ -830,6 +873,20 @@ public class DivisionFormationNavigator {
      */
     public static boolean isDivisionInOutOfCombatMarch(CombatEngineAPI engine, DivisionState div) {
         if (div == null) return false;
+        // Spec 01 C2-INV-28: Mixed-speed carrier divisions (e.g., 21 su/s supercarrier + 56 su/s escort Herons)
+        // launch fighters from 7,000u+ away; keep formation speed pacing active unless the carrier HULLS themselves
+        // face direct surface threat or are executing a withdrawal/vent maneuver!
+        if (div.archetype != null && div.archetype.isCarrierArchetype()) {
+            if (div.incomingInRangeFirepower > 2f || div.localEnemyStrength >= 6f) {
+                return false;
+            }
+            if (div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                    || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                    || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) {
+                return false;
+            }
+            return true;
+        }
         if (div.inRangeFirepowerScore > 0f
                 || div.incomingInRangeFirepower > 2f
                 || div.engagementLevel >= 0.12f
@@ -1661,14 +1718,36 @@ public class DivisionFormationNavigator {
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float standoff = (screenDiv != null) ? Math.max(550f, screenDiv.standoffRange) : 750f;
 
-        // Zero-Bearing-Rate Aegis Picket: if ONLY ONE division is screening protectedDiv, center it directly on the
-        // threat line-of-bearing (`lateralOffset = 0`) so 4x-speed missiles and fast bombers fly straight down the
-        // throats of its forward PD arcs (~0 deg/s crossing angular rate) instead of streaking past a side-parked screen!
+        // Zero-Bearing-Rate Aegis Picket vs Shoulder-Clear Surface Screen (Spec 01 C2-INV-24):
+        //  - For CARRIER protectedDivs or scaled high-speed missile physics (wScale > 1.45, e.g. Better Combat 4x missiles),
+        //    center a lone screen directly on the threat line-of-bearing (`lateralOffset = 0`) so missiles/bombers fly
+        //    down forward PD throats (~0 deg/s crossing angular rate).
+        //  - For engaged direct-fire SURFACE protectedDivs at vanilla/near-vanilla weapon scales (wScale <= 1.45), slide
+        //    the screen laterally onto the protected division's firing-corridor shoulder once guns bear or friendly LOF
+        //    occlusion registers, so screening frigates never park across friendly cruiser/capital main batteries!
+        boolean protectedIsCarrier = protectedDiv.archetype != null && protectedDiv.archetype.isCarrierArchetype();
         boolean multipleScreensOnSameAnchor = ShipCaptainAI.hasSiblingScreenOnSameAnchor(screenDiv, protectedDiv, side);
-        float flankSign = (screenDiv != null && screenDiv.divisionNumber % 2 == 0) ? -1f : 1f;
-        float lateralOffset = (multipleScreensOnSameAnchor && screenDiv != null)
-                ? Math.max(320f, screenDiv.stationSpacing * 0.75f) * flankSign
-                : 0f;
+        boolean surfaceGunsShadowedByScreen = !protectedIsCarrier
+                && wScale <= 1.45f
+                && protectedDiv.friendlyLofOccludedFraction >= 0.24f
+                && protectedDiv.inRangeFirepowerScore > 0.5f;
+        float flankSign;
+        if (surfaceGunsShadowedByScreen && Math.abs(protectedDiv.friendlyLofUnmaskSign) > 0.5f) {
+            // Unmask in the opposite lateral direction of the protected gun line's unmask sign so screen & gun line part cleanly
+            flankSign = -protectedDiv.friendlyLofUnmaskSign;
+        } else {
+            flankSign = (screenDiv != null && screenDiv.consentedWingSide != 0)
+                    ? (float) screenDiv.consentedWingSide
+                    : ((screenDiv != null && screenDiv.divisionNumber % 2 == 0) ? -1f : 1f);
+        }
+        float lateralOffset;
+        if (surfaceGunsShadowedByScreen) {
+            lateralOffset = Math.min(360f, Math.max(220f, protectedDiv.spreadRadius * 0.42f)) * flankSign;
+        } else if (multipleScreensOnSameAnchor && screenDiv != null) {
+            lateralOffset = Math.max(320f, screenDiv.stationSpacing * 0.75f) * flankSign;
+        } else {
+            lateralOffset = 0f;
+        }
 
         // Anti-Blink Rear-Guard & Adrift Sister Rescue Screen (Spec 01 C2-INV-17):
         // When protectedDiv suffers an adrift member or unshielded-stern blink infiltration, interpose the escort
@@ -1834,7 +1913,7 @@ public class DivisionFormationNavigator {
                 }
                 // If this flank station lands inside the enemy's active North/South-Center Reinforcement Gate, pull its
                 // depth onto the friendly-side gun-range shoulder (<= 0.86x weaponRange) instead of backing into dead space!
-                if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) >= 0.25f) {
+                if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) >= 0.20f) {
                     float safeGunShoulder = Math.min(flankRadius, Math.max(520f, weaponRange * 0.86f));
                     Vector2f oppSample = new Vector2f(
                             visEnemyPos.x - perpX * safeGunShoulder * 0.88f * assignedSide - fwdX * safeGunShoulder * 0.32f,
@@ -1856,6 +1935,9 @@ public class DivisionFormationNavigator {
                                 engine, flankerDiv, enemyDiv, visEnemyPos, outStation, 48f, 7, outStation);
                     }
                 }
+                // Spec 01 C2-INV-27/28: Apply spawn-throat guard AFTER arc/convergence optimization so nothing pushes
+                // flank stations back beneath incoming enemy spawn waves while reserves remain (>= 3 ships or hazard >= 0.25).
+                clampFlankStationOutsideEnemySpawnThroat(myGroup, outStation);
                 clampToMapBounds(engine, outStation, mapClampMargin);
                 return;
             }
@@ -1886,7 +1968,7 @@ public class DivisionFormationNavigator {
         float posGate = BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, posSample);
         float negGate = BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, negSample);
         if ((posClearance < 950f && negClearance > posClearance + 400f)
-                || (posGate >= 0.25f && posGate > negGate + 0.14f)) {
+                || (posGate >= 0.14f && posGate > negGate + 0.10f)) {
             sideSign = -sideSign;
         }
         outStation.set(
@@ -1901,7 +1983,31 @@ public class DivisionFormationNavigator {
                         engine, flankerDiv, enemyDiv, visEnemyPos, outStation, 55f, 7, outStation);
             }
         }
+        clampFlankStationOutsideEnemySpawnThroat(myGroup, outStation);
         clampToMapBounds(engine, outStation, mapClampMargin);
+    }
+
+    /**
+     * Spec 01 C2-INV-27/28: While enemy reinforcements still hold undeployed reserves (>= 3 ships or hazard >= 0.25),
+     * hold flank and strike stations on the friendly side of the enemy spawn-chute throat instead of camping directly
+     * beneath incoming spawn waves. Invoked AFTER arc/convergence optimization so nothing pushes the station back in.
+     */
+    public static void clampFlankStationOutsideEnemySpawnThroat(BattleGroupState myGroup, Vector2f outStation) {
+        if (myGroup == null || outStation == null) return;
+        if (myGroup.enemyReinforcementHazard < 0.14f) return;
+        if (myGroup.enemyUndeployedReserveCount < 3 && myGroup.enemyReinforcementHazard < 0.25f) return;
+        float minDanger = (myGroup.enemyUndeployedReserveCount >= 3) ? 0.06f : 0.10f;
+        if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) < minDanger) return;
+        float mScaleGate = Math.max(1.0f, CombatPhysicsProfile.getGlobalMapScale());
+        float throatStandClear = Math.max(1850f * mScaleGate, myGroup.enemySpawnCorridorDepth * 0.76f);
+        float safeEdgeY = (myGroup.side == 0)
+                ? (myGroup.enemySpawnGateCenter.y - throatStandClear)
+                : (myGroup.enemySpawnGateCenter.y + throatStandClear);
+        if (myGroup.side == 0 && outStation.y > safeEdgeY) {
+            outStation.y = safeEdgeY;
+        } else if (myGroup.side == 1 && outStation.y < safeEdgeY) {
+            outStation.y = safeEdgeY;
+        }
     }
 
     /**

@@ -387,8 +387,9 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             String typedVs = customVoidstrikeTermField.getText() != null
                     ? customVoidstrikeTermField.getText().trim()
                     : "";
-            String presetVs = cfg.getPreset() != null && cfg.getPreset().defaultVoidstrikeTerm != null
-                    ? cfg.getPreset().defaultVoidstrikeTerm
+            DivisionNomenclature.NamingPresetDef pDef = cfg.getPresetDef();
+            String presetVs = pDef != null && pDef.defaultVoidstrikeTerm != null
+                    ? pDef.defaultVoidstrikeTerm
                     : DivisionNomenclature.DEFAULT_VOIDSTRIKE_TERM;
             if (typedVs.isEmpty() || typedVs.equals(presetVs)) {
                 cfg.setCustomVoidstrikeTerm("");
@@ -402,7 +403,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             TextFieldAPI tf = e.getValue();
             if (arch == null || tf == null) continue;
             String typed = tf.getText() != null ? tf.getText().trim() : "";
-            String presetDefault = DivisionNomenclature.getDefaultPrefixForPreset(cfg.getPreset(), arch);
+            String presetDefault = DivisionNomenclature.getDefaultPrefixForPresetId(cfg.getPresetId(), arch);
             String before = cfg.getPrefixForArchetype(arch);
             if (typed.isEmpty() || typed.equals(presetDefault)) {
                 cfg.setCustomPrefixForArchetype(arch, null);
@@ -1675,7 +1676,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             Color gray) {
 
         PlayerNamingConfig namingCfg = DivisionNomenclature.getPlayerNamingConfig();
-        PlayerNamingPreset currentPreset = namingCfg.getPreset();
+        DivisionNomenclature.NamingPresetDef currentPreset = namingCfg.getPresetDef();
         NumberingStyle currentNumbering = namingCfg.getNumberingStyle();
 
         body.addSectionHeading(
@@ -1741,11 +1742,11 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         body.addCustom(presetRow, 3f);
 
         if (expanded) {
-            for (PlayerNamingPreset opt : PlayerNamingPreset.getPlayerSelectablePresets()) {
-                boolean isCurrent = (opt == currentPreset);
+            for (DivisionNomenclature.NamingPresetDef opt : DivisionNomenclature.getPlayerSelectablePresetDefs()) {
+                boolean isCurrent = (opt != null && currentPreset != null && opt.id.equalsIgnoreCase(currentPreset.id));
                 CustomPanelAPI optPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
                 TooltipMakerAPI optUi = optPanel.createUIElement(rowWidth, 28f, false);
-                String selAct = "SET_NAMING_PRESET:" + opt.name();
+                String selAct = "SET_NAMING_PRESET:" + opt.id;
                 ButtonAPI bOpt = registerButton(
                         optUi.addButton(
                                 (isCurrent ? "* " : "   ") + opt.displayName,
@@ -3867,13 +3868,11 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             return;
         }
         if (cmd.startsWith("SET_NAMING_PRESET:")) {
-            PlayerNamingPreset preset = PlayerNamingPreset.fromId(
-                    cmd.substring("SET_NAMING_PRESET:".length()),
-                    PlayerNamingPreset.NAVAL_STANDARD);
+            String presetId = cmd.substring("SET_NAMING_PRESET:".length());
             PlayerNamingConfig cfg = DivisionNomenclature.getPlayerNamingConfig();
             PlayerNamingConfig prevSnapshot = cfg.copy();
             cfg.clearCustomPrefixes();
-            cfg.setPreset(preset);
+            cfg.setPresetById(presetId);
             PermanentDivisionManager.updateDefaultNamedPlayerDivisionsAfterNamingChange(prevSnapshot);
             prefixTextFields.clear();
             customOtcTitleField = null;

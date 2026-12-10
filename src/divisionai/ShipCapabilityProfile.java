@@ -126,7 +126,7 @@ public class ShipCapabilityProfile {
         this.ship = ship;
         this.hullSize = ship.getHullSize();
         this.intrinsicTsfMass = BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(ship);
-        this.baseMaxSpeed = ship.getMaxSpeedWithoutBoost();
+        this.baseMaxSpeed = ShipCaptainAI.resolveUngovernedMaxSpeed(ship);
 
         ShipHullSpecAPI spec = ship.getHullSpec();
         EnumSet<ShipTypeHints> hints = spec != null ? spec.getHints() : EnumSet.noneOf(ShipTypeHints.class);
@@ -686,10 +686,17 @@ public class ShipCapabilityProfile {
         }
 
         float totalEhp = armorAndHullEhp + shieldEhp;
-        float wingEqDps = Math.max(0, bays) * 195f;
-        float fpScore = (wepDps + wingEqDps) / 22.0f;
+        boolean isPhaseMember = shType == ShieldAPI.ShieldType.PHASE
+                || (spec.getHints() != null && spec.getHints().contains(ShipTypeHints.PHASE));
+        float fluxSustain = 1.0f;
+        if (!isPhaseMember && wepFluxSec > 5f) {
+            float fluxSupply = diss + maxFlux * 0.038f;
+            fluxSustain = Math.max(0.32f, Math.min(1.0f, fluxSupply / wepFluxSec));
+        }
+        float wingEqDps = Math.max(0, bays) * 240f;
+        float fpScore = ((wepDps * fluxSustain + wingEqDps) * (isPhaseMember && hasPhaseAnchor ? 1.28f : 1.0f)) / 27.5f;
         float reachMod = Math.max(0.84f, Math.min(1.24f, 0.84f + avgRange / 3600.0f));
-        float ehpScore = (totalEhp / 1950.0f) * reachMod;
+        float ehpScore = (totalEhp / 2050.0f) * reachMod;
         float timeMod = Math.max(0.82f, Math.min(1.18f, 0.86f + maxSpeed / 560.0f));
         float tsfMass = (float) Math.sqrt(Math.max(1f, fpScore) * Math.max(1f, ehpScore)) * timeMod;
         boolean isCiv = member.isCivilian()

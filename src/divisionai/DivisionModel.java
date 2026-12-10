@@ -1010,6 +1010,7 @@ public class DivisionModel {
         public float stationKeepingRadius;
         public float stationKeepingRatio; // spreadRadius / stationKeepingRadius (measured on the core cluster)
         public final Set<String> detachedStragglerIds = new HashSet<>();
+        public final Set<String> isolatedShipIds = new HashSet<>();
         public int coreMemberCount;
         public float coreTsfRatio = 1.0f;
         public float avgFluxLevel;
@@ -1062,6 +1063,9 @@ public class DivisionModel {
         public float firepowerInRangeUptime = 0f;     // Smoothed ratio of live firepower currently bearing in range (0..1)
         public float incomingInRangeFirepower = 0f;   // Hostile weapon firepower currently in range & arc of this division
         public float firepowerExchangeRatio = 1.0f;   // (inRangeFirepowerScore + 15) / (incomingInRangeFirepower + 15)
+        // Spec 01 C2-INV-24: Live friendly hull line-of-fire occlusion telemetry (0..1 share of ready gunnery shadowed by friendlies)
+        public float friendlyLofOccludedFraction = 0f;
+        public float friendlyLofUnmaskSign = 0f;      // -1 = unmask starboard/CW, +1 = unmask port/CCW around target bearing
 
         // Time Layer (Mobility horizon & Directional Engagement Level / Fixing)
         public static final int TIME_DIRECTIONS = 24;
@@ -1689,6 +1693,9 @@ public class DivisionModel {
         public boolean mainBodyContactDeveloped = false;
         public float unspottedEnemyReserveDemandTsf = 0f;
         public float fleetGuideCruiseSpeed = 0f;
+        // Spec 01 C2-INV-29: Locked initial advance lateral origin so lateral bumps never ratchet the Fleet Guide sideways
+        public boolean fleetAdvanceOriginInitialized = false;
+        public float fleetAdvanceOriginX = 0f;
 
         // Spec 01 C2-INV-20: Active C2 Spatial Primitive & Operational Geometry state (symmetric across all OTCs)
         public OtcSpatialPrimitive activeSpatialPrimitive = OtcSpatialPrimitive.OPERATIONAL_ZONES;

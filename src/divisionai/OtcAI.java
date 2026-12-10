@@ -803,13 +803,11 @@ public class OtcAI {
                     battleGroup.mainEffortDivision.centroid.y + battleGroup.reserveDivision.fleetFormationOffset.y));
             battleGroup.reserveStation.set(rx, ry);
         }
-        // Spec 01 C2-INV-18: Monotonic Forward Approach Separation (Orchestrated Advance ON or OFF).
-        // Right after deployment / travel-drive coast, a Reserve division often sits closer to Main Effort than
-        // pullBackDist (620u). Out of enemy threat, NEVER place reserveStation behind reserveDivision.centroid
-        // (which forces ships to slam full retro-thrusters and reverse backward toward our own map edge!);
-        // keep reserveStation ahead along the march lane while Engine Telegraph throttles down to 1/3 Ahead so
-        // VAN and CENTER pull ahead naturally.
-        float nowRes = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
+        // Spec 01 C2-INV-18 & C2-INV-29: Monotonic Forward Second-Echelon Reserve Advance (Orchestrated Advance ON or OFF).
+        // Out of enemy threat, NEVER park an uncommitted Reserve division at a rear station behind its own centroid
+        // (which forces battlecruisers to drop to 0-2 su/s and spin 150 deg backwards near the deployment edge!).
+        // Keep reserveStation advancing steadily along the fleet's forward axis in second-echelon readiness so the
+        // Reserve cruises smoothly forward with bows held toward the enemy and can spring immediately into the line!
         DivisionState resDiv = battleGroup.reserveDivision;
         if (!isRearguardEscape
                 && !battleGroup.fleetFeignedRetreatActive
@@ -823,31 +821,26 @@ public class OtcAI {
                 && resDiv.incomingInRangeFirepower <= 0f) {
             float fwdAx = battleGroup.echelonFrameInitialized ? battleGroup.echelonAxisX : 0f;
             float fwdAy = battleGroup.echelonFrameInitialized ? battleGroup.echelonAxisY : -retreatDirY;
-            float avgFwdVel = 0f;
-            int velCnt = 0;
-            for (int mi = 0, mn = resDiv.members.size(); mi < mn; mi++) {
-                ShipAPI ms = resDiv.members.get(mi);
-                if (ms != null && ms.isAlive() && !ms.isHulk() && ms.getVelocity() != null) {
-                    avgFwdVel += ms.getVelocity().x * fwdAx + ms.getVelocity().y * fwdAy;
-                    velCnt++;
-                }
-            }
-            if (velCnt > 0) avgFwdVel /= velCnt;
-            if (nowRes < 10f || avgFwdVel > 105f) {
-                float perpAx = fwdAy;
-                float perpAy = -fwdAx;
-                float deltaX = battleGroup.reserveStation.x - resDiv.centroid.x;
-                float deltaY = battleGroup.reserveStation.y - resDiv.centroid.y;
-                float fwdLead = deltaX * fwdAx + deltaY * fwdAy;
-                if (fwdLead < 0f) {
-                    float latDelta = deltaX * perpAx + deltaY * perpAy;
-                    float clampedLat = Math.max(-420f * rScale, Math.min(420f * rScale, latDelta));
-                    float mx = Math.max(-maxEdgeX, Math.min(maxEdgeX,
-                            resDiv.centroid.x + perpAx * clampedLat));
-                    float my = Math.max(-maxEdgeY, Math.min(maxEdgeY,
-                            resDiv.centroid.y + perpAy * clampedLat));
-                    battleGroup.reserveStation.set(mx, my);
-                }
+            float perpAx = fwdAy;
+            float perpAy = -fwdAx;
+            float resFwd = resDiv.centroid.x * fwdAx + resDiv.centroid.y * fwdAy;
+            float mainFwdRef = (battleGroup.mainEffortDivision != null && battleGroup.mainEffortDivision.centroid != null)
+                    ? (battleGroup.mainEffortDivision.centroid.x * fwdAx + battleGroup.mainEffortDivision.centroid.y * fwdAy)
+                    : resFwd;
+            // Project reserveStation forward behind the advancing main-body carrot (not behind the static centroid!)
+            float desiredSecondEchelonLead = 540f * Math.max(1f, rScale * 0.85f);
+            float projectedMainLineFwd = Math.max(mainFwdRef + 1150f * Math.max(1f, rScale * 0.85f), resFwd + desiredSecondEchelonLead);
+            float targetResFwd = Math.max(resFwd + desiredSecondEchelonLead, projectedMainLineFwd - 580f * rScale);
+            float curResStnFwd = battleGroup.reserveStation.x * fwdAx + battleGroup.reserveStation.y * fwdAy;
+            if (curResStnFwd < targetResFwd) {
+                float latBase = battleGroup.fleetAdvanceOriginInitialized
+                        ? (battleGroup.fleetAdvanceOriginX * perpAx)
+                        : (battleGroup.reserveStation.x * perpAx + battleGroup.reserveStation.y * perpAy);
+                float resLat = resDiv.centroid.x * perpAx + resDiv.centroid.y * perpAy;
+                float clampedLat = resLat + Math.max(-520f * rScale, Math.min(520f * rScale, latBase - resLat));
+                float mx = Math.max(-maxEdgeX, Math.min(maxEdgeX, fwdAx * targetResFwd + perpAx * clampedLat));
+                float my = Math.max(-maxEdgeY, Math.min(maxEdgeY, fwdAy * targetResFwd + perpAy * clampedLat));
+                battleGroup.reserveStation.set(mx, my);
             }
         }
     }
@@ -2542,11 +2535,32 @@ public class OtcAI {
             rawReach = Math.max(rawReach, 1850f * rScale);
         }
         float effReach = Math.max(580f * rScale, rawReach) + div.spreadRadius * 0.45f + Math.min(480f * rScale, targetRadius * 0.45f);
-        float dist = DivisionUiWidgets.distance(div.centroid, targetPos);
+        float dx = targetPos.x - div.centroid.x;
+        float dy = targetPos.y - div.centroid.y;
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
         float gap = dist - effReach;
         if (gap <= 0f) return 0f;
-        float spd = Math.max(38f, div.weightedTimeSpeed > 15f ? div.weightedTimeSpeed : div.avgMaxSpeed);
-        return gap / spd;
+        float baseSpd = Math.max(35f, div.weightedTimeSpeed > 15f ? div.weightedTimeSpeed : div.avgMaxSpeed);
+        // Spec 01 C2-INV-24: Discount theoretical straight-line max speed by live TSFC maneuver freedom, in-contact
+        // bow-on formation strafe drag, and live translational momentum (only when the division is actually moving
+        // > 15 su/s, so static / accelerating-from-rest formations are never falsely penalized).
+        float freedomClamped = Math.max(0.15f, Math.min(1.0f, div.timeFreedomFactor));
+        float freedomMult = 0.48f + 0.52f * freedomClamped;
+        float contactDrag = (div.effectiveEngagementLevel >= 0.25f)
+                ? (1.0f - 0.28f * Math.min(1.0f, div.effectiveEngagementLevel))
+                : 1.0f;
+        float maneuverSpd = baseSpd * Math.min(freedomMult, contactDrag);
+        float velSq = div.velocity.x * div.velocity.x + div.velocity.y * div.velocity.y;
+        if (dist > 1f && velSq > 225f) {
+            float velProj = (div.velocity.x * dx + div.velocity.y * dy) / dist;
+            float velDelta = (velProj - maneuverSpd * 0.55f) * 0.38f;
+            float maxNeg = -0.28f * baseSpd;
+            float maxPos = 0.24f * baseSpd;
+            if (velDelta < maxNeg) velDelta = maxNeg;
+            else if (velDelta > maxPos) velDelta = maxPos;
+            maneuverSpd += velDelta;
+        }
+        return gap / Math.max(22f, maneuverSpd);
     }
 
     private static float computeHorizon15sInboundDiscount(float ttaSec) {
@@ -2708,24 +2722,43 @@ public class OtcAI {
         }
         if (eCnt == 0) return;
 
-        // 2. Single-linkage tactical coupling: two enemy divisions belong to the same Engagement Zone if their weapon
-        //    envelopes overlap / mutually support (dist <= max(1850u * rScale, 0.85 * (gunA + gunB))) OR both are
-        //    fighting the same friendly division right now.
+        // 2. Diameter-bounded mutual-support tactical coupling (Spec 01 C2-INV-24):
+        //    Two enemy divisions belong to the same Engagement Zone only when their weapon envelopes mutually support
+        //    (dist <= min(2450u * rScale, max(1500u * rScale, 0.72 * (gunA + gunB)))) AND uniting their components keeps
+        //    the combined cluster span <= 3400u * rScale (preventing single-linkage chaining across an entire battle line).
+        float maxClusterDiamSq = (3400f * rScale) * (3400f * rScale);
         for (int i = 0; i < eCnt; i++) {
             for (int j = i + 1; j < eCnt; j++) {
                 float dx = SCRATCH_EZ_EX[i] - SCRATCH_EZ_EX[j];
                 float dy = SCRATCH_EZ_EY[i] - SCRATCH_EZ_EY[j];
-                float mergeDist = Math.max(1850f * rScale, (SCRATCH_EZ_EGUN[i] + SCRATCH_EZ_EGUN[j]) * 0.82f);
-                mergeDist = Math.min(3100f * rScale, mergeDist);
+                float mergeDist = Math.max(1500f * rScale, (SCRATCH_EZ_EGUN[i] + SCRATCH_EZ_EGUN[j]) * 0.72f);
+                mergeDist = Math.min(2450f * rScale, mergeDist);
                 if (dx * dx + dy * dy <= mergeDist * mergeDist) {
                     int ri = findEzRoot(i);
                     int rj = findEzRoot(j);
-                    if (ri != rj) SCRATCH_EZ_PARENT[rj] = ri;
+                    if (ri != rj) {
+                        boolean withinDiam = true;
+                        for (int a = 0; a < eCnt && withinDiam; a++) {
+                            if (findEzRoot(a) != ri) continue;
+                            for (int b = 0; b < eCnt; b++) {
+                                if (findEzRoot(b) != rj) continue;
+                                float sdx = SCRATCH_EZ_EX[a] - SCRATCH_EZ_EX[b];
+                                float sdy = SCRATCH_EZ_EY[a] - SCRATCH_EZ_EY[b];
+                                if (sdx * sdx + sdy * sdy > maxClusterDiamSq) {
+                                    withinDiam = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (withinDiam) {
+                            SCRATCH_EZ_PARENT[rj] = ri;
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Aggregate raw components (if > MAX_ZONES, merge smallest tail cluster into nearest active cluster)
+        // 3. Aggregate raw spatial components (enemy CoG, primary enemy, flank score; TTA reach partitioning runs after Step 4)
         int rawClusters = 0;
         for (int i = 0; i < DivisionModel.OtcEngagementZone.MAX_ZONES; i++) {
             SCRATCH_EZ_SUM_EX[i] = 0f;
@@ -2761,13 +2794,13 @@ public class OtcAI {
                     }
                 }
             }
+            // Persist resolved slot back onto root so all members lookup O(1)
+            SCRATCH_EZ_ROOT_TO_SLOT[root] = slot;
             float w = SCRATCH_EZ_ETSF[i];
             SCRATCH_EZ_SUM_EX[slot] += SCRATCH_EZ_EX[i] * w;
             SCRATCH_EZ_SUM_EY[slot] += SCRATCH_EZ_EY[i] * w;
             SCRATCH_EZ_SUM_EW[slot] += w;
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[slot];
-            ez.engagedHostileTsfNow += w;
-            ez.engagedEnemyDivCount++;
             if (w > SCRATCH_EZ_BEST_ETSF[slot]) {
                 SCRATCH_EZ_BEST_ETSF[slot] = w;
                 ez.primaryEnemyDivision = SCRATCH_EZ_EDIV[i];
@@ -2862,16 +2895,61 @@ public class OtcAI {
             }
         }
 
-        // Cross-cluster enemy inbound reinforcement (other enemy clusters within 4..15s of an active clash)
+        // 4b. Reach-partitioned Hostile Now vs Inbound 15s (Spec 01 C2-INV-24):
+        //     Measure every visible enemy division's physical weapon-reach TTA against each zone's active friendly front
+        //     (friendlyCog when engaged friendlies are in contact; enemyCog when friendlies are still closing from 4..15s).
+        //     Rear-echelon enemy divisions inside the same cluster at 3.5s < TTA <= 15s properly register in
+        //     inboundHostileTsf15s instead of inflating immediate engagedHostileTsfNow and blinding 15s threat growth.
         for (int s = 0; s < rawClusters; s++) {
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+            boolean hasEngagedFriendlies = SCRATCH_EZ_SUM_FW[s] > 1.0f;
+            if (hasEngagedFriendlies) {
+                ez.friendlyCog.set(
+                        SCRATCH_EZ_SUM_FX[s] / SCRATCH_EZ_SUM_FW[s],
+                        SCRATCH_EZ_SUM_FY[s] / SCRATCH_EZ_SUM_FW[s]);
+            } else {
+                ez.friendlyCog.set(frameOx, frameOy);
+            }
+            Vector2f frontAnchor = hasEngagedFriendlies ? ez.friendlyCog : ez.enemyCog;
+            float frontRad = hasEngagedFriendlies ? Math.min(720f * rScale, ez.radius * 0.55f) : ez.radius * 0.65f;
+
+            int closestSameClusterIdx = -1;
+            float closestSameClusterTta = Float.MAX_VALUE;
             for (int i = 0; i < eCnt; i++) {
-                int root = findEzRoot(i);
-                if (SCRATCH_EZ_ROOT_TO_SLOT[root] == s) continue;
+                int slot = SCRATCH_EZ_ROOT_TO_SLOT[findEzRoot(i)];
                 DivisionState ed = SCRATCH_EZ_EDIV[i];
-                float ttaE = computeDivisionTimeToActionSec(ed, ez.enemyCog, ez.radius, rScale);
-                if (ttaE <= 15.0f) {
-                    ez.inboundHostileTsf15s += SCRATCH_EZ_ETSF[i] * computeHorizon15sInboundDiscount(Math.max(4.0f, ttaE));
+                float w = SCRATCH_EZ_ETSF[i];
+                float ttaE = computeDivisionTimeToActionSec(ed, frontAnchor, frontRad, rScale);
+                if (slot == s) {
+                    if (ttaE < closestSameClusterTta) {
+                        closestSameClusterTta = ttaE;
+                        closestSameClusterIdx = i;
+                    }
+                    if (!hasEngagedFriendlies || ttaE <= 3.5f) {
+                        ez.engagedHostileTsfNow += w;
+                        ez.engagedEnemyDivCount++;
+                    } else if (ttaE <= 15.0f) {
+                        ez.inboundHostileTsf15s += w * computeHorizon15sInboundDiscount(ttaE);
+                    }
+                } else {
+                    if (ttaE <= 15.0f && !isDivisionHeldOrUnavailableForImmediateArrival(enemyGroup, ed)) {
+                        boolean pinnedElsewhere = ed.effectiveEngagementLevel >= 0.35f
+                                && DivisionUiWidgets.distance(ed.centroid, frontAnchor) > Math.max(1750f * rScale, ed.avgEngageRange * 1.35f);
+                        if (!pinnedElsewhere) {
+                            ez.inboundHostileTsf15s += w * computeHorizon15sInboundDiscount(Math.max(3.8f, ttaE));
+                        }
+                    }
+                }
+            }
+            // If friendlies are inside TTA <= 3.5s of the cluster bounding circle while individual enemy centroids sit just
+            // beyond 3.5s from friendlyCog, anchor engagedHostileTsfNow on the nearest lead enemy division in the cluster.
+            if (hasEngagedFriendlies && ez.engagedHostileTsfNow < 1.0f && closestSameClusterIdx >= 0) {
+                float wLead = SCRATCH_EZ_ETSF[closestSameClusterIdx];
+                ez.engagedHostileTsfNow += wLead;
+                ez.engagedEnemyDivCount++;
+                if (closestSameClusterTta > 3.5f && closestSameClusterTta <= 15.0f) {
+                    ez.inboundHostileTsf15s = Math.max(0f,
+                            ez.inboundHostileTsf15s - wLead * computeHorizon15sInboundDiscount(closestSameClusterTta));
                 }
             }
         }
@@ -4400,21 +4478,25 @@ public class OtcAI {
             myGroup.phaseEnteredTime = now;
         }
 
-        // Reserve management: hold a mobile reserve during approach or while enjoying a clear force advantage,
-        // but commit the reserve immediately once the main battle line is in violent contact against an equal/superior force
-        // so we never fight 4v5 outnumbered while 20% of the fleet watches from the rear.
-        // Do NOT prematurely burn reserveCommitted just because a lone forward scout frigate brushed enemy screen!
+        // Reserve management: hold a mobile reserve when clearly outnumbering or explicitly ordered via Opening: Reserve,
+        // but commit automatic reserves early whenever a fair or tough main-body fight is developing ahead so heavy
+        // battlecruisers/cruisers never sit idle in the back during an equal/hard battle!
         boolean reservePlay = myGroup.isPlayEnabled(OtcPlay.RESERVE_AND_GENERAL_CHASE) && myGroup.authority.allowsRetasking();
+        boolean explicitOpeningReserve = bestReserveCandidate != null
+                && DivisionCommanderAI.resolveActiveMission(bestReserveCandidate, now) == DivisionMissionType.RESERVE;
         boolean genuineLineContact = myGroup.fleetEngagementLevel >= 0.26f
                 || crisis
                 || (minContactDist < 1650f * wScale && hasEndangeredMainOrWing);
-        boolean frontlineInCloseFight = genuineLineContact
-                && (otcForceRatio <= 1.18f || crisis || myGroup.fleetEngagementLevel >= 0.38f);
+        boolean fairOrToughMainBodyApproaching = !explicitOpeningReserve
+                && myGroup.mainBodyContactDeveloped
+                && minContactDist < 4200f * wScale
+                && otcForceRatio <= 1.28f;
+        boolean frontlineInCloseFight = (genuineLineContact
+                && (otcForceRatio <= 1.18f || crisis || myGroup.fleetEngagementLevel >= 0.38f))
+                || fairOrToughMainBodyApproaching;
         if ((frontlineInCloseFight || isPursuitInterception || isRearguardEscape) && myGroup.reserveDivision != null) {
             myGroup.reserveCommitted = true;
         }
-        boolean explicitOpeningReserve = bestReserveCandidate != null
-                && DivisionCommanderAI.resolveActiveMission(bestReserveCandidate, now) == DivisionMissionType.RESERVE;
         boolean holdReserve;
         if (isPursuitInterception || isRearguardEscape) {
             holdReserve = false;
@@ -4426,17 +4508,17 @@ public class OtcAI {
         } else if (reservePlay) {
             holdReserve = !myGroup.reserveCommitted
                     && !frontlineInCloseFight
-                    && (now < 90f)
+                    && (now < 45f)
                     && (otcActiveDivCount >= 4)
                     && nextPhase != BattlePhase.FIGHTING_RETIREMENT
-                    && (myGroup.otc.aggressionBias <= 1.35f);
+                    && (myGroup.otc.aggressionBias <= 1.28f);
         } else {
             holdReserve = !myGroup.reserveCommitted
                     && !frontlineInCloseFight
-                    && (now < 45f)
+                    && (now < 30f)
                     && (otcActiveDivCount >= 4)
                     && (nextPhase == BattlePhase.APPROACH)
-                    && (myGroup.otc.aggressionBias <= 1.20f);
+                    && (myGroup.otc.aggressionBias <= 1.15f);
         }
 
         for (DivisionState d : myGroup.divisions) {
@@ -5223,11 +5305,67 @@ public class OtcAI {
             combatDivs.add(0, myGroup.mainEffortDivision);
         }
 
+        if (!myGroup.fleetAdvanceOriginInitialized && myGroup.mainEffortDivision != null && myGroup.mainEffortDivision.centroid != null) {
+            myGroup.fleetAdvanceOriginX = myGroup.mainEffortDivision.centroid.x;
+            myGroup.fleetAdvanceOriginInitialized = true;
+        } else if (myGroup.mainBodyContactDeveloped && myGroup.mainEffortDivision != null && myGroup.mainEffortDivision.centroid != null) {
+            myGroup.fleetAdvanceOriginX = myGroup.fleetAdvanceOriginX * 0.90f + myGroup.mainEffortDivision.centroid.x * 0.10f;
+        }
+
         orderCombatDivisionsByConsent(myGroup, combatDivs, perpX, perpY, now);
         assignCombatDivisionsFleetFormationOffsets(
                 engine, combatDivs, resolved, axisX, axisY, perpX, perpY, !myGroup.mainBodyContactDeveloped);
         assignSupportDivisionsFleetFormationOffsets(supportDivs, resolved, axisX, axisY, perpX, perpY);
         updateFleetEchelonFrame(engine, myGroup, enemyGroup, now);
+    }
+
+    /**
+     * Spec 01 C2-INV-29: Computes a division's true lateral half-width footprint (su) from its ship count,
+     * hull spacing, and active formation geometry so adjacent divisions in a fleet-wide formation NEVER overlap!
+     */
+    static float computeDivisionLateralHalfWidth(DivisionState d, float iScale) {
+        if (d == null) return 320f * iScale;
+        int n = (d.members != null && !d.members.isEmpty()) ? d.members.size() : 3;
+        float spacing = Math.max(210f * iScale, d.stationSpacing);
+        PermanentDivisionManager.DivisionFormation fm = (d.activeFormation != null)
+                ? d.activeFormation
+                : (d.doctrinalFormation != null ? d.doctrinalFormation : PermanentDivisionManager.DivisionFormation.LINE_ABREAST);
+        float maxHullR = 65f;
+        if (d.members != null) {
+            for (int i = 0; i < d.members.size(); i++) {
+                ShipAPI s = d.members.get(i);
+                if (s != null && s.isAlive() && !s.isHulk()) {
+                    float r = CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(s);
+                    if (r > maxHullR) maxHullR = r;
+                }
+            }
+        }
+        float halfSpan;
+        switch (fm) {
+            case LINE_AHEAD:
+                halfSpan = spacing * 0.35f + maxHullR;
+                break;
+            case FORWARD_WEDGE:
+            case REVERSE_WEDGE:
+            case ECHELON_LEFT:
+            case ECHELON_RIGHT:
+                halfSpan = Math.max(0.5f, (n - 1) * 0.34f) * spacing + maxHullR;
+                break;
+            case CIRCLE:
+            case PROTECTIVE_CIRCLE:
+                halfSpan = spacing * 0.72f + maxHullR;
+                break;
+            case FORWARD_SEMICIRCLE:
+            case REVERSE_SEMICIRCLE:
+            case LINE_ABREAST:
+            case NONE:
+            default:
+                halfSpan = Math.max(0.5f, (n - 1) * 0.50f) * spacing + maxHullR * 0.90f;
+                break;
+        }
+        float divIntHalf = (d.divisionInterval > 0f) ? (d.divisionInterval * 0.41f) : (260f * iScale);
+        float maxCap = Math.max(700f * iScale, (d.divisionInterval > 0f ? d.divisionInterval * 0.48f : 700f * iScale));
+        return Math.max(250f * iScale, Math.min(maxCap, Math.max(halfSpan, divIntHalf)));
     }
 
     private static PermanentDivisionManager.FleetWideFormation resolveDoctrinalAutoFleetFormation(
@@ -5284,33 +5422,38 @@ public class OtcAI {
                 CombatPhysicsProfile.getWeaponRangeScale(engine) > 1.25f
                         ? (0.30f + 0.70f * CombatPhysicsProfile.getWeaponRangeScale(engine))
                         : 1.0f);
-        float maxSpanHalf = (engine != null && engine.getMapWidth() > 0f)
+        float mapSpanCap = (engine != null && engine.getMapWidth() > 0f)
                 ? (engine.getMapWidth() * 0.36f)
                 : (4200f * iScale);
-        int coreLineCount = 0;
+        float maxSpanHalf = mapSpanCap;
+        // Spec 01 C2-INV-29: Precompute cumulative edge-to-edge lateral slots using each division's physical lateral
+        // footprint half-width so wide LINE_ABREAST cruiser/capital divisions NEVER spawn or march overlapping,
+        // while keeping staggered wedge/crescent ranks within mutual fire support and never letting frigate spam
+        // compress core capital/cruiser line spacing!
+        float[] halfWidths = new float[nCombat];
+        boolean[] isLightOuterArr = new boolean[nCombat];
         for (int cIdx = 0; cIdx < nCombat; cIdx++) {
             DivisionState cd = combatDivs.get(cIdx);
-            boolean isLightOuter = cd != null && cd.archetype != null
-                    && (cd.archetype.isFrigateArchetype() || cd.archetype == DivisionArchetype.PHASE_DIVISION
+            halfWidths[cIdx] = computeDivisionLateralHalfWidth(cd, iScale);
+            isLightOuterArr[cIdx] = cd != null && cd.archetype != null
+                    && (cd.archetype.isFrigateArchetype()
+                    || cd.archetype == DivisionArchetype.PHASE_DIVISION
                     || cd.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION);
-            if (!isLightOuter) {
-                coreLineCount++;
-            }
         }
-        int spanBoundedDivs = Math.min(nCombat, Math.max(5, coreLineCount + 2));
-        float maxRanks = Math.max(1f, (spanBoundedDivs + 1) * 0.5f);
+        float interDivGap = 150f * iScale;
+        float[] cumLat = new float[nCombat];
+        float[] fwdArr = new float[nCombat];
+        int[] rankArr = new int[nCombat];
+        int[] sideArr = new int[nCombat];
+        float portEdge = (nCombat > 0) ? -halfWidths[0] : 0f;
+        float stbdEdge = (nCombat > 0) ? halfWidths[0] : 0f;
+        float coreMaxLatAbs = 0f;
+
         for (int i = 0; i < nCombat; i++) {
             DivisionState d = combatDivs.get(i);
-            int shipCount = (d.members != null && !d.members.isEmpty()) ? d.members.size() : 3;
-            float divFootprint = Math.min(5, Math.max(2, shipCount)) * Math.max(200f * iScale, d.stationSpacing * 0.85f) + 160f * iScale;
-            float rawInterval = Math.max(680f * iScale, Math.min(920f * iScale, Math.max(d.divisionInterval * 0.82f, divFootprint)));
-            float interval = (nCombat >= 4)
-                    ? Math.max(640f * iScale, Math.min(rawInterval, Math.min(820f * iScale, maxSpanHalf / maxRanks)))
-                    : rawInterval;
-            boolean isLightOuterHorn = d.archetype != null
-                    && (d.archetype.isFrigateArchetype()
-                    || d.archetype == DivisionArchetype.PHASE_DIVISION
-                    || d.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION);
+            float hw = halfWidths[i];
+            float rawInterval = Math.max(680f * iScale, Math.min(960f * iScale, hw * 2.0f + interDivGap));
+            boolean isLightOuterHorn = isLightOuterArr[i];
             float fwd = 0f;
             float lat = 0f;
             int rankIdx = 0;
@@ -5332,13 +5475,19 @@ public class OtcAI {
                     } else {
                         int wingRank = (i + 1) / 2;
                         int side = (i % 2 == 1) ? -1 : 1;
+                        float stepScale = (isLightOuterHorn && wingRank > 3) ? 0.52f : 0.72f;
                         if (isLightOuterHorn && wingRank > 3) {
                             float extraRank = wingRank - 3;
                             fwd = (420f - (3.0f + extraRank * 0.35f) * 480f) * iScale;
-                            lat = side * (3.0f * interval * 0.88f + extraRank * interval * 0.52f);
                         } else {
                             fwd = (420f - wingRank * 480f) * iScale;
-                            lat = side * wingRank * interval * 0.88f;
+                        }
+                        if (side < 0) {
+                            lat = portEdge - interDivGap * 0.60f - hw * stepScale;
+                            portEdge = lat - hw * stepScale;
+                        } else {
+                            lat = stbdEdge + interDivGap * 0.60f + hw * stepScale;
+                            stbdEdge = lat + hw * stepScale;
                         }
                         rankIdx = wingRank;
                         wingSide = side;
@@ -5354,13 +5503,19 @@ public class OtcAI {
                     } else {
                         int wingRank = (i + 1) / 2;
                         int side = (i % 2 == 1) ? -1 : 1;
+                        float stepScale = (isLightOuterHorn && wingRank > 3) ? 0.52f : 0.72f;
                         if (isLightOuterHorn && wingRank > 3) {
                             float extraRank = wingRank - 3;
                             fwd = (-280f + (3.0f + extraRank * 0.35f) * 440f) * iScale;
-                            lat = side * (3.0f * interval * 0.86f + extraRank * interval * 0.52f);
                         } else {
                             fwd = (-280f + wingRank * 440f) * iScale;
-                            lat = side * wingRank * interval * 0.86f;
+                        }
+                        if (side < 0) {
+                            lat = portEdge - interDivGap * 0.60f - hw * stepScale;
+                            portEdge = lat - hw * stepScale;
+                        } else {
+                            lat = stbdEdge + interDivGap * 0.60f + hw * stepScale;
+                            stbdEdge = lat + hw * stepScale;
                         }
                         rankIdx = wingRank;
                         wingSide = side;
@@ -5369,7 +5524,7 @@ public class OtcAI {
                 }
                 case REFUSED_FLANK_OBLIQUE: {
                     float centered = i - (nCombat - 1) * 0.5f;
-                    lat = centered * interval * 0.85f;
+                    lat = centered * Math.min(rawInterval, maxSpanHalf / Math.max(1f, nCombat * 0.5f)) * 0.85f;
                     fwd = (360f - i * 340f) * iScale;
                     rankIdx = i;
                     wingSide = (i == 0) ? 0 : 1;
@@ -5377,7 +5532,7 @@ public class OtcAI {
                 }
                 case REFUSED_FLANK_LEFT: {
                     float centered = (nCombat - 1) * 0.5f - i;
-                    lat = centered * interval * 0.85f;
+                    lat = centered * Math.min(rawInterval, maxSpanHalf / Math.max(1f, nCombat * 0.5f)) * 0.85f;
                     fwd = (360f - i * 340f) * iScale;
                     rankIdx = i;
                     wingSide = (i == 0) ? 0 : -1;
@@ -5392,8 +5547,15 @@ public class OtcAI {
                     } else {
                         int wingRank = (i + 1) / 2;
                         int side = (i % 2 == 1) ? -1 : 1;
+                        float stepScale = (isLightOuterHorn && wingRank > 3) ? 0.52f : 0.78f;
                         fwd = (-60f + Math.min(260f, wingRank * 110f)) * iScale;
-                        lat = side * wingRank * interval * 0.82f;
+                        if (side < 0) {
+                            lat = portEdge - interDivGap * 0.68f - hw * stepScale;
+                            portEdge = lat - hw * stepScale;
+                        } else {
+                            lat = stbdEdge + interDivGap * 0.68f + hw * stepScale;
+                            stbdEdge = lat + hw * stepScale;
+                        }
                         rankIdx = wingRank;
                         wingSide = side;
                     }
@@ -5408,8 +5570,15 @@ public class OtcAI {
                     } else {
                         int wingRank = (i + 1) / 2;
                         int side = (i % 2 == 1) ? -1 : 1;
+                        float stepScale = (isLightOuterHorn && wingRank > 3) ? 0.52f : 0.78f;
                         fwd = (260f - Math.min(480f, wingRank * 210f)) * iScale;
-                        lat = side * wingRank * interval * 0.84f;
+                        if (side < 0) {
+                            lat = portEdge - interDivGap * 0.68f - hw * stepScale;
+                            portEdge = lat - hw * stepScale;
+                        } else {
+                            lat = stbdEdge + interDivGap * 0.68f + hw * stepScale;
+                            stbdEdge = lat + hw * stepScale;
+                        }
                         rankIdx = wingRank;
                         wingSide = side;
                     }
@@ -5419,7 +5588,7 @@ public class OtcAI {
                     int rank = i % 2;
                     float centered = i - (nCombat - 1) * 0.5f;
                     fwd = ((rank == 0) ? 240f : -380f) * iScale;
-                    lat = centered * interval * 0.78f;
+                    lat = centered * Math.min(rawInterval, maxSpanHalf / Math.max(1f, nCombat * 0.5f)) * 0.80f;
                     rankIdx = rank;
                     wingSide = (centered < -0.05f) ? -1 : ((centered > 0.05f) ? 1 : 0);
                     break;
@@ -5428,7 +5597,7 @@ public class OtcAI {
                     double angle = (nCombat == 1)
                             ? 0.0
                             : (-Math.PI * 0.42 + (Math.PI * 0.84 * i) / (nCombat - 1));
-                    float radius = Math.max(780f * iScale, interval * 0.82f);
+                    float radius = Math.max(820f * iScale, rawInterval * 0.88f);
                     fwd = (float) Math.cos(angle) * radius;
                     lat = (float) Math.sin(angle) * radius;
                     rankIdx = 0;
@@ -5438,15 +5607,21 @@ public class OtcAI {
                 case GRAND_LINE_ABREAST:
                 case DOCTRINAL_AUTO:
                 default: {
-                    float centered;
                     if (i == 0) {
-                        centered = 0f;
+                        lat = 0f;
                         rankIdx = 0;
                         wingSide = 0;
                     } else {
                         int wingRank = (i + 1) / 2;
                         int side = (i % 2 == 1) ? -1 : 1;
-                        centered = side * wingRank;
+                        float stepScale = (isLightOuterHorn && wingRank > 3) ? 0.58f : 0.90f;
+                        if (side < 0) {
+                            lat = portEdge - interDivGap * 0.85f - hw * stepScale;
+                            portEdge = lat - hw * stepScale;
+                        } else {
+                            lat = stbdEdge + interDivGap * 0.85f + hw * stepScale;
+                            stbdEdge = lat + hw * stepScale;
+                        }
                         rankIdx = wingRank;
                         wingSide = side;
                     }
@@ -5456,12 +5631,11 @@ public class OtcAI {
                                 ? d.lineStation
                                 : PermanentDivisionManager.LineStation.CENTER;
                         if (lst == PermanentDivisionManager.LineStation.VAN) {
-                            fwd += 0.28f * interval;
+                            fwd += 0.28f * rawInterval;
                         } else if (lst == PermanentDivisionManager.LineStation.REAR) {
-                            fwd -= 0.34f * interval;
+                            fwd -= 0.34f * rawInterval;
                         }
                     }
-                    lat = centered * interval * 0.90f;
                     break;
                 }
             }
@@ -5472,14 +5646,37 @@ public class OtcAI {
                     && wingSide == -1
                     && resolved != PermanentDivisionManager.FleetWideFormation.REFUSED_FLANK_OBLIQUE
                     && resolved != PermanentDivisionManager.FleetWideFormation.REFUSED_FLANK_LEFT) {
-                lat = -lat;
+                lat = stbdEdge + interDivGap * 0.85f + hw * 0.88f;
+                stbdEdge = lat + hw * 0.88f;
                 wingSide = 1;
             }
-            d.fleetFormationRank = rankIdx;
-            d.fleetFormationWingSide = wingSide;
+            cumLat[i] = lat;
+            fwdArr[i] = fwd;
+            rankArr[i] = rankIdx;
+            sideArr[i] = wingSide;
+            // Only measure core line divisions against core span cap so frigate spam NEVER compresses capital/cruiser spacing!
+            if (!isLightOuterHorn) {
+                float ext = Math.abs(lat) + hw * 0.5f;
+                if (ext > coreMaxLatAbs) coreMaxLatAbs = ext;
+            }
+        }
+
+        // Compress core line ONLY if core divisions alone exceed map width; clamp outer frigate-spam horns to map width independently
+        float coreCompress = (coreMaxLatAbs > maxSpanHalf && coreMaxLatAbs > 1f)
+                ? Math.max(0.65f, maxSpanHalf / coreMaxLatAbs)
+                : 1.0f;
+        for (int i = 0; i < nCombat; i++) {
+            DivisionState d = combatDivs.get(i);
+            float lat = cumLat[i] * coreCompress;
+            if (Math.abs(lat) > maxSpanHalf) {
+                lat = Math.signum(lat) * maxSpanHalf;
+            }
+            float fwd = fwdArr[i];
+            d.fleetFormationRank = rankArr[i];
+            d.fleetFormationWingSide = sideArr[i];
             d.fleetFormationSlotIndex = i;
-            if (d.consentedWingSide == 0 && wingSide != 0) {
-                d.consentedWingSide = wingSide;
+            if (d.consentedWingSide == 0 && sideArr[i] != 0) {
+                d.consentedWingSide = sideArr[i];
             } else if (i == 0) {
                 d.consentedWingSide = 0;
             }
@@ -5845,6 +6042,59 @@ public class OtcAI {
             for (int i = 0; i < wings.size(); i++) {
                 combatDivs.set(i + 1, wings.get(i));
             }
+            return;
+        }
+
+        // Spec 01 C2-INV-29: If consent was already locked and combatDivs changed size (e.g., a Reserve committed
+        // or a reinforcement arrived mid-battle), NEVER reshuffle already-deployed wings across the fleet!
+        // Preserve each existing wing's consented side (-1 Port / +1 Starboard) and inner-to-outer order, and append
+        // newly entered divisions onto whichever wing side matches their live position relative to Main Effort!
+        if (myGroup.grandFormationConsentLocked && myGroup.consentedDivisionCount > 0) {
+            List<DivisionState> portWing = new ArrayList<>();
+            List<DivisionState> stbdWing = new ArrayList<>();
+            List<DivisionState> newcomers = new ArrayList<>();
+            DivisionState anchorDiv = combatDivs.get(0);
+            float refX = (anchorDiv != null && anchorDiv.centroid != null) ? anchorDiv.centroid.x : myGroup.fleetCentroid.x;
+            float refY = (anchorDiv != null && anchorDiv.centroid != null) ? anchorDiv.centroid.y : myGroup.fleetCentroid.y;
+            for (int i = 1; i < combatDivs.size(); i++) {
+                DivisionState d = combatDivs.get(i);
+                if (d.consentedWingSide < 0 && d.fleetFormationSlotIndex >= 1 && d.fleetFormationSlotIndex < 100) {
+                    portWing.add(d);
+                } else if (d.consentedWingSide > 0 && d.fleetFormationSlotIndex >= 1 && d.fleetFormationSlotIndex < 100) {
+                    stbdWing.add(d);
+                } else {
+                    newcomers.add(d);
+                }
+            }
+            portWing.sort((a, b) -> Integer.compare(a.fleetFormationSlotIndex, b.fleetFormationSlotIndex));
+            stbdWing.sort((a, b) -> Integer.compare(a.fleetFormationSlotIndex, b.fleetFormationSlotIndex));
+            for (DivisionState nc : newcomers) {
+                float lat = (nc.centroid != null)
+                        ? ((nc.centroid.x - refX) * perpX + (nc.centroid.y - refY) * perpY)
+                        : 0f;
+                boolean goStbd = (Math.abs(lat) > 120f) ? (lat > 0f) : (stbdWing.size() < portWing.size());
+                if (goStbd) {
+                    nc.consentedWingSide = 1;
+                    stbdWing.add(nc);
+                } else {
+                    nc.consentedWingSide = -1;
+                    portWing.add(nc);
+                }
+            }
+            List<DivisionState> interleaved = new ArrayList<>(combatDivs.size() - 1);
+            int maxSide = Math.max(portWing.size(), stbdWing.size());
+            for (int k = 0; k < maxSide; k++) {
+                if (k < portWing.size()) interleaved.add(portWing.get(k));
+                if (k < stbdWing.size()) interleaved.add(stbdWing.get(k));
+            }
+            combatDivs.get(0).fleetFormationSlotIndex = 0;
+            combatDivs.get(0).consentedWingSide = 0;
+            for (int i = 0; i < interleaved.size(); i++) {
+                DivisionState w = interleaved.get(i);
+                w.fleetFormationSlotIndex = i + 1;
+                combatDivs.set(i + 1, w);
+            }
+            myGroup.consentedDivisionCount = combatDivs.size();
             return;
         }
 
@@ -6269,9 +6519,9 @@ public class OtcAI {
             float otcStrictness = (group.otc != null) ? group.otc.stationKeepingStrictness : 1.0f;
             float otcAggression = (group.otc != null) ? group.otc.aggressionBias : 1.0f;
             float authorityScale = (group.authority == PermanentDivisionManager.OtcAuthority.POSITIVE_CONTROL)
-                    ? 0.92f
-                    : (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.12f : 1.0f);
-            float otcCohesionScale = 0.74f * authorityScale * Math.max(0.82f, Math.min(1.22f, 2.0f - otcStrictness));
+                    ? 0.96f
+                    : (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.08f : 1.0f);
+            float otcCohesionScale = Math.max(0.94f, Math.min(1.14f, authorityScale * Math.max(0.92f, Math.min(1.12f, 1.92f - 0.92f * otcStrictness))));
 
             float entryBaseY;
             if (anyTravelDriveActive) {
@@ -6363,9 +6613,9 @@ public class OtcAI {
             float otcStrictness = (group.otc != null) ? group.otc.stationKeepingStrictness : 1.0f;
             float otcAggression = (group.otc != null) ? group.otc.aggressionBias : 1.0f;
             float authorityScale = (group.authority == PermanentDivisionManager.OtcAuthority.POSITIVE_CONTROL)
-                    ? 0.92f
-                    : (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.12f : 1.0f);
-            float otcCohesionScale = 0.74f * authorityScale * Math.max(0.82f, Math.min(1.22f, 2.0f - otcStrictness));
+                    ? 0.96f
+                    : (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.08f : 1.0f);
+            float otcCohesionScale = Math.max(0.94f, Math.min(1.14f, authorityScale * Math.max(0.92f, Math.min(1.12f, 1.92f - 0.92f * otcStrictness))));
 
             java.util.Map<DivisionState, List<ShipAPI>> centerWaveByDiv = new java.util.LinkedHashMap<>();
             java.util.Map<DivisionState, List<ShipAPI>> leftWaveByDiv = new java.util.LinkedHashMap<>();
@@ -6944,9 +7194,9 @@ public class OtcAI {
         }
         float otcStrictness = (battleGroup.otc != null) ? battleGroup.otc.stationKeepingStrictness : 1.0f;
         float authorityScale = (battleGroup.authority == PermanentDivisionManager.OtcAuthority.POSITIVE_CONTROL)
-                ? 0.88f
-                : (battleGroup.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.04f : 0.95f);
-        float otcCohesionScale = 0.74f * authorityScale * Math.max(0.76f, Math.min(1.08f, 1.88f - 0.88f * otcStrictness));
+                ? 0.96f
+                : (battleGroup.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION ? 1.06f : 1.0f);
+        float otcCohesionScale = Math.max(0.94f, Math.min(1.12f, authorityScale * Math.max(0.92f, Math.min(1.08f, 1.88f - 0.88f * otcStrictness))));
 
         for (DivisionState div : battleGroup.divisions) {
             if (div == null || !div.isCombatEffective() || div.initialDeploymentMarshalled) continue;

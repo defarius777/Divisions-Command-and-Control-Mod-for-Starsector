@@ -224,6 +224,7 @@ public class SimArena {
         public int strikeAmmo;
         public int fighterBays;
         public boolean alive = true;
+        public boolean persistHulkInGrid = false;
         public ShipAPI shipTarget = null;
         public com.fs.starfarer.api.combat.ShipCommand lastGivenCommand = null;
         public final EnumSet<com.fs.starfarer.api.combat.ShipCommand> givenCommands = EnumSet.noneOf(com.fs.starfarer.api.combat.ShipCommand.class);
@@ -1182,7 +1183,7 @@ public class SimArena {
                         float halfH = (a != null && a.length >= 3 && a[2] instanceof Number) ? ((Number) a[2]).floatValue() * 0.5f : Float.MAX_VALUE;
                         List<Object> shipProxies = new ArrayList<>(ships.size());
                         for (SimShipState s : ships) {
-                            if (!s.alive) continue;
+                            if (!s.alive && !s.persistHulkInGrid) continue;
                             if (center != null && halfW < 1.0e8f && halfH < 1.0e8f) {
                                 float pad = 160f;
                                 if (Math.abs(s.location.x - center.x) > halfW + pad

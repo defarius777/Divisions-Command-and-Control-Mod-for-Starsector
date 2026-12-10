@@ -923,6 +923,7 @@ public class OtcBattlePlanner {
                 continue;
             }
             float effStrikeMax = getEffectiveStrikeMaxRange(engine);
+            float rScalePass1 = CombatPhysicsProfile.getWeaponRangeScale(engine);
             if (DivisionCommanderAI.hasDivisionStrikeCraftCapability(d)
                     && DivisionCommanderAI.resolveActiveStrikeCraftMission(d, now) == StrikeCraftMissionType.ALPHA_STRIKE
                     && d.avgFluxLevel < 0.60f
@@ -933,7 +934,22 @@ public class OtcBattlePlanner {
                 }
             }
             if (!isStrikeCandidate(d, myGroup, now)) continue;
-            if (DivisionUiWidgets.distance(d.centroid, targetPos) > effStrikeMax) continue;
+            // Spec 01 C2-INV-25: Carrier Voidstrike wings reach `effStrikeMax` (6500..9000u), whereas short-range
+            // (< 850u direct gun envelope) surface strike frigates/destroyers are capped at 4000u tactical maneuver
+            // reach so 70 su/s Strike Frigates are never drafted 4400..7600u across the map; separate-fight trimming
+            // is enforced uniformly at `!concentrateFireNow` (`!inPlace && isEngagedAwayFromStrikeTarget`).
+            boolean isCarrierCand = DivisionCommanderAI.isCarrierStandoffPosture(d, now)
+                    || (d.archetype != null && d.archetype.isCarrierArchetype());
+            boolean isTrueMissileCand = !isCarrierCand
+                    && ((d.archetype != null && d.archetype.isMissileArchetype())
+                    || d.primaryMissileLoadoutRatio >= 0.55f);
+            boolean isShortRangeSurfaceCand = !isCarrierCand
+                    && !isTrueMissileCand
+                    && d.avgEngageRange < 850f * rScalePass1;
+            float candMaxReach = isShortRangeSurfaceCand
+                    ? Math.min(effStrikeMax, 4000f * rScalePass1)
+                    : effStrikeMax;
+            if (DivisionUiWidgets.distance(d.centroid, targetPos) > candMaxReach) continue;
             strikers.add(d);
         }
         // Keep multi-division Alpha Strike air wings unified: if another ALPHA_STRIKE carrier division is currently
@@ -1309,14 +1325,18 @@ public class OtcBattlePlanner {
         boolean allParticipantsInCombatRange = !plan.participants.isEmpty();
         boolean emergencyUnderFire = false;
         for (DivisionState p : plan.participants) {
+            float pDistToTarget = DivisionUiWidgets.distance(p.centroid, targetPos);
+            boolean nearStrikeTarget = pDistToTarget <= Math.max(1550f * rScale, p.avgEngageRange * 1.35f);
             boolean pInRange = !p.archetype.isCarrierArchetype()
-                    && (p.inRangeFirepowerScore > 0f
-                    || p.incomingInRangeFirepower > 25f
-                    || DivisionUiWidgets.distance(p.centroid, targetPos) <= Math.max(1050f * rScale, p.avgEngageRange * 1.08f));
+                    && (((p.inRangeFirepowerScore > 0f || p.incomingInRangeFirepower > 25f) && nearStrikeTarget)
+                    || pDistToTarget <= Math.max(1050f * rScale, p.avgEngageRange * 1.08f));
             if (!pInRange) {
                 allParticipantsInCombatRange = false;
             }
-            if (!p.archetype.isCarrierArchetype() && p.incomingInRangeFirepower > 45f && p.avgFluxLevel >= 0.42f) {
+            if (!p.archetype.isCarrierArchetype()
+                    && p.incomingInRangeFirepower > 45f
+                    && p.avgFluxLevel >= 0.42f
+                    && pDistToTarget <= Math.max(1850f * rScale, p.avgEngageRange * 1.50f)) {
                 emergencyUnderFire = true;
             }
         }
@@ -1364,8 +1384,7 @@ public class OtcBattlePlanner {
                         if (!plan.participants.contains(p)) continue;
                         boolean isCarrierOrMissileStandoff = DivisionCommanderAI.isCarrierStandoffPosture(p, now)
                                 || (p.archetype != null && (p.archetype.isCarrierArchetype() || p.archetype.isMissileArchetype()))
-                                || p.primaryMissileLoadoutRatio >= 0.55f
-                                || (p.hasMissileStrikeCapability && p.usableStrikeAmmoCount > 0);
+                                || p.primaryMissileLoadoutRatio >= 0.55f;
                         if (isCarrierOrMissileStandoff || isInStrikeGunEnvelope(engine, p, targetPos)) continue;
                         // Never trim down to a lone already-in-range surface gun division (which C2-INV-02 rejects).
                         if (plan.participants.size() == 2) {
@@ -1413,7 +1432,10 @@ public class OtcBattlePlanner {
             safeMaxEta = maxEta;
             allParticipantsInCombatRange = true;
             for (DivisionState p : plan.participants) {
-                if (!isInStrikeGunEnvelope(engine, p, targetPos) && p.inRangeFirepowerScore <= 0f && p.incomingInRangeFirepower <= 25f) {
+                float pDistToTarget = DivisionUiWidgets.distance(p.centroid, targetPos);
+                boolean nearStrikeTarget = pDistToTarget <= Math.max(1550f * rScale, p.avgEngageRange * 1.35f);
+                if (!isInStrikeGunEnvelope(engine, p, targetPos)
+                        && !(nearStrikeTarget && (p.inRangeFirepowerScore > 0f || p.incomingInRangeFirepower > 25f))) {
                     allParticipantsInCombatRange = false;
                 }
             }
@@ -1653,7 +1675,7 @@ public class OtcBattlePlanner {
         return estimateStrikeEtaSec(null, null, d, null, marshalPoint.x, marshalPoint.y, rScale, null, null);
     }
 
-    static float estimateStrikeEtaSec(
+    public static float estimateStrikeEtaSec(
             CombatEngineAPI engine,
             BattleGroupState myGroup,
             DivisionState d,
@@ -1672,7 +1694,18 @@ public class OtcBattlePlanner {
         float detour = estimateStrikeCorridorDetourUnits(
                 engine, myGroup, d, target, marshalX, marshalY, rScale, active, visibleEnemies);
         float travel = Math.max(0f, rawDist + detour - 250f - blinkBurstDiscount);
-        return travel / estimateStrikeApproachSpeed(d);
+        float appSpd = estimateStrikeApproachSpeed(d);
+        float turnaroundSec = 0f;
+        if (rawDist > 1f && d.velocity != null) {
+            float velSq = d.velocity.x * d.velocity.x + d.velocity.y * d.velocity.y;
+            if (velSq > 225f) {
+                float velProj = (d.velocity.x * dx + d.velocity.y * dy) / rawDist;
+                if (velProj < -10f) {
+                    turnaroundSec = Math.min(5.5f, (-velProj) / Math.max(22f, appSpd * 0.55f));
+                }
+            }
+        }
+        return (travel / appSpd) + turnaroundSec;
     }
 
     /**

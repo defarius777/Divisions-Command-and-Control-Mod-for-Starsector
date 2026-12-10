@@ -219,6 +219,52 @@ public class DivisionCombatLog {
                 Math.round(ship.getHullLevel() * 100f)));
     }
 
+    public static void logCaptainIsolatedRescue(
+            DivisionState div,
+            ShipAPI ship,
+            float now,
+            String sanctuaryLabel,
+            float distToParent) {
+        if (div == null || ship == null) return;
+        String hullName = (ship.getHullSpec() != null && ship.getHullSpec().getHullName() != null)
+                ? ship.getHullSpec().getHullName()
+                : ship.getName();
+        String sideTag = (div.side == 0)
+                ? (ship.isAlly() ? "Allied" : "Friendly")
+                : "Enemy";
+        emitLogLine(now, String.format(java.util.Locale.ROOT,
+                "[C2] [%s] (%s) Captain of %s (%s) isolated %.0fu from \"%s\" — taking autonomous conn toward %s (hull %d%%, flux %d%%).",
+                div.getTelemetryTag(),
+                sideTag,
+                ship.getName(),
+                hullName,
+                distToParent,
+                div.displayName,
+                sanctuaryLabel != null ? sanctuaryLabel : "friendly rear",
+                Math.round(ship.getHullLevel() * 100f),
+                Math.round(ship.getFluxLevel() * 100f)));
+    }
+
+    public static void logCaptainReattached(
+            DivisionState div,
+            ShipAPI ship,
+            float now) {
+        if (div == null || ship == null) return;
+        String hullName = (ship.getHullSpec() != null && ship.getHullSpec().getHullName() != null)
+                ? ship.getHullSpec().getHullName()
+                : ship.getName();
+        String sideTag = (div.side == 0)
+                ? (ship.isAlly() ? "Allied" : "Friendly")
+                : "Enemy";
+        emitLogLine(now, String.format(java.util.Locale.ROOT,
+                "[C2] [%s] (%s) Captain of %s (%s) rejoined \"%s\" — returning conn to division leader.",
+                div.getTelemetryTag(),
+                sideTag,
+                ship.getName(),
+                hullName,
+                div.displayName));
+    }
+
     private static String resolveOtcTag(BattleGroupState battleGroup) {
         if (battleGroup == null) return "[Fleet Command]";
         String title = DivisionNomenclature.resolveBattleGroupOtcTitle(battleGroup);

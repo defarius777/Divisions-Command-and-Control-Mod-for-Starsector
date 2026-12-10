@@ -324,11 +324,14 @@ public final class FleetCommandPanel {
                     if (stdTitlePosRef[0] != null) stdTitlePosRef[0].setSize(safeLabelBoxW, 0f).inTL(textLeftX, 0f);
                     if (stdTitleLine2PosRef[0] != null) stdTitleLine2PosRef[0].setSize(safeLabelBoxW, 0f).inTL(textLeftX, 0f);
 
-                    DivisionNomenclature.ConvergenceOrigin effOrigin = (convOrigin != null)
-                            ? convOrigin
-                            : DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR;
-                    String prefix = effOrigin.prefixWithSlash;
-                    String masterWord = effOrigin.jitterWord;
+                    String[] convHeaderPair = DivisionNomenclature.resolveConvergenceHeaderPair(
+                            resolvedPerson, fm, liveFlagShip, playerGroup);
+                    String prefix = (convHeaderPair != null && convHeaderPair.length >= 2)
+                            ? convHeaderPair[0]
+                            : DivisionNomenclature.getConvergenceOriginPrefix(convOrigin);
+                    String masterWord = (convHeaderPair != null && convHeaderPair.length >= 2)
+                            ? convHeaderPair[1]
+                            : DivisionNomenclature.getConvergenceOriginJitterWord(convOrigin);
                     String shipLine = flagshipName.toUpperCase(Locale.ROOT);
                     float effTitleTopY = topBarH + 6f;
                     if (prePosRef[0] != null) prePosRef[0].setSize(safeLabelBoxW, 14f).inTL(textLeftX, effTitleTopY);

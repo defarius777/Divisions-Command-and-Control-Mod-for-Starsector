@@ -58,8 +58,77 @@ public final class DivisionNomenclature {
     public static final int THREAT_NAME_MIN_TENTHS = 50;
     /** Maximum Threat division name hold duration in tenths of a second (`300` = `30.0s`). */
     public static final int THREAT_NAME_MAX_TENTHS = 300;
-    /** Number of distinct Threat corrupted/functional name frames (`0..5`). */
+    /** Default number of distinct Threat corrupted/functional name frames (`0..5`). */
     public static final int THREAT_NAME_FRAME_COUNT = 6;
+
+    // =========================================================================
+    // DATA-DRIVEN NOMENCLATURE REGISTRIES (populated by defaults, overridden/extended
+    // by data/config/division_faction_library.json via FactionLibrary.ensureLoaded())
+    // =========================================================================
+
+    /**
+     * Submod- and player-extensible naming preset definition loaded from
+     * {@code data/config/division_faction_library.json} ({@code "namingPresets"}).
+     */
+    public static final class NamingPresetDef {
+        public String id;
+        public String displayName;
+        public String summary;
+        public NomenclatureCategory category = NomenclatureCategory.HUMAN_NAVAL;
+        public NumberingStyle defaultNumbering = NumberingStyle.ARABIC;
+        public String defaultOtcTitle = "Fleet Command";
+        public String defaultVoidstrikeTerm = DEFAULT_VOIDSTRIKE_TERM;
+        public boolean playerSelectable = true;
+        public final Map<DivisionArchetype, String> prefixes = new java.util.EnumMap<>(DivisionArchetype.class);
+
+        public NamingPresetDef(String id) {
+            this.id = (id != null && !id.trim().isEmpty())
+                    ? id.trim().toUpperCase(Locale.ROOT)
+                    : "NAVAL_STANDARD";
+            this.displayName = this.id;
+            this.summary = "";
+        }
+
+        public String getPrefix(DivisionArchetype arch) {
+            DivisionArchetype eff = arch != null ? arch : DivisionArchetype.FORCE_DIVISION;
+            String p = prefixes.get(eff);
+            if (p != null && !p.trim().isEmpty()) return p.trim();
+            return eff.shortPrefix;
+        }
+    }
+
+    private static final Map<String, NamingPresetDef> NAMING_PRESET_REGISTRY = new LinkedHashMap<>();
+    private static final Map<String, String[]> CONVERGENCE_ORIGIN_HEADERS = new LinkedHashMap<>();
+    private static final List<String> PHONETIC_CALLSIGNS = new ArrayList<>();
+    private static final List<String> PIRATE_INDIE_UNIT_NOUNS_LIST = new ArrayList<>();
+    private static final List<String> PERSEAN_UNIT_NOUNS_LIST = new ArrayList<>();
+    private static final Map<DivisionArchetype, String> SHORT_ROLE_WORDS = new java.util.EnumMap<>(DivisionArchetype.class);
+
+    // Special nomenclature overrides (defaults mirror constants above; editable in division_faction_library.json)
+    private static String cfgPostAiWarOtcTitle = POST_AI_WAR_OTC_TITLE;
+    private static String cfgPostAiWarDivisionPrefix = POST_AI_WAR_DIVISION_PREFIX;
+    private static String cfgPostAiWarDivisionSuffix = "Div";
+    private static String cfgPostAiWarVoidstrikeTerm = "OpFor Space Strike";
+    private static final Map<DivisionArchetype, String> POST_AI_WAR_TYPE_CODES = new java.util.EnumMap<>(DivisionArchetype.class);
+
+    private static String cfgDerelictOtcTitle = "DERELICT COMMAND/WARDEN";
+    private static String cfgDerelictVoidstrikeTerm = "Drone Strike";
+    private static final Map<DivisionArchetype, String> DERELICT_IFF_CODES = new java.util.EnumMap<>(DivisionArchetype.class);
+    private static final Map<DivisionArchetype, String> DERELICT_PREFIXES = new java.util.EnumMap<>(DivisionArchetype.class);
+
+    private static String cfgThreatOtcTitle = THREAT_OTC_TITLE;
+    private static String cfgThreatVoidstrikeTerm = "Attack Swarm";
+    private static final List<String> THREAT_FRAME_TEMPLATES = new ArrayList<>();
+    private static final Map<DivisionArchetype, String> THREAT_BASE_UNITS = new java.util.EnumMap<>(DivisionArchetype.class);
+    private static final Map<DivisionArchetype, String> THREAT_TYPE_DESIGNATIONS = new java.util.EnumMap<>(DivisionArchetype.class);
+
+    private static String cfgAbyssalErrorText = ABYSSAL_ERROR_TEXT;
+    private static String cfgAbyssalOtcTitle = ABYSSAL_ERROR_TEXT;
+    private static String cfgAbyssalVoidstrikeTerm = ABYSSAL_ERROR_TEXT;
+
+    static {
+        resetNomenclatureDataToBuiltInDefaults();
+    }
 
     /**
      * Origin-specific Convergence OTC header pair ({@code "<PREFIX>/<JITTER_WORD>"}) so non-Tri-Tachyon
@@ -89,7 +158,345 @@ public final class DivisionNomenclature {
         }
 
         public String fullHeaderPrefix() {
-            return prefixWithSlash + jitterWord;
+            return DivisionNomenclature.getConvergenceOriginFullHeader(this);
+        }
+    }
+
+    public static synchronized void resetNomenclatureDataToBuiltInDefaults() {
+        NAMING_PRESET_REGISTRY.clear();
+        for (PlayerNamingPreset p : PlayerNamingPreset.values()) {
+            NamingPresetDef def = new NamingPresetDef(p.name());
+            def.displayName = p.displayName;
+            def.summary = p.summary;
+            def.category = p.category;
+            def.defaultNumbering = p.defaultNumbering;
+            def.defaultOtcTitle = p.defaultOtcTitle;
+            def.defaultVoidstrikeTerm = p.defaultVoidstrikeTerm;
+            def.playerSelectable = p.playerSelectable;
+            for (DivisionArchetype arch : DivisionArchetype.values()) {
+                def.prefixes.put(arch, getBuiltInDefaultPrefixForPreset(p, arch));
+            }
+            NAMING_PRESET_REGISTRY.put(def.id, def);
+        }
+
+        CONVERGENCE_ORIGIN_HEADERS.clear();
+        for (ConvergenceOrigin origin : ConvergenceOrigin.values()) {
+            CONVERGENCE_ORIGIN_HEADERS.put(origin.name(), new String[]{origin.prefixWithSlash, origin.jitterWord});
+        }
+
+        PHONETIC_CALLSIGNS.clear();
+        PHONETIC_CALLSIGNS.addAll(java.util.Arrays.asList(
+                "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta",
+                "Eta", "Theta", "Iota", "Kappa", "Lambda", "Sigma", "Omega"));
+
+        PIRATE_INDIE_UNIT_NOUNS_LIST.clear();
+        PIRATE_INDIE_UNIT_NOUNS_LIST.addAll(java.util.Arrays.asList(
+                "Flotilla", "Fleet", "Warband", "Pack", "Group", "Unit", "Gang", "Division"));
+
+        PERSEAN_UNIT_NOUNS_LIST.clear();
+        PERSEAN_UNIT_NOUNS_LIST.addAll(java.util.Arrays.asList(
+                "Division", "Flotilla", "Squadron", "Group", "Unit", "Fleet", "Phalanx", "Task Group"));
+
+        SHORT_ROLE_WORDS.clear();
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            SHORT_ROLE_WORDS.put(arch, getBuiltInShortRoleWord(arch));
+        }
+
+        cfgPostAiWarOtcTitle = POST_AI_WAR_OTC_TITLE;
+        cfgPostAiWarDivisionPrefix = POST_AI_WAR_DIVISION_PREFIX;
+        cfgPostAiWarDivisionSuffix = "Div";
+        cfgPostAiWarVoidstrikeTerm = "OpFor Space Strike";
+        POST_AI_WAR_TYPE_CODES.clear();
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            POST_AI_WAR_TYPE_CODES.put(arch, getBuiltInPostAiWarOpForTypeCode(arch));
+        }
+
+        cfgDerelictOtcTitle = ConvergenceOrigin.DERELICT_WARDEN.prefixWithSlash + ConvergenceOrigin.DERELICT_WARDEN.jitterWord;
+        cfgDerelictVoidstrikeTerm = "Drone Strike";
+        DERELICT_IFF_CODES.clear();
+        DERELICT_PREFIXES.clear();
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            DERELICT_IFF_CODES.put(arch, getBuiltInDerelictDomainIffCode(arch));
+            DERELICT_PREFIXES.put(arch, getBuiltInDerelictDroneDivisionPrefix(arch));
+        }
+
+        cfgThreatOtcTitle = THREAT_OTC_TITLE;
+        cfgThreatVoidstrikeTerm = "Attack Swarm";
+        THREAT_FRAME_TEMPLATES.clear();
+        THREAT_FRAME_TEMPLATES.add("{unit} // {type}");
+        THREAT_FRAME_TEMPLATES.add("???? {unit} ????");
+        THREAT_FRAME_TEMPLATES.add("*** ALICIT: {unit} ***");
+        THREAT_FRAME_TEMPLATES.add("{unit} // INFOSEC ERR");
+        THREAT_FRAME_TEMPLATES.add("PROACT: {unit}");
+        THREAT_FRAME_TEMPLATES.add("???? DELUSE // {unit}");
+        THREAT_BASE_UNITS.clear();
+        THREAT_TYPE_DESIGNATIONS.clear();
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            THREAT_BASE_UNITS.put(arch, getBuiltInThreatBaseWord(arch));
+            THREAT_TYPE_DESIGNATIONS.put(arch, getBuiltInThreatTypeDesignation(arch));
+        }
+
+        cfgAbyssalErrorText = ABYSSAL_ERROR_TEXT;
+        cfgAbyssalOtcTitle = ABYSSAL_ERROR_TEXT;
+        cfgAbyssalVoidstrikeTerm = ABYSSAL_ERROR_TEXT;
+    }
+
+    public static synchronized void registerNamingPreset(NamingPresetDef def) {
+        if (def == null || def.id == null || def.id.trim().isEmpty()) return;
+        def.id = def.id.trim().toUpperCase(Locale.ROOT);
+        NAMING_PRESET_REGISTRY.put(def.id, def);
+    }
+
+    static synchronized NamingPresetDef getOrCreatePresetForJsonLoad(String rawId) {
+        if (rawId == null || rawId.trim().isEmpty()) return null;
+        String key = rawId.trim().toUpperCase(Locale.ROOT);
+        NamingPresetDef existing = NAMING_PRESET_REGISTRY.get(key);
+        if (existing != null) return existing;
+        NamingPresetDef created = new NamingPresetDef(key);
+        for (DivisionArchetype arch : DivisionArchetype.values()) {
+            created.prefixes.put(arch, getBuiltInDefaultPrefixForPreset(PlayerNamingPreset.NAVAL_STANDARD, arch));
+        }
+        NAMING_PRESET_REGISTRY.put(key, created);
+        return created;
+    }
+
+    public static NamingPresetDef getNamingPresetDefExact(String presetId) {
+        FactionLibrary.ensureLoaded();
+        if (presetId == null || presetId.trim().isEmpty()) return null;
+        synchronized (DivisionNomenclature.class) {
+            return NAMING_PRESET_REGISTRY.get(presetId.trim().toUpperCase(Locale.ROOT));
+        }
+    }
+
+    public static NamingPresetDef getNamingPresetDef(String presetId) {
+        FactionLibrary.ensureLoaded();
+        synchronized (DivisionNomenclature.class) {
+            if (presetId != null && !presetId.trim().isEmpty()) {
+                NamingPresetDef found = NAMING_PRESET_REGISTRY.get(presetId.trim().toUpperCase(Locale.ROOT));
+                if (found != null) return found;
+            }
+            NamingPresetDef fallback = NAMING_PRESET_REGISTRY.get(PlayerNamingPreset.NAVAL_STANDARD.name());
+            return fallback != null ? fallback : new NamingPresetDef(PlayerNamingPreset.NAVAL_STANDARD.name());
+        }
+    }
+
+    public static List<NamingPresetDef> getAllNamingPresetDefs() {
+        FactionLibrary.ensureLoaded();
+        synchronized (DivisionNomenclature.class) {
+            return new ArrayList<>(NAMING_PRESET_REGISTRY.values());
+        }
+    }
+
+    public static List<NamingPresetDef> getPlayerSelectablePresetDefs() {
+        FactionLibrary.ensureLoaded();
+        synchronized (DivisionNomenclature.class) {
+            List<NamingPresetDef> out = new ArrayList<>();
+            for (NamingPresetDef def : NAMING_PRESET_REGISTRY.values()) {
+                if (def != null && def.playerSelectable) {
+                    out.add(def);
+                }
+            }
+            return out;
+        }
+    }
+
+    public static synchronized void registerConvergenceOriginHeader(String originId, String prefixWithSlash, String jitterWord) {
+        if (originId == null || originId.trim().isEmpty()) return;
+        String key = originId.trim().toUpperCase(Locale.ROOT);
+        String[] cur = CONVERGENCE_ORIGIN_HEADERS.get(key);
+        String p = (prefixWithSlash != null && !prefixWithSlash.trim().isEmpty())
+                ? prefixWithSlash.trim()
+                : (cur != null ? cur[0] : "CONVERGENCE NEXUS/");
+        String j = (jitterWord != null && !jitterWord.trim().isEmpty())
+                ? jitterWord.trim()
+                : (cur != null ? cur[1] : "MASTER");
+        CONVERGENCE_ORIGIN_HEADERS.put(key, new String[]{p, j});
+    }
+
+    public static String[] getConvergenceOriginHeaderPairById(String originId) {
+        FactionLibrary.ensureLoaded();
+        if (originId != null && !originId.trim().isEmpty()) {
+            synchronized (DivisionNomenclature.class) {
+                String[] found = CONVERGENCE_ORIGIN_HEADERS.get(originId.trim().toUpperCase(Locale.ROOT));
+                if (found != null) return new String[]{found[0], found[1]};
+            }
+        }
+        return null;
+    }
+
+    public static String[] getConvergenceOriginHeaderPair(ConvergenceOrigin origin) {
+        ConvergenceOrigin eff = origin != null ? origin : ConvergenceOrigin.GENERIC_CONVERGENCE;
+        String[] fromReg = getConvergenceOriginHeaderPairById(eff.name());
+        if (fromReg != null) return fromReg;
+        return new String[]{eff.prefixWithSlash, eff.jitterWord};
+    }
+
+    public static String getConvergenceOriginPrefix(ConvergenceOrigin origin) {
+        return getConvergenceOriginHeaderPair(origin)[0];
+    }
+
+    public static String getConvergenceOriginJitterWord(ConvergenceOrigin origin) {
+        return getConvergenceOriginHeaderPair(origin)[1];
+    }
+
+    public static String getConvergenceOriginFullHeader(ConvergenceOrigin origin) {
+        String[] pair = getConvergenceOriginHeaderPair(origin);
+        return pair[0] + pair[1];
+    }
+
+    /**
+     * Resolves the effective {@code [prefixWithSlash, jitterWord]} pair for a Convergence OTC, checking
+     * faction-level overrides in {@code division_faction_library.json} before falling back to
+     * {@link #resolveConvergenceOrigin(com.fs.starfarer.api.characters.PersonAPI, FleetMemberAPI, ShipAPI, DivisionModel.BattleGroupState)}.
+     */
+    public static String[] resolveConvergenceHeaderPair(
+            com.fs.starfarer.api.characters.PersonAPI person,
+            FleetMemberAPI member,
+            ShipAPI ship,
+            DivisionModel.BattleGroupState group) {
+        FactionLibrary.ensureLoaded();
+        String facId = null;
+        if (group != null && group.factionId != null && !group.factionId.trim().isEmpty()) {
+            facId = group.factionId.trim().toLowerCase(Locale.ROOT);
+        } else if (person != null && person.getFaction() != null && person.getFaction().getId() != null) {
+            facId = person.getFaction().getId().trim().toLowerCase(Locale.ROOT);
+        }
+        if (facId != null && !facId.isEmpty() && !"player".equals(facId)) {
+            FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(facId);
+            if (attrs != null && (attrs.factionId.equalsIgnoreCase(facId) || attrs.otcTitleApplyToAliases)) {
+                if (attrs.convergencePrefix != null && !attrs.convergencePrefix.trim().isEmpty()) {
+                    String jw = (attrs.convergenceJitterWord != null && !attrs.convergenceJitterWord.trim().isEmpty())
+                            ? attrs.convergenceJitterWord.trim()
+                            : "PRIME";
+                    return new String[]{attrs.convergencePrefix.trim(), jw};
+                }
+                if (attrs.convergenceOrigin != null && !attrs.convergenceOrigin.trim().isEmpty()) {
+                    String[] byId = getConvergenceOriginHeaderPairById(attrs.convergenceOrigin);
+                    if (byId != null) return byId;
+                }
+            }
+        }
+        ConvergenceOrigin origin = resolveConvergenceOrigin(person, member, ship, group);
+        return getConvergenceOriginHeaderPair(origin);
+    }
+
+    static synchronized void setPhoneticCallsigns(List<String> callsigns) {
+        if (callsigns != null && !callsigns.isEmpty()) {
+            PHONETIC_CALLSIGNS.clear();
+            PHONETIC_CALLSIGNS.addAll(callsigns);
+        }
+    }
+
+    static synchronized void setPirateIndieUnitNouns(List<String> nouns) {
+        if (nouns != null && !nouns.isEmpty()) {
+            PIRATE_INDIE_UNIT_NOUNS_LIST.clear();
+            PIRATE_INDIE_UNIT_NOUNS_LIST.addAll(nouns);
+        }
+    }
+
+    static synchronized void setPerseanUnitNouns(List<String> nouns) {
+        if (nouns != null && !nouns.isEmpty()) {
+            PERSEAN_UNIT_NOUNS_LIST.clear();
+            PERSEAN_UNIT_NOUNS_LIST.addAll(nouns);
+        }
+    }
+
+    static synchronized void putShortRoleWord(DivisionArchetype arch, String word) {
+        if (arch != null && word != null && !word.trim().isEmpty()) {
+            SHORT_ROLE_WORDS.put(arch, word.trim());
+        }
+    }
+
+    static synchronized void configurePostAiWarNomenclature(
+            String otcTitle, String divisionPrefix, String divisionSuffix, String voidstrikeTerm,
+            Map<DivisionArchetype, String> typeCodes) {
+        if (otcTitle != null && !otcTitle.trim().isEmpty()) cfgPostAiWarOtcTitle = otcTitle.trim();
+        if (divisionPrefix != null && !divisionPrefix.trim().isEmpty()) cfgPostAiWarDivisionPrefix = divisionPrefix.trim();
+        if (divisionSuffix != null && !divisionSuffix.trim().isEmpty()) cfgPostAiWarDivisionSuffix = divisionSuffix.trim();
+        if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) cfgPostAiWarVoidstrikeTerm = voidstrikeTerm.trim();
+        if (typeCodes != null) POST_AI_WAR_TYPE_CODES.putAll(typeCodes);
+    }
+
+    static synchronized void configureDerelictNomenclature(
+            String otcTitle, String voidstrikeTerm,
+            Map<DivisionArchetype, String> iffCodes,
+            Map<DivisionArchetype, String> prefixes) {
+        if (otcTitle != null && !otcTitle.trim().isEmpty()) cfgDerelictOtcTitle = otcTitle.trim();
+        if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) cfgDerelictVoidstrikeTerm = voidstrikeTerm.trim();
+        if (iffCodes != null) DERELICT_IFF_CODES.putAll(iffCodes);
+        if (prefixes != null) DERELICT_PREFIXES.putAll(prefixes);
+    }
+
+    static synchronized void configureThreatNomenclature(
+            String otcTitle, String voidstrikeTerm,
+            List<String> frameTemplates,
+            Map<DivisionArchetype, String> baseUnits,
+            Map<DivisionArchetype, String> typeDesignations) {
+        if (otcTitle != null && !otcTitle.trim().isEmpty()) cfgThreatOtcTitle = otcTitle.trim();
+        if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) cfgThreatVoidstrikeTerm = voidstrikeTerm.trim();
+        if (frameTemplates != null && !frameTemplates.isEmpty()) {
+            THREAT_FRAME_TEMPLATES.clear();
+            THREAT_FRAME_TEMPLATES.addAll(frameTemplates);
+        }
+        if (baseUnits != null) THREAT_BASE_UNITS.putAll(baseUnits);
+        if (typeDesignations != null) THREAT_TYPE_DESIGNATIONS.putAll(typeDesignations);
+    }
+
+    static synchronized void configureAbyssalNomenclature(String errorText, String otcTitle, String voidstrikeTerm) {
+        if (errorText != null && !errorText.trim().isEmpty()) cfgAbyssalErrorText = errorText.trim();
+        if (otcTitle != null && !otcTitle.trim().isEmpty()) cfgAbyssalOtcTitle = otcTitle.trim();
+        if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) cfgAbyssalVoidstrikeTerm = voidstrikeTerm.trim();
+    }
+
+    public static String getPostAiWarOtcTitle() {
+        FactionLibrary.ensureLoaded();
+        return cfgPostAiWarOtcTitle;
+    }
+
+    public static String getPostAiWarVoidstrikeTerm() {
+        FactionLibrary.ensureLoaded();
+        return cfgPostAiWarVoidstrikeTerm;
+    }
+
+    public static String getDerelictOtcTitle() {
+        FactionLibrary.ensureLoaded();
+        return cfgDerelictOtcTitle;
+    }
+
+    public static String getDerelictVoidstrikeTerm() {
+        FactionLibrary.ensureLoaded();
+        return cfgDerelictVoidstrikeTerm;
+    }
+
+    public static String getThreatOtcTitle() {
+        FactionLibrary.ensureLoaded();
+        return cfgThreatOtcTitle;
+    }
+
+    public static String getThreatVoidstrikeTerm() {
+        FactionLibrary.ensureLoaded();
+        return cfgThreatVoidstrikeTerm;
+    }
+
+    public static String getAbyssalErrorText() {
+        FactionLibrary.ensureLoaded();
+        return cfgAbyssalErrorText;
+    }
+
+    public static String getAbyssalOtcTitle() {
+        FactionLibrary.ensureLoaded();
+        return cfgAbyssalOtcTitle;
+    }
+
+    public static String getAbyssalVoidstrikeTerm() {
+        FactionLibrary.ensureLoaded();
+        return cfgAbyssalVoidstrikeTerm;
+    }
+
+    public static int getThreatFrameCount() {
+        FactionLibrary.ensureLoaded();
+        synchronized (DivisionNomenclature.class) {
+            return Math.max(1, THREAT_FRAME_TEMPLATES.size());
         }
     }
 
@@ -464,6 +871,19 @@ public final class DivisionNomenclature {
         private Map<String, String> customPrefixes = new LinkedHashMap<>();
         private transient Map<String, Object> backingMap = null;
 
+        public String getPresetId() {
+            NamingPresetDef def = getPresetDef();
+            return def != null ? def.id : PlayerNamingPreset.NAVAL_STANDARD.name();
+        }
+
+        public NamingPresetDef getPresetDef() {
+            NamingPresetDef def = DivisionNomenclature.getNamingPresetDefExact(presetId);
+            if (def != null && def.playerSelectable) {
+                return def;
+            }
+            return DivisionNomenclature.getNamingPresetDef(PlayerNamingPreset.NAVAL_STANDARD.name());
+        }
+
         public PlayerNamingPreset getPreset() {
             PlayerNamingPreset p = PlayerNamingPreset.fromId(presetId, PlayerNamingPreset.NAVAL_STANDARD);
             return (p != null && p.playerSelectable) ? p : PlayerNamingPreset.NAVAL_STANDARD;
@@ -471,13 +891,23 @@ public final class DivisionNomenclature {
 
         public void setPreset(PlayerNamingPreset preset) {
             if (preset == null || !preset.playerSelectable) preset = PlayerNamingPreset.NAVAL_STANDARD;
-            this.presetId = preset.name();
-            this.numberingStyleId = preset.defaultNumbering.name();
+            setPresetById(preset.name());
+        }
+
+        public void setPresetById(String rawPresetId) {
+            NamingPresetDef def = DivisionNomenclature.getNamingPresetDefExact(rawPresetId);
+            if (def == null || !def.playerSelectable) {
+                def = DivisionNomenclature.getNamingPresetDef(PlayerNamingPreset.NAVAL_STANDARD.name());
+            }
+            this.presetId = def.id;
+            this.numberingStyleId = (def.defaultNumbering != null ? def.defaultNumbering : NumberingStyle.ARABIC).name();
             syncToBackingMap();
         }
 
         public NumberingStyle getNumberingStyle() {
-            return NumberingStyle.fromId(numberingStyleId, getPreset().defaultNumbering);
+            NamingPresetDef def = getPresetDef();
+            NumberingStyle fb = (def != null && def.defaultNumbering != null) ? def.defaultNumbering : NumberingStyle.ARABIC;
+            return NumberingStyle.fromId(numberingStyleId, fb);
         }
 
         public void setNumberingStyle(NumberingStyle style) {
@@ -510,7 +940,7 @@ public final class DivisionNomenclature {
             if (!custom.isEmpty()) {
                 return custom;
             }
-            PlayerNamingPreset preset = getPreset();
+            NamingPresetDef preset = getPresetDef();
             if (preset != null && preset.defaultVoidstrikeTerm != null && !preset.defaultVoidstrikeTerm.isEmpty()) {
                 return preset.defaultVoidstrikeTerm;
             }
@@ -525,7 +955,7 @@ public final class DivisionNomenclature {
                     return custom.trim();
                 }
             }
-            return getDefaultPrefixForPreset(getPreset(), archetype);
+            return getDefaultPrefixForPresetId(getPresetId(), archetype);
         }
 
 
@@ -726,7 +1156,8 @@ public final class DivisionNomenclature {
         if (bundle != null && bundle.playerNomenclature != null) {
             return bundle.playerNomenclature;
         }
-        return getPlayerNamingConfig().getPreset().category;
+        NamingPresetDef def = getPlayerNamingConfig().getPresetDef();
+        return (def != null && def.category != null) ? def.category : NomenclatureCategory.HUMAN_NAVAL;
     }
 
     /**
@@ -909,23 +1340,23 @@ public final class DivisionNomenclature {
             boolean isAlliedAiGroup,
             String fallbackTitle) {
         if (category == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalOtcTitle();
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
-            return THREAT_OTC_TITLE;
+            return getThreatOtcTitle();
         }
         if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
-            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
+            return getDerelictOtcTitle();
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
-            return POST_AI_WAR_OTC_TITLE;
+            return getPostAiWarOtcTitle();
         }
         if (isPlayerGroup) {
             String custom = getPlayerNamingConfig().getCustomOtcTitle();
             if (!custom.isEmpty()) {
                 return custom;
             }
-            PlayerNamingPreset preset = getPlayerNamingConfig().getPreset();
+            NamingPresetDef preset = getPlayerNamingConfig().getPresetDef();
             if (preset != null && preset.defaultOtcTitle != null && !preset.defaultOtcTitle.isEmpty()) {
                 return preset.defaultOtcTitle;
             }
@@ -950,13 +1381,13 @@ public final class DivisionNomenclature {
      */
     public static String resolveVoidstrikeTermForFaction(String factionId, NomenclatureCategory category) {
         if (category == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalVoidstrikeTerm();
         }
         if (category == NomenclatureCategory.THREAT_SWARM) {
-            return "Attack Swarm";
+            return getThreatVoidstrikeTerm();
         }
         if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
-            return "Drone Strike";
+            return getDerelictVoidstrikeTerm();
         }
         if ("player".equalsIgnoreCase(factionId)) {
             PlayerNamingConfig applied = getAppliedPlayerFactionNamingConfig();
@@ -972,7 +1403,7 @@ public final class DivisionNomenclature {
             }
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
-            return "OpFor Space Strike";
+            return getPostAiWarVoidstrikeTerm();
         }
         return DEFAULT_FACTION_VOIDSTRIKE_TERM;
     }
@@ -985,13 +1416,13 @@ public final class DivisionNomenclature {
             return DEFAULT_VOIDSTRIKE_TERM;
         }
         if (group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalVoidstrikeTerm();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
-            return "Attack Swarm";
+            return getThreatVoidstrikeTerm();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
-            return "Drone Strike";
+            return getDerelictVoidstrikeTerm();
         }
         boolean isPlayer = (group.side == 0 && !group.isAlliedAi);
         if (isPlayer) {
@@ -1000,7 +1431,7 @@ public final class DivisionNomenclature {
         String fId = (group.factionId != null) ? group.factionId.trim() : "";
         if (fId.isEmpty()) {
             if (group.nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
-                return "OpFor Space Strike";
+                return getPostAiWarVoidstrikeTerm();
             }
             return DEFAULT_VOIDSTRIKE_TERM;
         }
@@ -1013,26 +1444,29 @@ public final class DivisionNomenclature {
      */
     public static String formatVoidstrikeLabel(DivisionModel.BattleGroupState group, int voidstrikeNumber) {
         String term = resolveVoidstrikeTermForBattleGroup(group);
-        if (ABYSSAL_ERROR_TEXT.equals(term)
+        String errText = getAbyssalErrorText();
+        if (errText.equals(term) || ABYSSAL_ERROR_TEXT.equals(term)
                 || (group != null && group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR)) {
-            return ABYSSAL_ERROR_TEXT;
+            return errText;
         }
         return term + " " + voidstrikeNumber;
     }
 
     /**
      * Resolves the faction/culturally appropriate OTC title for any BattleGroupState in combat.
+     * Reads per-faction {@code otcTitle}, {@code commanderOtcTitlePattern}, and Convergence overrides from
+     * {@code data/config/division_faction_library.json}.
      */
     public static String resolveBattleGroupOtcTitle(DivisionModel.BattleGroupState group) {
         if (group == null) return "Fleet Command";
         if (group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalOtcTitle();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
-            return THREAT_OTC_TITLE;
+            return getThreatOtcTitle();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
-            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
+            return getDerelictOtcTitle();
         }
         if (group.nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
             com.fs.starfarer.api.characters.PersonAPI otcPerson =
@@ -1042,12 +1476,13 @@ public final class DivisionNomenclature {
                     (flag != null) ? flag.getFleetMember() : null;
             String grpFac = group.factionId != null ? group.factionId.trim().toLowerCase(Locale.ROOT) : "";
             if ("derelict".equals(grpFac)) {
-                return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
+                return getDerelictOtcTitle();
             }
             if ("remnant".equals(grpFac)) {
-                return POST_AI_WAR_OTC_TITLE;
+                return getPostAiWarOtcTitle();
             }
-            return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
+            String[] pair = resolveConvergenceHeaderPair(otcPerson, flagMember, flag, group);
+            return pair[0] + pair[1];
         }
         boolean isPlayer = (group.side == 0 && !group.isAlliedAi);
         if (isPlayer) {
@@ -1061,9 +1496,10 @@ public final class DivisionNomenclature {
                 com.fs.starfarer.api.combat.ShipAPI flag = group.activeFleetFlagship;
                 com.fs.starfarer.api.fleet.FleetMemberAPI flagMember =
                         (flag != null) ? flag.getFleetMember() : null;
-                return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
+                String[] pair = resolveConvergenceHeaderPair(otcPerson, flagMember, flag, group);
+                return pair[0] + pair[1];
             }
-            PlayerNamingPreset preset = getPlayerNamingConfig().getPreset();
+            NamingPresetDef preset = getPlayerNamingConfig().getPresetDef();
             if (preset != null && preset.defaultOtcTitle != null && !preset.defaultOtcTitle.isEmpty()) {
                 return preset.defaultOtcTitle;
             }
@@ -1086,19 +1522,16 @@ public final class DivisionNomenclature {
                 && !"Allied Command".equalsIgnoreCase(cmdrName)
                 && !"Hostile Command".equalsIgnoreCase(cmdrName);
         if ("remnant".equals(fId)) {
-            return POST_AI_WAR_OTC_TITLE;
+            return getPostAiWarOtcTitle();
         }
         if ("derelict".equals(fId)) {
-            return ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix();
-        }
-        if ("mess".equals(fId) || "mess_remnant".equals(fId)) {
-            return MESS_OTC_TITLE;
+            return getDerelictOtcTitle();
         }
         if ("threat".equals(fId)) {
-            return THREAT_OTC_TITLE;
+            return getThreatOtcTitle();
         }
         if ("dweller".equals(fId) || "omega".equals(fId)) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalOtcTitle();
         }
         if (group.useConvergence) {
             com.fs.starfarer.api.characters.PersonAPI otcPerson =
@@ -1106,40 +1539,23 @@ public final class DivisionNomenclature {
             com.fs.starfarer.api.combat.ShipAPI flag = group.activeFleetFlagship;
             com.fs.starfarer.api.fleet.FleetMemberAPI flagMember =
                     (flag != null) ? flag.getFleetMember() : null;
-            return resolveConvergenceOrigin(otcPerson, flagMember, flag, group).fullHeaderPrefix();
+            String[] pair = resolveConvergenceHeaderPair(otcPerson, flagMember, flag, group);
+            return pair[0] + pair[1];
         }
-        if ("hegemony".equals(fId) || "ironshell".equals(fId)) {
-            return "Hegemony Command";
+        FactionLibrary.FactionAttributes attrs = !fId.isEmpty() ? FactionLibrary.getAttributesForFaction(fId) : null;
+        if (attrs != null && (attrs.factionId.equalsIgnoreCase(fId) || attrs.otcTitleApplyToAliases)) {
+            if (hasNamedCmdr && attrs.commanderOtcTitlePattern != null && !attrs.commanderOtcTitlePattern.trim().isEmpty()) {
+                return attrs.commanderOtcTitlePattern.trim().replace("{commander}", cmdrName);
+            }
+            if (attrs.otcTitle != null && !attrs.otcTitle.trim().isEmpty()) {
+                if (group.isAlliedAi && ("independent".equals(fId) || "mercenary".equals(fId) || "scavengers".equals(fId))) {
+                    return "Allied Command";
+                }
+                return attrs.otcTitle.trim();
+            }
         }
-        if ("tritachyon".equals(fId)) {
-            return "Tri-Tachyon Command";
-        }
-        if ("persean".equals(fId) || "persean_league".equals(fId)) {
-            return "League Navarchy";
-        }
-        if ("mayasura".equals(fId) || "mayasuran_guard".equals(fId)) {
-            return "Mayasuran Command";
-        }
-        if ("sindrian_diktat".equals(fId) || "lions_guard".equals(fId)) {
-            return "Diktat Command";
-        }
-        if ("diktat_achilles".equals(fId)) {
-            return "Reformer Command";
-        }
-        if ("luddic_church".equals(fId) || "knights_of_ludd".equals(fId)) {
-            return "Luddic Command";
-        }
-        if ("luddic_path".equals(fId)) {
-            return "Pather Command";
-        }
-        if ("pirates".equals(fId) || "pirate_privateers".equals(fId)) {
-            return hasNamedCmdr ? ("Warlord " + cmdrName) : "Pirate Warlord";
-        }
-        if ("independent".equals(fId) || "mercenary".equals(fId) || "scavengers".equals(fId)) {
-            return hasNamedCmdr ? cmdrName : (group.isAlliedAi ? "Allied Command" : "Independent Command");
-        }
-        // Modded factions (e.g. zea_elysians, uaf, scalartech): derive "<Faction> Command" from the live FactionAPI
-        // display name rather than inheriting "Luddic Command" / "Hegemony Command" from a heuristic basePreset!
+        // Modded factions / aliases (e.g. zea_elysians, uaf, scalartech): derive "<Faction> Command" from the live
+        // FactionAPI display name rather than inheriting an unrelated alias bucket's title.
         if (!fId.isEmpty()) {
             try {
                 if (com.fs.starfarer.api.Global.getSector() != null) {
@@ -1166,9 +1582,20 @@ public final class DivisionNomenclature {
             } catch (Throwable ignored) {
             }
         }
-        FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(fId);
-        if (attrs != null && attrs.basePreset != null && attrs.basePreset.defaultOtcTitle != null) {
-            return attrs.basePreset.defaultOtcTitle;
+        if (attrs != null) {
+            if (hasNamedCmdr && attrs.commanderOtcTitlePattern != null && !attrs.commanderOtcTitlePattern.trim().isEmpty()) {
+                return attrs.commanderOtcTitlePattern.trim().replace("{commander}", cmdrName);
+            }
+            if (attrs.otcTitle != null && !attrs.otcTitle.trim().isEmpty()) {
+                return attrs.otcTitle.trim();
+            }
+            NamingPresetDef presetDef = getNamingPresetDefExact(attrs.basePresetId);
+            if (presetDef != null && presetDef.defaultOtcTitle != null && !presetDef.defaultOtcTitle.isEmpty()) {
+                return presetDef.defaultOtcTitle;
+            }
+            if (attrs.basePreset != null && attrs.basePreset.defaultOtcTitle != null) {
+                return attrs.basePreset.defaultOtcTitle;
+            }
         }
         if (hasNamedCmdr) {
             return cmdrName;
@@ -1188,14 +1615,15 @@ public final class DivisionNomenclature {
             DivisionArchetype archetype,
             int sequenceNumber) {
         PlayerNamingConfig effectiveCfg = cfg != null ? cfg : getPlayerNamingConfig();
-        PlayerNamingPreset preset = effectiveCfg.getPreset();
-        if (preset.category == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+        NamingPresetDef preset = effectiveCfg.getPresetDef();
+        NomenclatureCategory cat = (preset != null && preset.category != null) ? preset.category : NomenclatureCategory.HUMAN_NAVAL;
+        if (cat == NomenclatureCategory.ABYSSAL_ERROR) {
+            return getAbyssalErrorText();
         }
-        if (preset.category == NomenclatureCategory.POST_AI_WAR) {
+        if (cat == NomenclatureCategory.POST_AI_WAR) {
             return formatPostAiWarOpForDivisionName(archetype, sequenceNumber);
         }
-        if (preset.category == NomenclatureCategory.THREAT_SWARM) {
+        if (cat == NomenclatureCategory.THREAT_SWARM) {
             return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
         }
         String prefix = effectiveCfg.getPrefixForArchetype(archetype);
@@ -1291,15 +1719,16 @@ public final class DivisionNomenclature {
             return true;
         }
         PlayerNamingConfig effectiveCfg = cfg != null ? cfg : getPlayerNamingConfig();
-        NomenclatureCategory cat = effectiveCfg.getPreset().category;
+        NamingPresetDef presetDef = effectiveCfg.getPresetDef();
+        NomenclatureCategory cat = (presetDef != null && presetDef.category != null) ? presetDef.category : NomenclatureCategory.HUMAN_NAVAL;
         if (cat == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT.equals(currentName);
+            return getAbyssalErrorText().equals(currentName) || ABYSSAL_ERROR_TEXT.equals(currentName);
         }
         if (cat == NomenclatureCategory.POST_AI_WAR) {
             if (POST_AI_WAR_LEGACY_DIVISION_NAME.equals(currentName) || "UNKNOWN".equals(currentName)) {
                 return true;
             }
-            return currentName.startsWith("OpFor ") && currentName.contains(" Div ");
+            return currentName.startsWith(cfgPostAiWarDivisionPrefix + " ") && currentName.contains(" " + cfgPostAiWarDivisionSuffix + " ");
         }
         if (cat == NomenclatureCategory.THREAT_SWARM) {
             return currentName.contains("UNIT") || currentName.contains("SWARM")
@@ -1526,7 +1955,7 @@ public final class DivisionNomenclature {
             long unitSeed,
             FactionLibrary.FleetRoleCategory fleetRole) {
         if (category == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalErrorText();
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
             return formatPostAiWarOpForDivisionName(archetype, sequenceNumber);
@@ -1569,7 +1998,7 @@ public final class DivisionNomenclature {
                 return formatThreatFrameText(archetype, num, computeInitialThreatFrame(archetype, num));
             }
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.ABYSSAL_ERROR) {
-                return ABYSSAL_ERROR_TEXT;
+                return getAbyssalErrorText();
             }
             if (attrs.namingStyle == FactionLibrary.FactionNamingStyle.CULTURAL_PIRATE_INDIE) {
                 return formatPirateOrIndependentDivisionName(fId, archetype, num, commander, seed, effRole, attrs);
@@ -1670,13 +2099,17 @@ public final class DivisionNomenclature {
             int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 13)), attrs.warUnitNouns.size());
             noun = attrs.warUnitNouns.get(nounIdx);
         } else {
-            int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 13)), PIRATE_INDIE_UNIT_NOUNS.length);
-            if (!"pirates".equals(factionId) && "Gang".equals(PIRATE_INDIE_UNIT_NOUNS[nounIdx])) {
+            FactionLibrary.ensureLoaded();
+            List<String> pool = PIRATE_INDIE_UNIT_NOUNS_LIST.isEmpty()
+                    ? java.util.Arrays.asList(PIRATE_INDIE_UNIT_NOUNS)
+                    : PIRATE_INDIE_UNIT_NOUNS_LIST;
+            int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 13)), pool.size());
+            if (!"pirates".equals(factionId) && "Gang".equals(pool.get(nounIdx))) {
                 if (Math.floorMod((int) (seed >>> 29), 3) != 0) {
-                    nounIdx = Math.floorMod(nounIdx + 1, PIRATE_INDIE_UNIT_NOUNS.length);
+                    nounIdx = Math.floorMod(nounIdx + 1, pool.size());
                 }
             }
-            noun = PIRATE_INDIE_UNIT_NOUNS[nounIdx];
+            noun = pool.get(nounIdx);
         }
 
         boolean includeRole = !effRole.isNonWarFleet() && (Math.floorMod((int) (seed >>> 17), 100) < 70);
@@ -1780,8 +2213,12 @@ public final class DivisionNomenclature {
             int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 11)), attrs.warUnitNouns.size());
             noun = attrs.warUnitNouns.get(nounIdx);
         } else {
-            int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 11)), PERSEAN_UNIT_NOUNS.length);
-            noun = PERSEAN_UNIT_NOUNS[nounIdx];
+            FactionLibrary.ensureLoaded();
+            List<String> pool = PERSEAN_UNIT_NOUNS_LIST.isEmpty()
+                    ? java.util.Arrays.asList(PERSEAN_UNIT_NOUNS)
+                    : PERSEAN_UNIT_NOUNS_LIST;
+            int nounIdx = Math.floorMod((int) (seed ^ (seed >>> 11)), pool.size());
+            noun = pool.get(nounIdx);
         }
 
         boolean includeRole = Math.floorMod((int) (seed >>> 17), 100) < 85;
@@ -1817,6 +2254,14 @@ public final class DivisionNomenclature {
     }
 
     private static String getShortRoleWord(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "Force";
+        String mapped = SHORT_ROLE_WORDS.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInShortRoleWord(archetype);
+    }
+
+    private static String getBuiltInShortRoleWord(DivisionArchetype archetype) {
         if (archetype == null) return "Force";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -1891,6 +2336,14 @@ public final class DivisionNomenclature {
      * and "ERROR" for Abyssal/Otherworldly fleets.
      */
     public static String getPostAiWarOpForTypeCode(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "TF";
+        String mapped = POST_AI_WAR_TYPE_CODES.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInPostAiWarOpForTypeCode(archetype);
+    }
+
+    private static String getBuiltInPostAiWarOpForTypeCode(DivisionArchetype archetype) {
         if (archetype == null) return "TF";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -1946,7 +2399,8 @@ public final class DivisionNomenclature {
     }
 
     public static String getPostAiWarOpForPrefix(DivisionArchetype archetype) {
-        return POST_AI_WAR_DIVISION_PREFIX + " " + getPostAiWarOpForTypeCode(archetype) + " Div";
+        FactionLibrary.ensureLoaded();
+        return cfgPostAiWarDivisionPrefix + " " + getPostAiWarOpForTypeCode(archetype) + " " + cfgPostAiWarDivisionSuffix;
     }
 
     public static String formatPostAiWarOpForDivisionName(DivisionArchetype archetype, int sequenceNumber) {
@@ -1965,7 +2419,7 @@ public final class DivisionNomenclature {
             int divisionNumber,
             String baseDisplayName) {
         if (category == NomenclatureCategory.ABYSSAL_ERROR) {
-            return ABYSSAL_ERROR_TEXT;
+            return getAbyssalErrorText();
         }
         if (category == NomenclatureCategory.POST_AI_WAR) {
             if (!isLegacyPostAiWarUndesignatedName(baseDisplayName)) {
@@ -1995,17 +2449,20 @@ public final class DivisionNomenclature {
     }
 
     public static int computeInitialThreatFrame(DivisionArchetype archetype, int divisionNumber) {
+        int count = getThreatFrameCount();
         long seed = (Math.max(1, divisionNumber) * 1442695040888963407L)
                 + (archetype != null ? (archetype.ordinal() + 1L) * 2654435761L : 0L);
-        return Math.floorMod((int) (seed ^ (seed >>> 17)), THREAT_NAME_FRAME_COUNT);
+        return Math.floorMod((int) (seed ^ (seed >>> 17)), count);
     }
 
     public static int pickNextDistinctThreatFrame(int currentFrame, java.util.Random rng) {
-        int cur = Math.floorMod(currentFrame, THREAT_NAME_FRAME_COUNT);
+        int count = getThreatFrameCount();
+        if (count <= 1) return 0;
+        int cur = Math.floorMod(currentFrame, count);
         int delta = 1 + ((rng != null)
-                ? rng.nextInt(THREAT_NAME_FRAME_COUNT - 1)
-                : java.util.concurrent.ThreadLocalRandom.current().nextInt(THREAT_NAME_FRAME_COUNT - 1));
-        return (cur + delta) % THREAT_NAME_FRAME_COUNT;
+                ? rng.nextInt(count - 1)
+                : java.util.concurrent.ThreadLocalRandom.current().nextInt(count - 1));
+        return (cur + delta) % count;
     }
 
     /**
@@ -2071,8 +2528,9 @@ public final class DivisionNomenclature {
     }
 
     private static int inferThreatFrameOrDefault(String existingName, DivisionArchetype archetype, int divisionNumber) {
+        int count = getThreatFrameCount();
         if (existingName != null && !existingName.isEmpty()) {
-            for (int f = 0; f < THREAT_NAME_FRAME_COUNT; f++) {
+            for (int f = 0; f < count; f++) {
                 if (existingName.equals(formatThreatFrameText(archetype, divisionNumber, f))) {
                     return f;
                 }
@@ -2086,6 +2544,14 @@ public final class DivisionNomenclature {
      * which modern Persean Sector avionics decode into {@link #getDerelictDroneDivisionPrefix(DivisionArchetype)}.
      */
     public static String getDerelictDomainIffCode(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "IFF:EXP-DRN";
+        String mapped = DERELICT_IFF_CODES.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInDerelictDomainIffCode(archetype);
+    }
+
+    private static String getBuiltInDerelictDomainIffCode(DivisionArchetype archetype) {
         if (archetype == null) return "IFF:EXP-DRN";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -2138,6 +2604,14 @@ public final class DivisionNomenclature {
     }
 
     public static String getDerelictDroneDivisionPrefix(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "Drone Division";
+        String mapped = DERELICT_PREFIXES.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInDerelictDroneDivisionPrefix(archetype);
+    }
+
+    private static String getBuiltInDerelictDroneDivisionPrefix(DivisionArchetype archetype) {
         if (archetype == null) return "Drone Division";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -2208,10 +2682,11 @@ public final class DivisionNomenclature {
         if (timeBucket == 0L) {
             return formatThreatFrameText(archetype, divisionNumber, 0);
         }
+        int count = getThreatFrameCount();
         long seed = timeBucket * 6364136223846793005L
                 + (divisionNumber * 1442695040888963407L)
                 + (archetype != null ? archetype.ordinal() * 2654435761L : 0L);
-        int frame = Math.floorMod((int) (seed ^ (seed >>> 17)), THREAT_NAME_FRAME_COUNT);
+        int frame = Math.floorMod((int) (seed ^ (seed >>> 17)), count);
         return formatThreatFrameText(archetype, divisionNumber, frame);
     }
 
@@ -2219,27 +2694,30 @@ public final class DivisionNomenclature {
             DivisionArchetype archetype,
             int divisionNumber,
             int frameIndex) {
+        FactionLibrary.ensureLoaded();
         String functionalUnit = getThreatBaseWord(archetype);
         String typeTag = getThreatTypeDesignation(archetype);
-        int frame = Math.floorMod(frameIndex, THREAT_NAME_FRAME_COUNT);
-        switch (frame) {
-            case 0:
-                return functionalUnit + " // " + typeTag;
-            case 1:
-                return "???? " + functionalUnit + " ????";
-            case 2:
-                return "*** ALICIT: " + functionalUnit + " ***";
-            case 3:
-                return functionalUnit + " // INFOSEC ERR";
-            case 4:
-                return "PROACT: " + functionalUnit;
-            case 5:
-            default:
-                return "???? DELUSE // " + functionalUnit;
+        String tpl;
+        synchronized (DivisionNomenclature.class) {
+            int count = THREAT_FRAME_TEMPLATES.size();
+            tpl = (count > 0)
+                    ? THREAT_FRAME_TEMPLATES.get(Math.floorMod(frameIndex, count))
+                    : "{unit} // {type}";
         }
+        return tpl.replace("{unit}", functionalUnit)
+                .replace("{type}", typeTag)
+                .replace("{num}", String.valueOf(Math.max(1, divisionNumber)));
     }
 
     private static String getThreatBaseWord(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "RECLAMATION SWARM";
+        String mapped = THREAT_BASE_UNITS.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInThreatBaseWord(archetype);
+    }
+
+    private static String getBuiltInThreatBaseWord(DivisionArchetype archetype) {
         if (archetype == null) return "RECLAMATION SWARM";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -2278,6 +2756,14 @@ public final class DivisionNomenclature {
     }
 
     private static String getThreatTypeDesignation(DivisionArchetype archetype) {
+        FactionLibrary.ensureLoaded();
+        if (archetype == null) return "UNFABRICATE";
+        String mapped = THREAT_TYPE_DESIGNATIONS.get(archetype);
+        if (mapped != null && !mapped.isEmpty()) return mapped;
+        return getBuiltInThreatTypeDesignation(archetype);
+    }
+
+    private static String getBuiltInThreatTypeDesignation(DivisionArchetype archetype) {
         if (archetype == null) return "UNFABRICATE";
         switch (archetype) {
             case BATTLESHIP_DIVISION:
@@ -2319,6 +2805,32 @@ public final class DivisionNomenclature {
     }
 
     public static String getDefaultPrefixForPreset(PlayerNamingPreset preset, DivisionArchetype archetype) {
+        PlayerNamingPreset eff = preset != null ? preset : PlayerNamingPreset.NAVAL_STANDARD;
+        return getDefaultPrefixForPresetId(eff.name(), archetype);
+    }
+
+    public static String getDefaultPrefixForPresetId(String presetId, DivisionArchetype archetype) {
+        DivisionArchetype arch = archetype != null ? archetype : DivisionArchetype.FORCE_DIVISION;
+        NamingPresetDef def = getNamingPresetDef(presetId);
+        if (def != null) {
+            if (def.category == NomenclatureCategory.POST_AI_WAR) {
+                return getPostAiWarOpForPrefix(arch);
+            }
+            if (def.category == NomenclatureCategory.THREAT_SWARM) {
+                return formatCorruptedThreatText(arch, 1, 0L);
+            }
+            if (def.category == NomenclatureCategory.ABYSSAL_ERROR) {
+                return getAbyssalErrorText();
+            }
+            String fromDef = def.prefixes.get(arch);
+            if (fromDef != null && !fromDef.trim().isEmpty()) {
+                return fromDef.trim();
+            }
+        }
+        return getBuiltInDefaultPrefixForPreset(PlayerNamingPreset.fromId(presetId, PlayerNamingPreset.NAVAL_STANDARD), arch);
+    }
+
+    private static String getBuiltInDefaultPrefixForPreset(PlayerNamingPreset preset, DivisionArchetype archetype) {
         if (archetype == null) archetype = DivisionArchetype.FORCE_DIVISION;
         if (preset == null) preset = PlayerNamingPreset.NAVAL_STANDARD;
 
@@ -2753,7 +3265,7 @@ public final class DivisionNomenclature {
                 return formatCorruptedThreatText(archetype, 1, 0L);
 
             case ABYSSAL_ERROR:
-                return ABYSSAL_ERROR_TEXT;
+                return getAbyssalErrorText();
 
             default:
                 return archetype.shortPrefix;
@@ -2765,7 +3277,9 @@ public final class DivisionNomenclature {
             basePrefix = "Division";
         }
         String trimmed = basePrefix.trim();
-        if (POST_AI_WAR_LEGACY_DIVISION_NAME.equals(trimmed) || ABYSSAL_ERROR_TEXT.equals(trimmed)) {
+        if (POST_AI_WAR_LEGACY_DIVISION_NAME.equals(trimmed)
+                || ABYSSAL_ERROR_TEXT.equals(trimmed)
+                || getAbyssalErrorText().equals(trimmed)) {
             return trimmed;
         }
         if (style == null) style = NumberingStyle.ARABIC;
@@ -2818,15 +3332,21 @@ public final class DivisionNomenclature {
     }
 
     public static String toPhonetic(int number) {
-        String[] callsigns = {
-                "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta",
-                "Eta", "Theta", "Iota", "Kappa", "Lambda", "Sigma", "Omega"
-        };
-        int idx = Math.max(0, number - 1);
-        if (idx < callsigns.length) {
-            return callsigns[idx];
+        FactionLibrary.ensureLoaded();
+        List<String> callsigns;
+        synchronized (DivisionNomenclature.class) {
+            callsigns = new ArrayList<>(PHONETIC_CALLSIGNS);
         }
-        return callsigns[idx % callsigns.length] + "-" + ((idx / callsigns.length) + 1);
+        if (callsigns.isEmpty()) {
+            callsigns = java.util.Arrays.asList(
+                    "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta",
+                    "Eta", "Theta", "Iota", "Kappa", "Lambda", "Sigma", "Omega");
+        }
+        int idx = Math.max(0, number - 1);
+        if (idx < callsigns.size()) {
+            return callsigns.get(idx);
+        }
+        return callsigns.get(idx % callsigns.size()) + "-" + ((idx / callsigns.size()) + 1);
     }
     private static List<String> resolveNonWarRoleNouns(
             FactionLibrary.FactionAttributes attrs,
