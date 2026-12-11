@@ -87,7 +87,7 @@ Tuning may make values better. It may never make authorities or personalities in
 - **Settings** *(initial)*:
   - start mean = current values (or Part B refit values, `DST-INV-07`), `σ0 = 0.15`
   - population `λ = 4 + floor(3 ln n)` (`12` for 16 values)
-  - at most `60` generations; stop early after `10` generations without progress: a generation is progress when its best candidate beats the best so far by more than that one's standard error, or when its mean gain over all candidates sets a new high (stall rule 2, 2026-12-11; rule 1 had only the first test and stopped `g1a-a` after generation 10 while it was still climbing `+0.03..0.05` a generation); `--stall-gens 0` turns the early stop off, and the user chose that for `g1a-a` (all 60 generations)
+  - at most `60` generations; stop early after `10` generations without progress: a generation is progress when its best candidate beats the best so far by more than that one's standard error, or when its mean gain over the candidates that finished every block sets a new high (raced-out candidates are left out: their gain covers only the blocks they played) (stall rule 2, 2026-12-11; rule 1 had only the first test and stopped `g1a-a` after generation 10 while it was still climbing `+0.03..0.05` a generation); `--stall-gens 0` turns the early stop off, and the user chose that for `g1a-a` (all 60 generations)
 - **Budget**: about `λ x generations x bouts per candidate`, i.e. `12 x 60 x 36 ≈ 26,000` bouts per group *(initial)*. Measure bouts/hour in the first run and re-plan the rest at the throttled rate.
   - Measured wall time per bout on one throttled JVM: division-sized `0.6–2.3s`, medium `12–19s`.
   - Before the worker pool, 2 shards came to roughly `23 min` per G1a generation (`λ = 10`, 36 bouts) *(estimate)*.
@@ -176,3 +176,12 @@ A harness-only network learns how a division should act under each authority and
 2. Whether Part B runs at all, or only once G1–G6 show where plain tuning stops improving.
 3. Fitness constants (enemy-retreat credit `0.5`, win/loss `±0.25`, timeout `−0.25`) and the `±40%` bounds.
 4. Whether G5 tunes `aggressionBias` at all, since it also moves the captain's pursuit band.
+5. How the next run keeps from memorizing its training set (see §11). Proposed: draw fresh battles (new seeds and contexts, same bracket mix) every generation instead of a fixed set; judge each generation on at least `60` pairs; select by the CMA-ES centre, not the single best candidate; and check the result on a held-out set of at least `60` pairs before gate 1.
+
+## 11. Run Log
+- **`g1a-a` (2026-12-11/12): G1a, fixed 36-bout training set, 60 generations, no write-back.**
+  - Training: best candidate (`gen046/c05`) `+0.451 ± 0.111`; generation mean reached about `+0.45`; `σ` fell from `0.15` to `0.03`.
+  - Gate 1 (held-out, 36 bouts): best `+0.084 ± 0.117` (95% CI `−0.144..+0.313`), final centre `+0.096 ± 0.127` (`−0.152..+0.345`): **FAIL**, so gates 2–6 were not run and `DivisionTuning` keeps `baseline-2026-12`.
+  - Diagnostics (120 bouts each, not a second try at gate 1): training rosters with new seeds, centre `−0.043 ± 0.038`, best `−0.017 ± 0.043`; held-out rosters with new seeds, centre `−0.111 ± 0.051`, best `−0.131 ± 0.054`. Pooled over all 276 held-out bouts: centre `−0.055 ± 0.032`, best `−0.053 ± 0.034`.
+  - Why: mirror bouts between near-equal fleets are chaotic, so small value changes flip close battles either way. On its fixed training set the best candidate flipped 11 outcomes, all in its favor (10 losses and 1 timeout to wins), and those flips were `+0.418` of its `+0.451`. The search selected values whose flips happened to land well on those 36 battles; on new battles the flips go both ways.
+  - Lesson: a real G1a effect, if any, is smaller than about `±0.05`, far below what 36 bouts can resolve (`SE ≈ 0.11`). The shipped G1a values are as good as anything this run found.
