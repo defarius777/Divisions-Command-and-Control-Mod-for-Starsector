@@ -702,10 +702,6 @@ public class DivisionAISettings {
         }
     }
 
-    public static boolean isTacticalMapOverlayEnabled() {
-        return getBool("divai_show_tactical_overlay", true);
-    }
-
     public static float getDivisionCircleBaseAlpha() {
         int pct = getInt("divai_circle_alpha_pct", 18);
         return Math.max(0.05f, Math.min(0.50f, pct / 100f));

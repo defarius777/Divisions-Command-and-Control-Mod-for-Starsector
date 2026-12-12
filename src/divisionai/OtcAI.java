@@ -239,6 +239,9 @@ public class OtcAI {
         DynamicBattleMusicController.updateBattleGroupEngagementTelemetry(battleGroup);
         float telemNow = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
         updateFleetEchelonFrame(engine, battleGroup, null, telemNow);
+        if (battleGroup.battleZoneField == null || !battleGroup.battleZoneField.valid) {
+            updateOtcBattleZones(engine, battleGroup, null, telemNow);
+        }
         updateReserveAndEngagementCorridors(engine, battleGroup, frontlineWeightedX, frontlineWeightedY, frontlineFp);
     }
 
@@ -1381,11 +1384,6 @@ public class OtcAI {
                 }
             }
         }
-        // Critical anti-strobe guard: 10 Hz updateTelemetry calls updateFleetEchelonFrame(..., enemyGroup = null, ...);
-        // NEVER wipe and re-evaluate the 3-way (Own + Allied) ∩ Enemy Battle Zone field with enemyGroup == null once valid!
-        if (enemyGroup != null || myGroup.battleZoneField == null || !myGroup.battleZoneField.valid) {
-            updateOtcBattleZones(engine, myGroup, enemyGroup, now);
-        }
     }
 
     /**
@@ -1678,10 +1676,8 @@ public class OtcAI {
             z.earliestReinforceEtaSec = -1f;
             z.timeHorizonEvaluated = false;
             z.scoutDirectVisionContact = false;
-            z.netSpaceControl = 0f;
             z.seamOpportunityScore = 0f;
             z.primaryEnemyInZone = null;
-            z.assignedDivisionCount = 0;
             z.focalRadius = 0f;
         }
         boolean canSnapshotHistory = enemyGroup != null
@@ -1945,15 +1941,12 @@ public class OtcAI {
                 && isDivisionVisibleToSide(engine, myGroup.side, myGroup.feignedRetreatTargetEnemy)) {
             killBoxTarget = myGroup.feignedRetreatTargetEnemy;
         }
-        float kbX = 0f, kbY = 0f, kbRad = 0f;
         if (killBoxTarget != null) {
             Vector2f kbPos = lockedKbAnchor != null
                     ? lockedKbAnchor
                     : getVisibleCentroidForSide(engine, myGroup.side, killBoxTarget);
             if (kbPos != null) {
-                kbX = kbPos.x;
-                kbY = kbPos.y;
-                kbRad = Math.max(620f * rScale, killBoxTarget.spreadRadius + 380f * rScale);
+                float kbRad = Math.max(620f * rScale, killBoxTarget.spreadRadius + 380f * rScale);
                 zKill.active = true;
                 zKill.center.set(kbPos);
                 zKill.peakPoint.set(kbPos);
@@ -2258,17 +2251,6 @@ public class OtcAI {
                     }
                 }
 
-                // Channel 6: Focal Convergent Strike Kill-Box
-                float kbVal = 0f;
-                if (zKill.active && kbRad > 80f) {
-                    float kdx = wx - kbX;
-                    float kdy = wy - kbY;
-                    float kd = (float) Math.sqrt(kdx * kdx + kdy * kdy);
-                    if (kd < kbRad * 1.25f) {
-                        kbVal = Math.max(0f, 1.0f - kd / (kbRad * 1.25f));
-                    }
-                }
-
                 float signedBal = (combinedFriendFp - enemySpaceFp) / Math.max(12f, combinedFriendFp + enemySpaceFp + 8f);
                 if (blendHistory && field != null) {
                     clashVal = clashVal * 0.46f + field.sampleHistoryChannel(field.prevClashField, wx, wy) * 0.54f;
@@ -2284,7 +2266,6 @@ public class OtcAI {
                     field.seamStbdField[idx] = stbdVal;
                     field.screenField[idx] = screenVal;
                     field.sanctuaryField[idx] = sancVal;
-                    field.killBoxField[idx] = kbVal;
                     field.balanceField[idx] = Math.max(-1f, Math.min(1f, signedBal));
                 }
 
@@ -2319,17 +2300,6 @@ public class OtcAI {
             zRear.effectiveRadius = 850f * rScale;
         }
         zAnvil.primaryEnemyInZone = bestCenterEnemy;
-
-        DivisionModel.OtcBattleZone[] coreZones = {zVan, zAnvil, zPort, zStbd, zRear};
-        if (engine != null) {
-            for (int i = 0; i < coreZones.length; i++) {
-                DivisionModel.OtcBattleZone z = coreZones[i];
-                if (z.active) {
-                    z.netSpaceControl = BattlefieldFirepowerEvaluator.evaluateNetSpaceControlAtPoint(
-                            engine, myGroup.side, z.center, myGroup, enemyGroup);
-                }
-            }
-        }
 
         // 7. Couple Hostile TSFC Demand & Seam Opportunity directly to Active Lobes (dissolved zones receive 0 demand!)
         float bestVanE = 0f, bestPortE = 0f, bestStbdE = 0f, bestRearE = 0f;
@@ -2392,7 +2362,9 @@ public class OtcAI {
                 } else {
                     zAnvil.hostileTsfDemand += visTsf;
                     zAnvil.spottedHostileTsfDemand += visTsf;
-                    if (zVan.active && (scoutVisionHit || SCRATCH_BZ_EFAST[Math.min(i, MAX_BZ_DIVS - 1)])) {
+                    boolean edFast = ed.isFastFlanker
+                            || (ed.archetype != null && (ed.archetype.isLightSkirmisherArchetype() || ed.archetype.isDestroyerArchetype()));
+                    if (zVan.active && (scoutVisionHit || edFast)) {
                         float vanShare = scoutVisionHit ? visTsf : (visTsf * 0.35f);
                         zVan.hostileTsfDemand += vanShare;
                         zVan.spottedHostileTsfDemand += vanShare;
@@ -2477,7 +2449,6 @@ public class OtcAI {
             float liveTsf = Math.max(0f, d.getLiveTsfPower());
             DivisionModel.OtcBattleZone assignedZone = myGroup.battleZones[assigned.ordinal()];
             assignedZone.friendlyTsfSupply += liveTsf;
-            assignedZone.assignedDivisionCount++;
             if (assigned == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX) {
                 DivisionModel.OtcBattleZone obsZ = myGroup.battleZones[d.observedBattleZone.ordinal()];
                 obsZ.friendlyTsfSupply += liveTsf * 0.5f;
@@ -3360,11 +3331,9 @@ public class OtcAI {
         outZone.peakIntensity = maxVal;
         outZone.center.set(cx, cy);
         outZone.peakPoint.set(bestX, bestY);
-        outZone.sMin = minS;
-        outZone.sMax = Math.max(minS + 220f, maxS);
-        outZone.uMin = minU;
-        outZone.uMax = Math.max(minU + 220f, maxU);
-        outZone.effectiveRadius = Math.max(380f, 0.36f * ((outZone.sMax - outZone.sMin) + (outZone.uMax - outZone.uMin)));
+        float spanS = Math.max(220f, maxS - minS);
+        float spanU = Math.max(220f, maxU - minU);
+        outZone.effectiveRadius = Math.max(380f, 0.36f * (spanS + spanU));
     }
 
     private static DivisionModel.OtcBattleZoneType classifyPointObservedBattleZone(
@@ -4239,7 +4208,9 @@ public class OtcAI {
         // suspend OTC phase changes, battle-plan retasking, and independent fleet signals until command is restored.
         if (DivisionOtcCommandManager.isOtcDisabled(myGroup, now)) {
             // Spec 01 C2-INV-02: no planner runs during the blackout, so the strike plan must lapse on its own clock.
+            // Refresh Battle Zones / Engagement Zones as read-only situational telemetry so Warroom cards never freeze.
             OtcBattlePlanner.retireStrikePlanDuringOtcDisruption(engine, myGroup, now);
+            updateOtcBattleZones(engine, myGroup, enemyGroup, now);
             return;
         }
         if (myGroup.otcDisabledWarningActive) {
@@ -4336,6 +4307,7 @@ public class OtcAI {
                 updateFleetIndependentCommand(engine, myGroup, enemyGroup, endangeredDiv, now);
                 applyFleetIndependentCommands(engine, myGroup, enemyGroup, now);
             }
+            updateOtcBattleZones(engine, myGroup, enemyGroup, now);
             return;
         }
 
@@ -4390,11 +4362,14 @@ public class OtcAI {
         float mapScale = CombatPhysicsProfile.getMapScale(engine);
         float contactScale = Math.max(wScale, mapScale * 0.85f);
         boolean endgameMopUp = isEndgameMopUpActive(engine, myGroup, enemyGroup, now);
+        boolean unspottedMainBodyCleared = myGroup.unspottedEnemyReserveDemandTsf <= Math.max(20f, visibleEnemyFp * 0.65f);
+        boolean noUnspottedCombatDivisions = !hasUnspottedCombatEnemyDivision(engine, myGroup.side, enemyGroup)
+                && myGroup.enemyUndeployedReserveTsf <= Math.max(15f, effectiveOtcRefStrength * 0.25f);
         boolean chaseEngagementFloorMet = otcActiveDivCount <= 1
                 || carrierStrikeArm
                 || myGroup.otcEngagedMassFraction >= 0.42f
                 || myGroup.fleetFirepowerUptime >= 0.42f
-                || otcForceRatio >= 2.35f;
+                || (otcForceRatio >= 2.35f && unspottedMainBodyCleared);
         boolean onlyStationBastionsVisible = anyEnemyVisible
                 && areAllVisibleEnemiesStationBastions(engine, myGroup.side, enemyGroup);
         boolean generalChase = isPursuitInterception
@@ -4403,11 +4378,12 @@ public class OtcAI {
                         && !enemyBaitTrapSuspected
                         && !hasEndangeredMainOrWing
                         && (endgameMopUp
-                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.25f && otcForceRatio >= 1.15f)
+                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.25f
+                                && noUnspottedCombatDivisions && otcForceRatio >= 1.15f)
                         || (chaseEngagementFloorMet
                         && otcForceRatio >= chaseForceRatioReq
                         && myGroup.enemyUndeployedReserveTsf <= effectiveOtcRefStrength * 0.55f
-                        && myGroup.unspottedEnemyReserveDemandTsf <= Math.max(visibleEnemyFp * 0.85f, effectiveOtcRefStrength * 0.55f)
+                        && unspottedMainBodyCleared
                         && visibleEnemyFp >= 30f && minContactDist < 3000f * contactScale)));
         boolean generalChasePersists = isPursuitInterception
                 ? (anyEnemyVisible && !crisis)
@@ -4416,12 +4392,13 @@ public class OtcAI {
                         && !crisis
                         && current == BattlePhase.GENERAL_CHASE
                         && (endgameMopUp
-                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.35f)
+                        || (allVisibleEnemiesNonCombatant && myGroup.enemyReinforcementHazard < 0.35f
+                                && noUnspottedCombatDivisions)
                         || ((now - myGroup.phaseEnteredTime) < 16.0f && otcForceRatio >= 1.12f && minContactDist < 4200f * contactScale
-                                && myGroup.unspottedEnemyReserveDemandTsf <= Math.max(visibleEnemyFp * 1.15f, effectiveOtcRefStrength * 0.75f))
+                                && myGroup.unspottedEnemyReserveDemandTsf <= Math.max(25f, visibleEnemyFp * 0.90f))
                         || (otcForceRatio >= ((carrierStrikeArm ? 1.24f : 1.14f) + reserveCautionAdd * 0.60f)
                         && myGroup.enemyUndeployedReserveTsf <= effectiveOtcRefStrength * 0.72f
-                        && myGroup.unspottedEnemyReserveDemandTsf <= Math.max(visibleEnemyFp * 1.15f, effectiveOtcRefStrength * 0.75f)
+                        && myGroup.unspottedEnemyReserveDemandTsf <= Math.max(25f, visibleEnemyFp * 0.90f)
                         && visibleEnemyFp >= 10f && minContactDist < 4200f * contactScale)));
         boolean strikeRunning = myGroup.strikePlan != null && myGroup.isPlayEnabled(OtcPlay.TIME_ON_TARGET_STRIKES);
 
@@ -4535,6 +4512,7 @@ public class OtcAI {
             updateOtcBattleZones(engine, myGroup, enemyGroup, now);
             evaluateOperationalGeometryAndPrimitives(engine, myGroup, enemyGroup, now);
             OtcBattlePlanner.planBattle(engine, myGroup, enemyGroup, endangeredDiv, minorEndangeredDiv, now);
+            updateFleetPriorityFocusShip(engine, myGroup, enemyGroup, now);
         }
         // If an active StrikePlan was just cancelled on this tick (e.g. target dipped into Fog of War), immediately
         // step currentPhase down from COORDINATED_STRIKE so OTC does not log a stale "strike divisions stand by" line!
@@ -4554,6 +4532,126 @@ public class OtcAI {
         if (otcActiveDivCount > 0) {
             String directive = buildOtcSignal(myGroup, endangeredDiv);
             DivisionCombatLog.logOtcSignal(engine, myGroup, directive, now);
+        }
+    }
+
+    /**
+     * Designates the Battle Group's single fleet-wide priority focus target ({@code myGroup.fleetPriorityFocusShip})
+     * so multiple in-range surface divisions and carrier air wings converge lethal mass onto one exposed enemy hull
+     * until destroyed (Lanchester concentration of fire across all 4 OTC authorities, especially Fire Distribution Only).
+     */
+    public static void updateFleetPriorityFocusShip(
+            CombatEngineAPI engine,
+            BattleGroupState myGroup,
+            BattleGroupState enemyGroup,
+            float now) {
+        if (engine == null || myGroup == null || myGroup.divisions == null || myGroup.divisions.isEmpty()) {
+            if (myGroup != null) myGroup.fleetPriorityFocusShip = null;
+            return;
+        }
+        if (myGroup.side == 0 && !myGroup.isAlliedAi
+                && myGroup.playerPriorityEliminateShip != null
+                && myGroup.playerPriorityEliminateShip.isAlive()
+                && !myGroup.playerPriorityEliminateShip.isHulk()
+                && isShipVisibleToSide(engine, myGroup.side, myGroup.playerPriorityEliminateShip)) {
+            myGroup.fleetPriorityFocusShip = myGroup.playerPriorityEliminateShip;
+            return;
+        }
+        List<ShipAPI> allShips = engine.getShips();
+        if (allShips == null || allShips.isEmpty()) {
+            myGroup.fleetPriorityFocusShip = null;
+            return;
+        }
+        ShipAPI prev = myGroup.fleetPriorityFocusShip;
+        if (prev != null && (!prev.isAlive() || prev.isHulk() || prev.isRetreating()
+                || !isShipVisibleToSide(engine, myGroup.side, prev))) {
+            prev = null;
+        }
+        Vector2f fleetRef = (myGroup.mainEffortDivision != null && myGroup.mainEffortDivision.centroid != null
+                && myGroup.mainEffortDivision.isCombatEffective())
+                ? myGroup.mainEffortDivision.centroid
+                : myGroup.fleetCentroid;
+        DivisionState primEnemyDiv = myGroup.primaryThreatEnemyDivision;
+        boolean checkPlayerFilters = (myGroup.side == 0 && !myGroup.isAlliedAi);
+
+        ShipAPI best = null;
+        float bestScore = -Float.MAX_VALUE;
+        for (int i = 0, n = allShips.size(); i < n; i++) {
+            ShipAPI e = allShips.get(i);
+            if (e == null || !e.isAlive() || e.isHulk() || e.isFighter() || e.getOwner() == myGroup.side) continue;
+            if (e.getLocation() == null || !isShipVisibleToSide(engine, myGroup.side, e)) continue;
+            if (checkPlayerFilters && DivisionCommanderAI.isShipIgnoredOrAvoidedByPlayer(myGroup, e)) continue;
+
+            int bearingSurfaceDivs = 0;
+            int bearingCarrierDivs = 0;
+            int bearingShips = 0;
+            float minDivDist = Float.MAX_VALUE;
+            for (int di = 0, dn = myGroup.divisions.size(); di < dn; di++) {
+                DivisionState d = myGroup.divisions.get(di);
+                if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
+                if (d.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+                float distD = DivisionUiWidgets.distance(d.centroid, e.getLocation());
+                if (distD < minDivDist) minDivDist = distD;
+                boolean isCv = d.archetype != null && d.archetype.isCarrierArchetype();
+                if (isCv) {
+                    if (distD <= Math.max(4200f, d.standoffRange * 2.2f)) {
+                        bearingCarrierDivs++;
+                    }
+                } else {
+                    float dReach = Math.max(1550f, Math.max(d.avgEngageRange, d.standoffRange) * 1.48f);
+                    if (distD <= dReach) {
+                        bearingSurfaceDivs++;
+                        List<ShipAPI> mems = d.getAliveMembers();
+                        for (int mi = 0, mn = mems.size(); mi < mn; mi++) {
+                            ShipAPI ms = mems.get(mi);
+                            if (ms == null || ms.getLocation() == null || DivisionState.isShipUnable(ms)) continue;
+                            float mReach = Math.max(850f, DivisionCommanderAI.resolveShipDirectFireReach(ms, d) * 1.25f);
+                            if (DivisionUiWidgets.distance(ms.getLocation(), e.getLocation()) <= mReach) {
+                                bearingShips++;
+                            }
+                        }
+                    }
+                }
+            }
+            if (bearingSurfaceDivs == 0 && bearingCarrierDivs == 0 && minDivDist > 3400f) continue;
+
+            boolean ovl = e.getFluxTracker() != null && e.getFluxTracker().isOverloadedOrVenting();
+            float eFlux = e.getFluxLevel();
+            float eHull = e.getHullLevel();
+            float eHard = (e.getFluxTracker() != null && e.getFluxTracker().getMaxFlux() > 1f)
+                    ? (e.getFluxTracker().getHardFlux() / e.getFluxTracker().getMaxFlux()) : 0f;
+            float distFleet = (fleetRef != null) ? DivisionUiWidgets.distance(fleetRef, e.getLocation()) : minDivDist;
+
+            float score = bearingSurfaceDivs * 480f
+                    + Math.min(8, bearingShips) * 145f
+                    + bearingCarrierDivs * 340f
+                    + (ovl ? 1400f : 0f)
+                    + eFlux * 780f
+                    + Math.max(0f, eFlux - 0.40f) * 900f
+                    + eHard * 520f
+                    + (1f - eHull) * 760f
+                    + Math.max(0f, 0.65f - eHull) * 650f
+                    - distFleet * 0.28f
+                    - minDivDist * 0.22f;
+            if (primEnemyDiv != null && primEnemyDiv.members != null && primEnemyDiv.members.contains(e)) {
+                score += 240f;
+            }
+            if (e.isCruiser() || e.isCapital()) {
+                score += 180f;
+            } else if (e.isDestroyer()) {
+                score += 90f;
+            }
+            if (e == prev) {
+                score += 620f + 460f * eFlux + 420f * (1f - eHull) + (ovl ? 300f : 0f);
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = e;
+            }
+        }
+        if (best != myGroup.fleetPriorityFocusShip) {
+            myGroup.fleetPriorityFocusShip = best;
+            myGroup.fleetPriorityFocusSince = (best != null) ? now : -100f;
         }
     }
 
@@ -5269,7 +5367,7 @@ public class OtcAI {
             return;
         }
         if (resolved == null || resolved == PermanentDivisionManager.FleetWideFormation.DOCTRINAL_AUTO) {
-            resolved = resolveDoctrinalAutoFleetFormation(myGroup, active);
+            resolved = resolveDoctrinalAutoFleetFormation(engine, myGroup, enemyGroup, active);
         }
         myGroup.activeFleetWideFormation = resolved;
 
@@ -5313,6 +5411,16 @@ public class OtcAI {
         }
 
         orderCombatDivisionsByConsent(myGroup, combatDivs, perpX, perpY, now);
+        // Harmonize unmarshalled divisions AFTER consentedWingSide is assigned and BEFORE lane-width sizing
+        // so both AI and Player fleets size fleet lanes for the actual intra-division formations that deploy.
+        if (!myGroup.initialDeploymentDone) {
+            for (int i = 0, n = active.size(); i < n; i++) {
+                DivisionState d = active.get(i);
+                if (d != null && !d.initialDeploymentMarshalled) {
+                    DivisionCommanderAI.evaluateAndUpdateDivisionFormation(engine, d, myGroup, now);
+                }
+            }
+        }
         assignCombatDivisionsFleetFormationOffsets(
                 engine, combatDivs, resolved, axisX, axisY, perpX, perpY, !myGroup.mainBodyContactDeveloped);
         assignSupportDivisionsFleetFormationOffsets(supportDivs, resolved, axisX, axisY, perpX, perpY);
@@ -5368,8 +5476,36 @@ public class OtcAI {
         return Math.max(250f * iScale, Math.min(maxCap, Math.max(halfSpan, divIntHalf)));
     }
 
+    private static float estimateSidePreBattleCombatStrength(CombatEngineAPI engine, int side) {
+        if (engine == null) return 0f;
+        CombatFleetManagerAPI fm = engine.getFleetManager(side);
+        if (fm == null) return 0f;
+        float total = 0f;
+        List<FleetMemberAPI> deployed = fm.getDeployedCopy();
+        if (deployed != null) {
+            for (int i = 0, n = deployed.size(); i < n; i++) {
+                FleetMemberAPI m = deployed.get(i);
+                if (m == null || m.isFighterWing()) continue;
+                float s = ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
+                total += m.isCivilian() ? (s * 0.28f) : s;
+            }
+        }
+        List<FleetMemberAPI> reserves = fm.getReservesCopy();
+        if (reserves != null) {
+            for (int i = 0, n = reserves.size(); i < n; i++) {
+                FleetMemberAPI m = reserves.get(i);
+                if (m == null || m.isFighterWing()) continue;
+                float s = ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
+                total += m.isCivilian() ? (s * 0.28f) : s;
+            }
+        }
+        return total;
+    }
+
     private static PermanentDivisionManager.FleetWideFormation resolveDoctrinalAutoFleetFormation(
+            CombatEngineAPI engine,
             BattleGroupState myGroup,
+            BattleGroupState enemyGroup,
             List<DivisionState> active) {
         boolean hasCarrier = false;
         int fastFlankers = 0;
@@ -5383,7 +5519,21 @@ public class OtcAI {
                 heavyLineDivs++;
             }
         }
-        if (hasCarrier && myGroup.forceRatio < 0.92f) {
+        float effForceRatio = myGroup.forceRatio;
+        // Wave-1 deployment (t=0.01s) runs before the opposing side deploys and before the first OTC tick sets forceRatio:
+        // estimate pre-battle strength ratio symmetrically from FleetManager deployed+reserve combat rosters (zero DP).
+        if (!myGroup.initialDeploymentDone
+                && Math.abs(effForceRatio - 1.0f) < 0.005f
+                && myGroup.totalEnemyStrength <= 0.1f
+                && (enemyGroup == null || enemyGroup.totalFriendlyStrength <= 0.1f)
+                && engine != null) {
+            float myPreTsf = estimateSidePreBattleCombatStrength(engine, myGroup.side);
+            float enPreTsf = estimateSidePreBattleCombatStrength(engine, 1 - myGroup.side);
+            if (myPreTsf > 1f && enPreTsf > 1f) {
+                effForceRatio = myPreTsf / enPreTsf;
+            }
+        }
+        if (hasCarrier && effForceRatio < 0.92f) {
             return PermanentDivisionManager.FleetWideFormation.FLEET_PROTECTIVE_BASTION;
         }
         if (myGroup.organizationRatio < 0.55f) {
@@ -5394,11 +5544,11 @@ public class OtcAI {
         if (myGroup.useConvergence && fastFlankers >= 2 && active.size() >= 3) {
             return PermanentDivisionManager.FleetWideFormation.CRESCENT_HORNS;
         }
-        if ((myGroup.forceRatio >= 1.22f && active.size() >= 3)
-                || (heavyLineDivs >= 2 && myGroup.forceRatio >= 1.05f && active.size() >= 3)) {
+        if ((effForceRatio >= 1.22f && active.size() >= 3)
+                || (heavyLineDivs >= 2 && effForceRatio >= 1.05f && active.size() >= 3)) {
             return PermanentDivisionManager.FleetWideFormation.GRAND_WEDGE_SPEARHEAD;
         }
-        if (myGroup.forceRatio < 0.80f && active.size() >= 3) {
+        if (effForceRatio < 0.80f && active.size() >= 3) {
             return PermanentDivisionManager.FleetWideFormation.REFUSED_FLANK_OBLIQUE;
         }
         if (hasCarrier && active.size() >= 3) {
@@ -6238,6 +6388,11 @@ public class OtcAI {
             return false;
         }
         boolean alreadyChasing = (myGroup.currentPhase == BattlePhase.GENERAL_CHASE);
+        // Spec 01 C2-INV-31: Never declare Endgame Mop-Up while a deployed enemy main body remains unspotted in Fog of War
+        // (even when enemyUndeployedReserveTsf == 0 on a full Wave-1 deploy or when callers pass enemyGroup == null).
+        if (myGroup.unspottedEnemyReserveDemandTsf > Math.max(15f, visibleEnemyFp * (alreadyChasing ? 0.60f : 0.45f))) {
+            return false;
+        }
         float maxEnemyShare = alreadyChasing ? 0.26f : 0.20f;
         float minEffRatio = alreadyChasing ? 3.4f : 4.0f;
         if (visibleEnemyFp > Math.max(30f, friendlyRefFp * maxEnemyShare)) {
@@ -6246,8 +6401,11 @@ public class OtcAI {
         float effRatio = (myGroup.otcTheaterForceRatio > 0.1f)
                 ? myGroup.otcTheaterForceRatio
                 : ((myGroup.forceRatio > 0.1f) ? myGroup.forceRatio : (friendlyRefFp / visibleEnemyFp));
-        if (enemyGroup != null && enemyGroup.totalFriendlyStrength > 0.1f) {
-            effRatio = Math.min(effRatio, friendlyRefFp / enemyGroup.totalFriendlyStrength);
+        float totalKnownEnemyFp = Math.max(
+                visibleEnemyFp + Math.max(0f, myGroup.unspottedEnemyReserveDemandTsf),
+                (enemyGroup != null) ? enemyGroup.totalFriendlyStrength : 0f);
+        if (totalKnownEnemyFp > 0.1f) {
+            effRatio = Math.min(effRatio, friendlyRefFp / totalKnownEnemyFp);
         }
         return effRatio >= minEffRatio;
     }
@@ -7208,14 +7366,24 @@ public class OtcAI {
             float relFleetX = (activeDeployDivs >= 2) ? (div.fleetFormationOffset.x - avgOffsetX) * otcCohesionScale : 0f;
             float relFleetY = (activeDeployDivs >= 2) ? (div.fleetFormationOffset.y - avgOffsetY) * otcCohesionScale : 0f;
             float lineStationBiasY = 0f;
-            if (div.lineStation == PermanentDivisionManager.LineStation.VAN) {
-                lineStationBiasY = fwdDirY * 140f;
+            boolean isCarrierDeploy = div.archetype != null && div.archetype.isCarrierArchetype();
+            if (isCarrierDeploy) {
+                lineStationBiasY = -fwdDirY * 260f;
+            } else if (div.lineStation == PermanentDivisionManager.LineStation.VAN) {
+                lineStationBiasY = fwdDirY * 70f;
             } else if (div.lineStation == PermanentDivisionManager.LineStation.REAR
-                    || (div.archetype != null && div.archetype.isCarrierArchetype())) {
-                lineStationBiasY = -fwdDirY * 220f;
+                    && (div.archetype == null || !div.archetype.isMissileArchetype())) {
+                lineStationBiasY = -fwdDirY * 140f;
             }
-            float targetCenterX = battleGroup.fleetCentroid.x + relFleetX;
-            float targetCenterY = battleGroup.fleetCentroid.y + relFleetY + lineStationBiasY;
+            // Keep initial battle-group deployment compact laterally (<= +-1,050u) and keep surface combat divisions
+            // (including missile cruisers!) aligned on the front line while carriers ALWAYS deploy behind the screen!
+            float clampedOffsetX = Math.max(-1050f, Math.min(1050f, relFleetX));
+            float rawForwardY = (relFleetY + lineStationBiasY) * fwdDirY;
+            float clampedForwardY = isCarrierDeploy
+                    ? Math.max(-320f, Math.min(-180f, rawForwardY))
+                    : Math.max(-140f, Math.min(90f, rawForwardY));
+            float targetCenterX = battleGroup.fleetCentroid.x + clampedOffsetX;
+            float targetCenterY = battleGroup.fleetCentroid.y + clampedForwardY * fwdDirY;
             targetCenterX = Math.max(-maxAbsX, Math.min(maxAbsX, targetCenterX));
             targetCenterY = Math.max(-maxAbsY, Math.min(maxAbsY, targetCenterY));
 
@@ -7271,8 +7439,14 @@ public class OtcAI {
                     if (s == null || s == engine.getPlayerShip() && !engine.isUIAutopilotOn()) continue;
                     Vector2f slot = DivisionFormationNavigator.computeFormationSlotPositionForAnchor(
                             fm, i, alive, s, targetCenterX, targetCenterY, initHx, initHy, spacing);
-                    float sx = Math.max(-maxAbsX, Math.min(maxAbsX, slot.x));
-                    float sy = Math.max(-maxAbsY, Math.min(maxAbsY, slot.y));
+                    float minDeployX = Math.max(-maxAbsX, battleGroup.fleetCentroid.x - 1350f);
+                    float maxDeployX = Math.min(maxAbsX, battleGroup.fleetCentroid.x + 1350f);
+                    float sx = Math.max(minDeployX, Math.min(maxDeployX, slot.x));
+                    float relSlotFwd = (slot.y - battleGroup.fleetCentroid.y) * fwdDirY;
+                    float clampedSlotFwd = isCarrierDeploy
+                            ? Math.max(-360f, Math.min(-160f, relSlotFwd))
+                            : Math.max(-180f, Math.min(110f, relSlotFwd));
+                    float sy = Math.max(-maxAbsY, Math.min(maxAbsY, battleGroup.fleetCentroid.y + clampedSlotFwd * fwdDirY));
                     unplacedGroupShips.remove(s);
                     if (isDeploymentSlotClear(engine, s, sx, sy, unplacedGroupShips)) {
                         s.getLocation().set(sx, sy);
@@ -7451,6 +7625,23 @@ public class OtcAI {
             }
         }
         return visibleCount > 0;
+    }
+
+    private static boolean hasUnspottedCombatEnemyDivision(
+            CombatEngineAPI engine,
+            int observerSide,
+            BattleGroupState enemyGroup) {
+        if (enemyGroup == null) return false;
+        List<DivisionState> effEnemies = getEffectiveEnemyDivisions(engine, enemyGroup);
+        for (int i = 0, n = effEnemies.size(); i < n; i++) {
+            DivisionState ed = effEnemies.get(i);
+            if (ed == null || !ed.isAbleCombatEffective()) continue;
+            if (ed.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+            if (!isDivisionVisibleToSide(engine, observerSide, ed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean areAllVisibleEnemiesServiceOrUnable(

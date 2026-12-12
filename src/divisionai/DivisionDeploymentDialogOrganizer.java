@@ -194,12 +194,98 @@ public class DivisionDeploymentDialogOrganizer {
     private CustomPanelAPI activeFleetCommandPanel = null;
     private CustomPanelAPI activeOtcSelectorPanel = null;
     private CustomPanelAPI activeFightingStylePanel = null;
+    private UIPanelAPI activeWingsParent = null;
+    private CustomPanelAPI activeLeftWingPanel = null;
+    private CustomPanelAPI activeRightWingPanel = null;
+    private String lastLeftWingSig = "";
+    private String lastRightWingSig = "";
+    private int compactOpenWingSide = 0; // 720p single-wing toggle: -1 = left, +1 = right, 0 = closed
+    private boolean wideLeftWingOpen = true; // Wide-screen independent left-wing toggle (default open)
+    private boolean wideRightWingOpen = true; // Wide-screen independent right-wing toggle (default open)
+    private boolean compactWingModeActive = false;
     private UIPanelAPI standaloneEmergencyModalParent = null;
     private boolean otcSelectorWindowOpen = false;
     private boolean fightingStyleWindowOpen = false;
     private Runnable activeOtcSelectorPollHook = null;
     private Runnable activeFightingStylePollHook = null;
     private IndexedMemberList lastIndexedReserveMembers = new IndexedMemberList();
+
+    public void toggleBriefingWing(int side) {
+        if (side == 0) {
+            compactOpenWingSide = 0;
+            wideLeftWingOpen = false;
+            wideRightWingOpen = false;
+        } else if (compactWingModeActive) {
+            int normalized = side < 0 ? -1 : 1;
+            compactOpenWingSide = (compactOpenWingSide == normalized) ? 0 : normalized;
+        } else if (side < 0) {
+            wideLeftWingOpen = !wideLeftWingOpen;
+        } else {
+            wideRightWingOpen = !wideRightWingOpen;
+        }
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
+
+    public void closeBriefingWing(int side) {
+        if (side == 0) {
+            compactOpenWingSide = 0;
+            wideLeftWingOpen = false;
+            wideRightWingOpen = false;
+        } else if (compactWingModeActive) {
+            if ((side < 0 && compactOpenWingSide < 0) || (side > 0 && compactOpenWingSide > 0)) {
+                compactOpenWingSide = 0;
+            }
+        } else if (side < 0) {
+            wideLeftWingOpen = false;
+        } else {
+            wideRightWingOpen = false;
+        }
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
+
+    public void toggleCompactWing(int side) {
+        toggleBriefingWing(side);
+    }
+
+    public boolean isLeftWingOpen() {
+        return compactWingModeActive ? (compactOpenWingSide < 0) : wideLeftWingOpen;
+    }
+
+    public boolean isRightWingOpen() {
+        return compactWingModeActive ? (compactOpenWingSide > 0) : wideRightWingOpen;
+    }
+
+    public int getCompactOpenWingSide() {
+        return compactOpenWingSide;
+    }
+
+    public boolean isCompactWingModeActive() {
+        return compactWingModeActive;
+    }
+
+    private void clearBriefingWings() {
+        if (activeWingsParent != null) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    activeWingsParent.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (activeRightWingPanel != null) {
+                try {
+                    activeWingsParent.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        activeLeftWingPanel = null;
+        activeRightWingPanel = null;
+        activeWingsParent = null;
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
 
     public IndexedMemberList getLastIndexedReserveMembers() {
         return lastIndexedReserveMembers;
@@ -514,7 +600,9 @@ public class DivisionDeploymentDialogOrganizer {
         if (!ui.isShowingDeploymentDialog()
                 && standaloneEmergencyModalParent == null
                 && !DivisionOtcCommandManager.isEmergencyModalAutoOpenRequested()
-                && lastFddInstance == null) {
+                && lastFddInstance == null
+                && activeLeftWingPanel == null
+                && activeRightWingPanel == null) {
             return;
         }
         if (!"com.fs.starfarer.combat.CombatState".equals(ui.getClass().getName())) {
@@ -531,6 +619,8 @@ public class DivisionDeploymentDialogOrganizer {
             boolean showingDeploy = (boolean) isShowingDeploymentDialogHandle.invoke(ui);
             UIPanelAPI widgetPanel = (UIPanelAPI) getWidgetPanelHandle.invoke(ui);
             if (!showingDeploy) {
+                clearBriefingWings();
+                compactOpenWingSide = 0;
                 lastFddInstance = null;
                 cachedDeployedGridForActiveFdd = null;
                 cachedReservesGridForActiveFdd = null;
@@ -572,15 +662,21 @@ public class DivisionDeploymentDialogOrganizer {
                     activeFdd = child;
                 }
             }
-            if (activeFdd == null) return;
+            if (activeFdd == null) {
+                clearBriefingWings();
+                return;
+            }
 
             int ownerId = (int) fddGetOwnerIdHandle.invoke(activeFdd);
             boolean multiDeploy = (boolean) fddIsMultiDeployHandle.invoke(activeFdd);
             if (ownerId != 0 || multiDeploy) {
+                clearBriefingWings();
                 return;
             }
 
             if (activeFdd != lastFddInstance) {
+                clearBriefingWings();
+                compactOpenWingSide = 0;
                 cachedEntriesForActiveFdd.clear();
                 cachedDeployedGridForActiveFdd = null;
                 cachedReservesGridForActiveFdd = null;
@@ -595,6 +691,7 @@ public class DivisionDeploymentDialogOrganizer {
             }
 
             if (otcSelectorWindowOpen || fightingStyleWindowOpen) {
+                syncBriefingWingsOnModalTick(engine, widgetPanel, activeFdd);
                 return;
             }
 
@@ -632,6 +729,7 @@ public class DivisionDeploymentDialogOrganizer {
                     : enlargeDeploymentDialogIfNeeded(activeFdd, innerPanel, deployedGrid, reservesGrid);
             String sig = buildMembersSignature(deployedMembers, reserveMembers, nonEmptyDivisions, targetCols);
             if (activeFdd == lastFddInstance && sig.equals(lastReservesSignature)) {
+                syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivisions);
                 return;
             }
 
@@ -651,6 +749,9 @@ public class DivisionDeploymentDialogOrganizer {
                     nonEmptyDivisions,
                     targetCols);
 
+            // Compute compact wing mode BEFORE mounting FleetCommandPanel so 720p toggles render immediately
+            updateCompactWingModeFlag(activeFdd);
+
             // Requirements C, D, E: Replace the former 'deployed ships' section with the Fleet Command section
             mountFleetCommandSection(
                     engine,
@@ -660,6 +761,9 @@ public class DivisionDeploymentDialogOrganizer {
                     reservesGrid,
                     deployedMembers,
                     reserveMembers);
+
+            // Mount / refresh side tactical briefing wings flanking the Deployment Dialog
+            syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivisions);
 
             lastFddInstance = activeFdd;
             lastReservesSignature = buildMembersSignature(deployedMembers, reserveMembers, nonEmptyDivisions, targetCols);
@@ -2394,6 +2498,256 @@ public class DivisionDeploymentDialogOrganizer {
         if (fcPos != null) {
             fcPos.setSize(panelW, panelH).inTL(leftOff, topOff);
         }
+    }
+
+    private void updateCompactWingModeFlag(Object activeFdd) {
+        if (activeFdd == null) return;
+        try {
+            float screenW = Global.getSettings().getScreenWidth();
+            float fddW = 960f;
+            if (activeFdd instanceof UIComponentAPI && ((UIComponentAPI) activeFdd).getPosition() != null) {
+                float w = ((UIComponentAPI) activeFdd).getPosition().getWidth();
+                if (w > 200f) fddW = w;
+            }
+            compactWingModeActive = DeploymentBriefingWings.isCompactSingleWingMode(screenW, fddW);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncBriefingWingsOnModalTick(
+            CombatEngineAPI engine,
+            UIPanelAPI widgetPanel,
+            Object activeFdd) {
+        try {
+            List<FleetMemberAPI> deployedMembers = new ArrayList<>();
+            if (cachedDeployedGridForActiveFdd != null && gridGetMembersHandle != null) {
+                List<FleetMemberAPI> raw = (List<FleetMemberAPI>) gridGetMembersHandle.invoke(cachedDeployedGridForActiveFdd);
+                deployedMembers = filterNonAllyMembers(raw);
+            }
+            List<FleetMemberAPI> reserveMembers = new ArrayList<>();
+            if (cachedReservesGridForActiveFdd != null && gridGetMembersHandle != null) {
+                List<FleetMemberAPI> rawR = (List<FleetMemberAPI>) gridGetMembersHandle.invoke(cachedReservesGridForActiveFdd);
+                if (rawR != null) reserveMembers = rawR;
+            }
+            List<PermanentDivisionSpec> nonEmptyDivs = PermanentDivisionManager.getNonEmptyPermanentDivisions();
+            syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivs);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncBriefingWings(
+            CombatEngineAPI engine,
+            UIPanelAPI widgetPanel,
+            Object activeFdd,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> reserveMembers,
+            List<PermanentDivisionSpec> nonEmptyDivisions) {
+        if (widgetPanel == null || !(activeFdd instanceof UIComponentAPI)) return;
+        PositionAPI fddPos = ((UIComponentAPI) activeFdd).getPosition();
+        if (fddPos == null || fddPos.getWidth() < 200f || fddPos.getHeight() < 120f) return;
+
+        float screenW = Global.getSettings().getScreenWidth();
+        float screenH = Global.getSettings().getScreenHeight();
+        boolean modalBlocking = (otcSelectorWindowOpen || fightingStyleWindowOpen);
+        int effCompactSide = modalBlocking ? 0 : compactOpenWingSide;
+        boolean effWideLeft = !modalBlocking && wideLeftWingOpen;
+        boolean effWideRight = !modalBlocking && wideRightWingOpen;
+        DeploymentBriefingWings.WingLayout layout = DeploymentBriefingWings.computeWingLayout(
+                screenW, screenH,
+                fddPos.getX(), fddPos.getY(), fddPos.getWidth(), fddPos.getHeight(),
+                effWideLeft, effWideRight, effCompactSide);
+        compactWingModeActive = !layout.dualMode;
+
+        if (activeWingsParent != null && activeWingsParent != widgetPanel) {
+            clearBriefingWings();
+        }
+        activeWingsParent = widgetPanel;
+
+        // Collect currently ticked/selected reserve ships from activeFdd
+        List<FleetMemberAPI> selectedMembers = new ArrayList<>();
+        try {
+            if (fddGetSelectedHandle != null) {
+                List<FleetMemberAPI> sel = (List<FleetMemberAPI>) fddGetSelectedHandle.invoke(activeFdd);
+                if (sel != null) {
+                    for (FleetMemberAPI m : sel) {
+                        if (m != null && !m.isAlly()) selectedMembers.add(m);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Build lightweight signatures so wings ONLY rebuild when selection, doctrine, or layout actually changes
+        String leftSig = buildLeftWingSignature(layout, deployedMembers, selectedMembers, nonEmptyDivisions);
+        if (!layout.showLeft) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeLeftWingPanel = null;
+            }
+            lastLeftWingSig = "";
+        } else if (activeLeftWingPanel == null || !leftSig.equals(lastLeftWingSig)) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeLeftWingPanel = null;
+            }
+            DeploymentBriefingWings.PlayerWingModel pModel = DeploymentBriefingWings.buildPlayerWingModel(
+                    engine, playerGroup, deployedMembers, selectedMembers, nonEmptyDivisions);
+            CustomPanelAPI leftPanel = DeploymentBriefingWings.createPlayerWingPanel(
+                    pModel,
+                    layout.wingWidth,
+                    layout.maxWingHeight,
+                    true,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            closeBriefingWing(-1);
+                        }
+                    });
+            activeLeftWingPanel = leftPanel;
+            PositionAPI lp = widgetPanel.addComponent(leftPanel);
+            if (lp != null) {
+                lp.inTL(layout.leftX, layout.topOffset);
+            }
+            lastLeftWingSig = leftSig;
+        }
+
+        String rightSig = buildRightWingSignature(engine, layout, deployedMembers, reserveMembers);
+        if (!layout.showRight) {
+            if (activeRightWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeRightWingPanel = null;
+            }
+            lastRightWingSig = "";
+        } else if (activeRightWingPanel == null || !rightSig.equals(lastRightWingSig)) {
+            if (activeRightWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeRightWingPanel = null;
+            }
+            List<FleetMemberAPI> playerRefRoster = new ArrayList<>();
+            if (deployedMembers != null) playerRefRoster.addAll(deployedMembers);
+            if (reserveMembers != null) playerRefRoster.addAll(filterNonAllyMembers(reserveMembers));
+            DeploymentBriefingWings.EnemyWingModel eModel = DeploymentBriefingWings.buildEnemyWingModel(
+                    engine, enemyGroup, null, playerRefRoster);
+            CustomPanelAPI rightPanel = DeploymentBriefingWings.createEnemyWingPanel(
+                    eModel,
+                    layout.wingWidth,
+                    layout.maxWingHeight,
+                    true,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            closeBriefingWing(1);
+                        }
+                    });
+            activeRightWingPanel = rightPanel;
+            PositionAPI rp = widgetPanel.addComponent(rightPanel);
+            if (rp != null) {
+                rp.inTL(layout.rightX, layout.topOffset);
+            }
+            lastRightWingSig = rightSig;
+        }
+    }
+
+    private String buildLeftWingSignature(
+            DeploymentBriefingWings.WingLayout layout,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> selectedMembers,
+            List<PermanentDivisionSpec> nonEmptyDivisions) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(layout.dualMode ? 'D' : 'C')
+                .append('|').append(Math.round(layout.wingWidth))
+                .append('x').append(Math.round(layout.maxWingHeight))
+                .append('@').append(Math.round(layout.leftX))
+                .append(',').append(Math.round(layout.topOffset));
+        PermanentDivisionManager.FleetDoctrineConfig doc = PermanentDivisionManager.getFleetDoctrine();
+        if (playerGroup != null) {
+            sb.append('|').append(playerGroup.authority)
+                    .append('|').append(playerGroup.operationalAnchor)
+                    .append('|').append(playerGroup.decisiveArm)
+                    .append('|').append(playerGroup.engagementDiscipline)
+                    .append('|').append(playerGroup.fleetWideFormation)
+                    .append('|').append(playerGroup.useConvergence ? '1' : '0');
+        } else if (doc != null) {
+            sb.append('|').append(doc.getOtcAuthority())
+                    .append('|').append(doc.getOperationalAnchor())
+                    .append('|').append(doc.getDecisiveArm())
+                    .append('|').append(doc.getEngagementDiscipline())
+                    .append('|').append(doc.getFleetWideFormation());
+        }
+        sb.append("|D:");
+        if (deployedMembers != null) {
+            for (FleetMemberAPI m : deployedMembers) {
+                if (m != null && m.getId() != null) sb.append(m.getId()).append(',');
+            }
+        }
+        sb.append("|S:");
+        if (selectedMembers != null) {
+            for (FleetMemberAPI m : selectedMembers) {
+                if (m != null && m.getId() != null) sb.append(m.getId()).append(',');
+            }
+        }
+        sb.append("|V:");
+        if (nonEmptyDivisions != null) {
+            for (PermanentDivisionSpec spec : nonEmptyDivisions) {
+                if (spec == null) continue;
+                sb.append(spec.id).append(':').append(spec.name).append(':')
+                        .append(spec.customMainMission).append(':')
+                        .append(spec.customStrikeCraftMainMission).append(':')
+                        .append(spec.customVoidstrikeTargetingBias).append(';');
+            }
+        }
+        return sb.toString();
+    }
+
+    private String buildRightWingSignature(
+            CombatEngineAPI engine,
+            DeploymentBriefingWings.WingLayout layout,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> reserveMembers) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append(layout.dualMode ? 'D' : 'C')
+                .append('|').append(Math.round(layout.wingWidth))
+                .append('x').append(Math.round(layout.maxWingHeight))
+                .append('@').append(Math.round(layout.rightX))
+                .append(',').append(Math.round(layout.topOffset));
+        if (enemyGroup != null) {
+            sb.append('|').append(enemyGroup.factionId)
+                    .append('|').append(enemyGroup.authority)
+                    .append('|').append(enemyGroup.operationalAnchor)
+                    .append('|').append(enemyGroup.activeFleetWideFormation)
+                    .append('|').append(enemyGroup.useConvergence ? '1' : '0');
+        }
+        int eDep = 0;
+        int eRes = 0;
+        try {
+            if (engine != null && engine.getFleetManager(1) != null) {
+                if (engine.getFleetManager(1).getDeployedCopy() != null) {
+                    eDep = engine.getFleetManager(1).getDeployedCopy().size();
+                }
+                if (engine.getFleetManager(1).getReservesCopy() != null) {
+                    eRes = engine.getFleetManager(1).getReservesCopy().size();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        int pTot = (deployedMembers != null ? deployedMembers.size() : 0)
+                + (reserveMembers != null ? reserveMembers.size() : 0);
+        sb.append("|E:").append(eDep).append('/').append(eRes).append("|P:").append(pTot);
+        return sb.toString();
     }
 
 

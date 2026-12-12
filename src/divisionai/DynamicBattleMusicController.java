@@ -622,7 +622,12 @@ public class DynamicBattleMusicController {
             if (weapons != null) {
                 for (WeaponAPI wp : weapons) {
                     if (wp == null || wp.isDecorative()) continue;
-                    if (wp.hasAIHint(WeaponAPI.AIHints.PD_ONLY)) continue;
+                    // Exclude pure point-defense mounts (PD Laser, LR PD, Burst PD, Vulcan, Flak carry AIHints.PD
+                    // without PD_ALSO) so shooting down stray fighters/missiles out of gun range never spoofs active engagement!
+                    if (wp.hasAIHint(WeaponAPI.AIHints.PD_ONLY)
+                            || (wp.hasAIHint(WeaponAPI.AIHints.PD) && !wp.hasAIHint(WeaponAPI.AIHints.PD_ALSO))) {
+                        continue;
+                    }
                     // isFiring() is only true for the discharge frames; missiles, long-cycle cannons, and burst
                     // beams spend most of their engagement cycling, so a weapon on cooldown also counts as in action.
                     if (wp.isFiring()

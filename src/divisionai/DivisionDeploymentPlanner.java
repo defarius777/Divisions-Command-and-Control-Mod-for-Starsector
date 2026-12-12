@@ -905,10 +905,10 @@ public final class DivisionDeploymentPlanner {
         if (hasFleetCommander) {
             score += 20_000f;
         }
-        // Tier 3: Prefer intact multi-ship divisions whose wingmen fit into remainingDp over 1-ship fragments
+        // Tier 3: Prefer intact multi-ship divisions (3-6 ships) whose wingmen fit into remainingDp over 1-ship fragments
         int totalUnitSize = Math.max(bucketPeersInDiv + committed, spec.memberIds != null ? spec.memberIds.size() : 1);
-        score += Math.min(4, affordableFitCount) * 1_800f;
-        score += Math.min(5, totalUnitSize) * 450f;
+        score += Math.min(6, affordableFitCount) * 1_800f;
+        score += Math.min(6, totalUnitSize) * 450f;
         score += maxOfficerLevel * 120f;
         score += Math.min(120f, totalFp * 2.5f);
         return score;
@@ -998,13 +998,17 @@ public final class DivisionDeploymentPlanner {
                     return String.valueOf(a.getId()).compareTo(String.valueOf(b.getId()));
                 }
             });
-            for (int idx = 0; idx < group.size(); idx += 4) {
-                int end = Math.min(group.size(), idx + 4);
+            long skirmishSeed = 0x517CC1B727220A95L ^ ((long) entry.getKey().ordinal() * 2654435761L)
+                    ^ (group.get(0).getId() != null ? group.get(0).getId().hashCode() : 0L);
+            List<List<FleetMemberAPI>> plannedChunks = PermanentDivisionManager.distributePoolWithCommandersFirstRandomized(
+                    group, 3, 6, skirmishSeed);
+            for (List<FleetMemberAPI> sub : plannedChunks) {
+                if (sub.isEmpty()) continue;
                 String specId = "skirmish_div_" + (seq++);
                 PermanentDivisionSpec spec = new PermanentDivisionSpec(specId, specId, entry.getKey());
-                spec.flagshipMemberId = group.get(idx).getId();
-                for (int k = idx; k < end; k++) {
-                    String mId = group.get(k).getId();
+                spec.flagshipMemberId = sub.get(0).getId();
+                for (FleetMemberAPI m : sub) {
+                    String mId = m.getId();
                     spec.memberIds.add(mId);
                     syntheticMap.put(mId, spec);
                 }

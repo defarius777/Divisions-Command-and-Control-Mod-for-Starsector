@@ -372,7 +372,7 @@ public class DivisionModel {
      */
     public enum OtcOperationalGeometry {
         DRESSED_BATTLELINE("Dressed Battleline", "BATTLELINE"),
-        CRUSHED_WING_OBLIQUE("Crushed-Wing Oblique", "OBLIQUE WING"),
+        CRUSHED_WING_OBLIQUE("Oblique Order", "OBLIQUE ORDER"),
         CONVERGENT_WOLFPACKS("Convergent Wolfpacks", "WOLFPACKS"),
         CARRIER_GUIDED_BREAKWATER("Carrier-Guided Breakwater", "BREAKWATER");
 
@@ -397,12 +397,6 @@ public class DivisionModel {
         public final Vector2f peakPoint = new Vector2f();
         public float peakIntensity = 0f;
         public float effectiveRadius = 0f;
-        /** Longitudinal bounds along (echelonAxisX, echelonAxisY) relative to echelonAnchor (retained for compatibility). */
-        public float sMin = 0f;
-        public float sMax = 0f;
-        /** Lateral bounds along (perpX, perpY) relative to echelonAnchor (u < 0 = port, u > 0 = starboard). */
-        public float uMin = 0f;
-        public float uMax = 0f;
         /** Radius for circular / focal zones (STRIKE_KILL_BOX). */
         public float focalRadius = 0f;
         public float friendlyTsfSupply = 0f;
@@ -420,10 +414,8 @@ public class DivisionModel {
         public boolean timeHorizonEvaluated = false;
         /** True only when a friendly forward-screen / scouting surface hull has a visible enemy inside its vision circle. */
         public boolean scoutDirectVisionContact = false;
-        public float netSpaceControl = 0f;
         public float seamOpportunityScore = 0f;
         public DivisionState primaryEnemyInZone = null;
-        public int assignedDivisionCount = 0;
 
         public OtcBattleZone(OtcBattleZoneType type) {
             this.type = type;
@@ -434,10 +426,6 @@ public class DivisionModel {
                 return engagedFriendlyTsfNow + inboundFriendlyTsf15s;
             }
             return friendlyTsfSupply + alliedTsfSupply;
-        }
-
-        public float getSupplyToDemandRatio() {
-            return (getEffectiveHorizonFriendlySupply() + 8f) / Math.max(8f, hostileTsfDemand + 8f);
         }
     }
 
@@ -558,8 +546,6 @@ public class DivisionModel {
         public final float[] screenField = new float[GRID_CELLS];
         /** Positive (Own + Allied) anvil lee minus Enemy danger wind-shadow pool [0..1]. */
         public final float[] sanctuaryField = new float[GRID_CELLS];
-        /** Focal Time x Firepower convergence kill-box hotspot [0..1]. */
-        public final float[] killBoxField = new float[GRID_CELLS];
         /** Signed local force balance [-1..+1] (<0 = enemy overmatch / crimson tint, >0 = friendly dominance / cyan tint). */
         public final float[] balanceField = new float[GRID_CELLS];
 
@@ -616,7 +602,6 @@ public class DivisionModel {
             java.util.Arrays.fill(seamStbdField, 0f);
             java.util.Arrays.fill(screenField, 0f);
             java.util.Arrays.fill(sanctuaryField, 0f);
-            java.util.Arrays.fill(killBoxField, 0f);
             java.util.Arrays.fill(balanceField, 0f);
         }
 
@@ -865,6 +850,25 @@ public class DivisionModel {
     }
 
     /**
+     * Intra-division 3-band TSFC Engagement Zone Regime (`STRIKE` / `ENGAGE` / `REAR`), governing both
+     * formation geometry (planar `LINE_ABREAST` gun-trading vs concave `REVERSE_SEMICIRCLE` strike envelopment
+     * vs `FORWARD_WEDGE` spearhead vs defensive dome/relief) and standoff vs strike station depth.
+     */
+    public enum DivisionZoneRegime {
+        ENGAGE_LINE("Engage Line"),
+        STRIKE_ENVELOP("Strike Envelop"),
+        STRIKE_SPEARHEAD("Strike Spearhead"),
+        REAR_RELIEF("Rear Relief"),
+        DEFENSIVE_SCREEN("Defensive Screen");
+
+        public final String displayName;
+
+        DivisionZoneRegime(String displayName) {
+            this.displayName = displayName;
+        }
+    }
+
+    /**
      * runtime state of a single division on either side.
      */
     public static class DivisionState {
@@ -902,14 +906,46 @@ public class DivisionModel {
         public float medianMainBatteryBearingRange = 0f;
         public float minMainBatteryRange = 0f;
         public boolean hasExplicitCustomStandoff = false;
+        public boolean hasExplicitCustomStrikeRange = false;
         public float carrierStandoffRange = 3200f;
         public boolean carrierStandoffMatchFighterRange = true;
         public boolean hasExplicitCustomCarrierStandoff = false;
+
+        // Spec 01 C2-INV-31: Division-level concentrated fire target lock & decisive flux-advantage kill-press state
+        public ShipAPI designatedFocusShip = null;
+        public float focusTargetLockedSince = -100f;
+        public int focusTargetBearingShips = 0;
+        public float focusTargetKillPress = 0f;
+
+        // Spec 01 C2-INV-32: Division-Leader-owned 3-band Engagement Envelope, whole-division commitment sensor,
+        // synchronized short-range AMB/Strike pack-wave cycle, and peer-negotiated firing-lane sector claim
+        public boolean engagementEnvelopeValid = false;
+        public final Vector2f zoneTargetAnchor = new Vector2f();
+        public float zoneTargetHullDepth = 180f;
+        public float zoneStrikeInnerRadius = 240f;
+        public float zoneStrikeOuterRadius = 520f;
+        public float zoneEngageInnerRadius = 520f;
+        public float zoneEngageOuterRadius = 1050f;
+        public float zoneRearSanctuaryRadius = 1450f;
+        public int zoneAbleMemberCount = 0;
+        public int zoneBearingMemberCount = 0;
+        public int zoneClearLofBearingCount = 0;
+        public float zoneEngagedMemberFraction = 0f;
+        public boolean strikePackWaveActive = false;
+        public float strikePackWaveStateSince = -100f;
+        public boolean hasClaimedFiringSector = false;
+        public final Vector2f claimedSectorTargetPos = new Vector2f();
+        public float claimedSectorBearingDeg = 0f;
+        public float claimedSectorHalfSpanDeg = 18f;
+        public float claimedSectorInnerRadius = 400f;
+        public float claimedSectorOuterRadius = 1100f;
 
         // Customizable Fleet Doctrine & Division-specific settings (in-game units; Paragon length = 364u)
         public float stationSpacing = 450f;
         public float divisionInterval = 950f;
         public float standoffRange = 850f;
+        /** Close-in Strike engagement band range (torpedo / short-horizon alpha burst envelope, <= standoffRange). */
+        public float strikeRange = 560f;
         public float stationKeepingMult = 1.0f;
         public PermanentDivisionManager.DivisionMovementStickiness doctrinalMovementStickiness =
                 PermanentDivisionManager.DivisionMovementStickiness.BALANCED;
@@ -959,6 +995,7 @@ public class DivisionModel {
         public FleetRelativeDivisionRole fleetRelativeRole = FleetRelativeDivisionRole.HEAVY_LINE_ANVIL;
         public float unengagedFlankDwellSec = 0f;
         public float lastFlankDwellUpdateTime = -100f;
+        public String lastFlankDwellTargetId = null;
         public float echelonLateralOffset = 0f;
         public boolean echelonLaneInitialized = false;
         public PermanentDivisionManager.DivisionFormation doctrinalFormation =
@@ -1150,7 +1187,6 @@ public class DivisionModel {
         public String culminatedVoidstrikeTargetKey = null;
 
         public AssignmentTargetAPI activeWaypoint;
-        public AssignmentInfo activeAssignment;
         public float lastIntentEvaluatedTime = -100f;
         public float lastIntentChangeTime = -100f;
         public float lastLogAnnouncementTime = -100f;
@@ -1298,12 +1334,20 @@ public class DivisionModel {
         public final Map<String, Integer> assignedReliefSlotByShipId = new HashMap<>();
         /** True when this division has compressed its frontage and added a rear relief rank (defensive or offensive depth). */
         public boolean inDoubleLineRelief = false;
+        public int strikeZoneShipCount = 0;
         public int engagementZoneShipCount = 0;
         public int safeZoneShipCount = 0;
         public float engagementZoneTsf = 0f;
         public float reliefRankDepth = 460f;
         public final Vector2f safeZonePoint = new Vector2f(0f, 0f);
         public TacticalZoneType currentDivisionZone = TacticalZoneType.SAFE_ZONE;
+        public DivisionZoneRegime activeZoneRegime = DivisionZoneRegime.ENGAGE_LINE;
+        /** Fractional firepower gain unlocked by closing from Engage (`standoffRange`) into Strike (`strikeRange`). */
+        public float strikeFirepowerGainRatio = 0f;
+        /** Net TSFC Time-for-Firepower score [-1..+1]: >0 when Strike firepower + target vulnerability beats Time escape cost. */
+        public float strikeTimeAdvantageScore = 0f;
+        /** TSFC band deformation curvature [-1..+1]: + = concave forward-wrapping crescent, 0 = planar line, - = convex dome/wedge. */
+        public float zoneCurvature = 0f;
         /** +1 = offensive depth column (spearhead through a narrow gap), -1 = defensive rank relief (venting), 0 = none. */
         public int depthFormationMode = 0;
         /** Cantabrian Circle (offensive / defensive) on CIRCLE / PROTECTIVE_CIRCLE formations. */
@@ -1554,7 +1598,6 @@ public class DivisionModel {
         public float fleetFirepowerUptime = 0f;
         // SDD Runtime Spec-Compliance Audit Counters (emitted in BATTLE SUMMARY)
         public int specOtcOrderVetoes = 0;
-        public int specRapidIntentFlips = 0;
 
         // Item D: Awareness of Friendly Independent Ships (disposition, centroid, velocity, FP, and org ratio)
         public final List<ShipAPI> friendlyIndependentShips = new ArrayList<>();
@@ -1596,6 +1639,9 @@ public class DivisionModel {
         public final List<AssignmentTargetAPI> playerAvoidedTargets = new ArrayList<>();
         public ShipAPI playerPriorityEliminateShip = null;
         public DivisionState playerPriorityEnemyDivision = null;
+        /** OTC Fleet-Wide Priority Focus Ship (concentrated fire distribution target across in-range divisions & wings). */
+        public ShipAPI fleetPriorityFocusShip = null;
+        public float fleetPriorityFocusSince = -100f;
         public float otcCommandedStrength = 0f;
         public float otcTheaterFriendlyStrength = 0f;
         public float otcTheaterForceRatio = 1.0f;

@@ -114,13 +114,76 @@ public class UITestHarness {
         auditScrolledPennantViewportClipping(res);
         StarsectorUISimulator.runOneToOneStarsectorUISimulation(res);
 
-        // Audit Battle Screen right-side C2, Time, Space, and Firepower square-bordered icon buttons
-        // (all 4 active, OFF by default, C2 atop Time, textless square-bordered style, Command View gated)
+        // Audit Battle Screen right-side C2, Division Overlay, Time, Space, and Firepower square-bordered icon buttons
+        // (Division Overlay defaults ON between C2 and Time; C2/T/S/F default OFF; textless square-bordered style, Command View gated)
         BattlefieldFirepowerEvaluator.resetForNewBattle();
         boolean allDefaultOff = !TsfcWarroomRenderer.isC2OverlayVisible()
+                && TsfcWarroomRenderer.getDivisionOverlayMode() == TsfcWarroomRenderer.DivisionOverlayMode.ON
+                && TsfcWarroomRenderer.isDivisionOverlayVisible()
+                && TsfcWarroomRenderer.isDivisionBubblesVisible()
+                && TsfcWarroomRenderer.isDivisionTextVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isTimeOverlayVisible();
+
+        // Verify all 4 Division Overlay states & filled-triangle + negative-space cutout 'A' icon mesh invariants
+        boolean divIconOnOk = TsfcWarroomRenderer.isDivisionOverlayIconCircleVisible(TsfcWarroomRenderer.DivisionOverlayMode.ON)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleVisible(TsfcWarroomRenderer.DivisionOverlayMode.ON)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleFilled(TsfcWarroomRenderer.DivisionOverlayMode.ON)
+                && TsfcWarroomRenderer.isDivisionOverlayIconLetterAVisible(TsfcWarroomRenderer.DivisionOverlayMode.ON)
+                && TsfcWarroomRenderer.isDivisionOverlayIconLetterACutout(TsfcWarroomRenderer.DivisionOverlayMode.ON);
+        TsfcWarroomRenderer.toggleDivisionOverlayVisible(); // ON -> BUBBLES_ONLY
+        boolean divStepBubbles = TsfcWarroomRenderer.getDivisionOverlayMode() == TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY
+                && TsfcWarroomRenderer.isDivisionOverlayVisible()
+                && TsfcWarroomRenderer.isDivisionBubblesVisible()
+                && !TsfcWarroomRenderer.isDivisionTextVisible()
+                && TsfcWarroomRenderer.isDivisionOverlayIconCircleVisible(TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleVisible(TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleFilled(TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY)
+                && !TsfcWarroomRenderer.isDivisionOverlayIconLetterAVisible(TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY)
+                && !TsfcWarroomRenderer.isDivisionOverlayIconLetterACutout(TsfcWarroomRenderer.DivisionOverlayMode.BUBBLES_ONLY);
+        TsfcWarroomRenderer.toggleDivisionOverlayVisible(); // BUBBLES_ONLY -> TEXT_ONLY
+        boolean divStepText = TsfcWarroomRenderer.getDivisionOverlayMode() == TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY
+                && TsfcWarroomRenderer.isDivisionOverlayVisible()
+                && !TsfcWarroomRenderer.isDivisionBubblesVisible()
+                && TsfcWarroomRenderer.isDivisionTextVisible()
+                && !TsfcWarroomRenderer.isDivisionOverlayIconCircleVisible(TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleVisible(TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleFilled(TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconLetterAVisible(TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY)
+                && TsfcWarroomRenderer.isDivisionOverlayIconLetterACutout(TsfcWarroomRenderer.DivisionOverlayMode.TEXT_ONLY);
+        TsfcWarroomRenderer.toggleDivisionOverlayVisible(); // TEXT_ONLY -> OFF
+        boolean divStepOff = TsfcWarroomRenderer.getDivisionOverlayMode() == TsfcWarroomRenderer.DivisionOverlayMode.OFF
+                && !TsfcWarroomRenderer.isDivisionOverlayVisible()
+                && !TsfcWarroomRenderer.isDivisionBubblesVisible()
+                && !TsfcWarroomRenderer.isDivisionTextVisible()
+                && !TsfcWarroomRenderer.isDivisionOverlayIconCircleVisible(TsfcWarroomRenderer.DivisionOverlayMode.OFF)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleVisible(TsfcWarroomRenderer.DivisionOverlayMode.OFF)
+                && TsfcWarroomRenderer.isDivisionOverlayIconTriangleFilled(TsfcWarroomRenderer.DivisionOverlayMode.OFF)
+                && !TsfcWarroomRenderer.isDivisionOverlayIconLetterAVisible(TsfcWarroomRenderer.DivisionOverlayMode.OFF)
+                && !TsfcWarroomRenderer.isDivisionOverlayIconLetterACutout(TsfcWarroomRenderer.DivisionOverlayMode.OFF);
+        TsfcWarroomRenderer.toggleDivisionOverlayVisible(); // OFF -> ON
+        float[] cutoutTris = TsfcWarroomRenderer.getDivisionOverlayCutoutTriangleVerticesForTest();
+        boolean cutoutMeshValid = (cutoutTris != null) && (cutoutTris.length == 20 * 6);
+        float cutoutAreaSum = 0f;
+        if (cutoutMeshValid) {
+            for (int i = 0; i < cutoutTris.length; i += 6) {
+                float x1 = cutoutTris[i], y1 = cutoutTris[i + 1];
+                float x2 = cutoutTris[i + 2], y2 = cutoutTris[i + 3];
+                float x3 = cutoutTris[i + 4], y3 = cutoutTris[i + 5];
+                float cross = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
+                if (cross <= 1e-3f) {
+                    cutoutMeshValid = false;
+                }
+                cutoutAreaSum += 0.5f * cross;
+            }
+            // Outer equilateral triangle area is ~815.08; subtracting compact 50%-scale negative-space 'A' leaves ~734.31
+            if (cutoutAreaSum < 720f || cutoutAreaSum > 750f) {
+                cutoutMeshValid = false;
+            }
+        }
+        boolean divCycleWrapOk = divIconOnOk && divStepBubbles && divStepText && divStepOff && cutoutMeshValid
+                && TsfcWarroomRenderer.getDivisionOverlayMode() == TsfcWarroomRenderer.DivisionOverlayMode.ON;
 
         TsfcWarroomRenderer.toggleC2OverlayVisible();
         boolean c2ToggledIndependently = TsfcWarroomRenderer.isC2OverlayVisible()
@@ -142,36 +205,45 @@ public class UITestHarness {
                 && !TsfcWarroomRenderer.isOverlayVisible();
 
         TsfcWarroomRenderer.toggleOverlayVisible();
-        boolean allFourActive = TsfcWarroomRenderer.isC2OverlayVisible()
+        boolean allFiveActive = TsfcWarroomRenderer.isC2OverlayVisible()
+                && TsfcWarroomRenderer.isDivisionOverlayVisible()
                 && TsfcWarroomRenderer.isTimeOverlayVisible()
                 && TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && TsfcWarroomRenderer.isOverlayVisible();
         BattlefieldFirepowerEvaluator.resetForNewBattle();
 
         float yC2 = TsfcWarroomRenderer.getOverlayButtonY(1080f, 0);
-        float yTime = TsfcWarroomRenderer.getOverlayButtonY(1080f, 1);
-        float ySpace = TsfcWarroomRenderer.getOverlayButtonY(1080f, 2);
-        float yFirepower = TsfcWarroomRenderer.getOverlayButtonY(1080f, 3);
+        float yDiv = TsfcWarroomRenderer.getOverlayButtonY(1080f, 1);
+        float yTime = TsfcWarroomRenderer.getOverlayButtonY(1080f, 2);
+        float ySpace = TsfcWarroomRenderer.getOverlayButtonY(1080f, 3);
+        float yFirepower = TsfcWarroomRenderer.getOverlayButtonY(1080f, 4);
         boolean squareGeometryOk = TsfcWarroomRenderer.BTN_SQUARE_W == 36f
                 && TsfcWarroomRenderer.BTN_SQUARE_H == 34f
                 && TsfcWarroomRenderer.BTN_WIDTH == 46f
                 && TsfcWarroomRenderer.BTN_RIGHT_MARGIN == 20f
-                && (yC2 - yTime) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
+                && (yC2 - yDiv) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
+                && (yDiv - yTime) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
                 && (yTime - ySpace) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f
                 && (ySpace - yFirepower) >= TsfcWarroomRenderer.BTN_SQUARE_H + 6f;
 
         File c2SvgFile = new File("mod/graphics/icons/warroom/icon_overlay_c2.svg");
         File c2Png64 = new File("mod/graphics/icons/warroom/icon_overlay_c2.png");
         File c2Png32 = new File("mod/graphics/icons/warroom/icon_overlay_c2_32.png");
+        File divSvgFile = new File("mod/graphics/icons/warroom/icon_overlay_division.svg");
+        File divPng64 = new File("mod/graphics/icons/warroom/icon_overlay_division.png");
+        File divPng32 = new File("mod/graphics/icons/warroom/icon_overlay_division_32.png");
         String settingsJsonTop = new String(Files.readAllBytes(new File("mod/data/config/settings.json").toPath()), StandardCharsets.UTF_8);
         boolean c2IconAssetsOk = c2SvgFile.exists() && c2Png64.exists() && c2Png32.exists()
-                && settingsJsonTop.contains("\"icon_overlay_c2\"");
+                && divSvgFile.exists() && divPng64.exists() && divPng32.exists()
+                && settingsJsonTop.contains("\"icon_overlay_c2\"")
+                && settingsJsonTop.contains("\"icon_overlay_division\"");
 
         String fpJava = (new String(Files.readAllBytes(new File("src/divisionai/BattlefieldFirepowerEvaluator.java").toPath()), StandardCharsets.UTF_8) + new String(Files.readAllBytes(new File("src/divisionai/TsfcWarroomRenderer.java").toPath()), StandardCharsets.UTF_8));
         boolean textlessSquareButtons = fpJava.contains("renderSingleWarroomSquareIconButton")
                 && !fpJava.contains("\"FIREPOWER: ON\"")
                 && !fpJava.contains("\"FIREPOWER: OFF\"")
                 && fpJava.contains("C2_ICON_PATH")
+                && fpJava.contains("DIVISION_OVERLAY_ICON_PATH")
                 && fpJava.contains("TIME_ICON_PATH")
                 && fpJava.contains("SPACE_ICON_PATH")
                 && fpJava.contains("FIREPOWER_ICON_PATH")
@@ -213,17 +285,17 @@ public class UITestHarness {
         boolean shownWhenCmdViewOpen = BattlefieldFirepowerEvaluator.isCommandViewWindowActive(mockFpEngine);
 
         res.record(
-                allDefaultOff && c2ToggledIndependently && timeToggledIndependently && spaceToggledIndependently
-                        && allFourActive && squareGeometryOk && textlessSquareButtons
+                allDefaultOff && divCycleWrapOk && c2ToggledIndependently && timeToggledIndependently
+                        && spaceToggledIndependently && allFiveActive && squareGeometryOk && textlessSquareButtons
                         && hiddenWhenCmdViewClosed && shownWhenCmdViewOpen,
-                "Command View 4 active textless square-bordered Warroom icon buttons (C2 atop Time, Space, Firepower)",
+                "Command View 5 active textless square-bordered Warroom icon buttons (C2, Division Overlay, Time, Space, Firepower)",
                 String.format(
                         Locale.ROOT,
-                        "all4Active=%b, textlessSquare=%b, box=%.0fx%.0fpx (outer %.0fpx, rightMargin=%.0fpx), y=[%.0f, %.0f, %.0f, %.0f], cmdViewGated=%b",
-                        allFourActive, textlessSquareButtons,
+                        "all5Active=%b, div4StateCycle=%b, textlessSquare=%b, box=%.0fx%.0fpx (outer %.0fpx, rightMargin=%.0fpx), y=[%.0f, %.0f, %.0f, %.0f, %.0f], cmdViewGated=%b",
+                        allFiveActive, divCycleWrapOk, textlessSquareButtons,
                         TsfcWarroomRenderer.BTN_SQUARE_W, TsfcWarroomRenderer.BTN_SQUARE_H,
                         TsfcWarroomRenderer.BTN_WIDTH, TsfcWarroomRenderer.BTN_RIGHT_MARGIN,
-                        yC2, yTime, ySpace, yFirepower, hiddenWhenCmdViewClosed && shownWhenCmdViewOpen));
+                        yC2, yDiv, yTime, ySpace, yFirepower, hiddenWhenCmdViewClosed && shownWhenCmdViewOpen));
 
         auditAnimatedWarroomTsfcIconsAndHoverTooltips(res);
         auditEnumSuccinctnessAndClarity(res);
@@ -303,13 +375,15 @@ public class UITestHarness {
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
                         btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 3) + 16f, screenW, screenH, false) == 3
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
-                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 4) + 16f, screenW, screenH, false) == -1
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 4) + 16f, screenW, screenH, false) == 4
                 && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
-                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 4) + 16f, screenW, screenH, true) == 4;
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 5) + 16f, screenW, screenH, false) == -1
+                && TsfcWarroomRenderer.getHoveredWarroomOverlayButtonIndex(
+                        btnCenterX, TsfcWarroomRenderer.getOverlayButtonY(screenH, 5) + 16f, screenW, screenH, true) == 5;
 
         boolean tooltipsValidAndAsciiOk = (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(-1) == null)
-                && (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(5) == null);
-        for (int idx = 0; idx < 5; idx++) {
+                && (TsfcWarroomRenderer.getWarroomOverlayTooltipLines(6) == null);
+        for (int idx = 0; idx < 6; idx++) {
             String[] lines = TsfcWarroomRenderer.getWarroomOverlayTooltipLines(idx);
             if (lines == null || lines.length != 3) {
                 tooltipsValidAndAsciiOk = false;
@@ -3645,6 +3719,8 @@ public class UITestHarness {
         boolean csvHasRadio = lunaCsv.contains("divai_chatter_verbosity,Chatter Verbosity,Radio,Minimal,\"Verbose, Standard, Minimal, OTC Only, Off\"")
                 && lunaCsv.contains("divai_battle_music_control,Combat Music Mode,Radio,Auto,\"Auto, Always Division AI, Vanilla or Music Mods\"")
                 && !lunaCsv.contains("divai_enable_battle_music,")
+                && !lunaCsv.contains("divai_show_tactical_overlay,")
+                && lunaCsv.contains("divai_circle_alpha_pct,Division Polygon Opacity,Int,18")
                 && lunaCsv.contains("divai_enable_debug_logging,Enable Debug Logging,Boolean,false")
                 && lunaCsv.contains("divai_enemy_bg_chatter,Enemy OTC Signals,Boolean,false")
                 && !lunaCsv.contains("%");
@@ -4441,6 +4517,9 @@ public class UITestHarness {
         vsDocCfg.setVoidstrikeAttackGeometry(
                 PermanentDivisionManager.DoctrineDivisionType.FLEET_CARRIER,
                 PermanentDivisionManager.VoidstrikeAttackGeometry.ANVIL_CROSSFIRE);
+        vsDocCfg.setVoidstrikeSplitMode(
+                PermanentDivisionManager.DoctrineDivisionType.FLEET_CARRIER,
+                PermanentDivisionManager.VoidstrikeSplitMode.SPLIT_TARGETS);
         vsDocCfg.setVoidstrikeGunneryMode(
                 PermanentDivisionManager.DoctrineDivisionType.FLEET_CARRIER,
                 PermanentDivisionManager.VoidstrikeGunneryMode.AREA_SATURATION);

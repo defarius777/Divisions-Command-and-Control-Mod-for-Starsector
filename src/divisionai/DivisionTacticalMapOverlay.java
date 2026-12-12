@@ -1473,7 +1473,6 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         pruneLeakedWarroomOrderArrows();
         if (!attachedToWarroom || engine == null) return;
         if (!BattlefieldFirepowerEvaluator.isCommandViewWindowActive(engine)) return;
-        if (!DivisionAISettings.isTacticalMapOverlayEnabled()) return;
 
         CombatUIAPI ui = engine.getCombatUI();
         if (ui == null || !ui.isShowingCommandUI()) {
@@ -1658,29 +1657,34 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
 
         long tAfterGeom = System.nanoTime();
 
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushMatrix();
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glEnable(GL11.GL_LINE_SMOOTH);
+        boolean showDivisionBubbles = TsfcWarroomRenderer.isDivisionBubblesVisible();
+        boolean showDivisionText = TsfcWarroomRenderer.isDivisionTextVisible();
 
-        // 1. Layer 1: Render unbroken fluid warship division polygons in a single batched GL_TRIANGLES pass
-        renderAllDivisionPolygonsBatched(renderedPolys, basePolyAlpha);
+        if (showDivisionBubbles) {
+            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+            GL11.glPushMatrix();
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_LINE_SMOOTH);
 
-        // 2. Layer 1b: Render thickly striped overlap zones in a single batched GL_TRIANGLES pass
-        if (!cachedOverlapStripeBands.isEmpty()) {
-            renderCachedOverlapPolygonStripes(cachedOverlapStripeBands, basePolyAlpha);
+            // 1. Layer 1: Render unbroken fluid warship division polygons in a single batched GL_TRIANGLES pass
+            renderAllDivisionPolygonsBatched(renderedPolys, basePolyAlpha);
+
+            // 2. Layer 1b: Render thickly striped overlap zones in a single batched GL_TRIANGLES pass
+            if (!cachedOverlapStripeBands.isEmpty()) {
+                renderCachedOverlapPolygonStripes(cachedOverlapStripeBands, basePolyAlpha);
+            }
+
+            // 2b. Layer 2 (Feature A): Render Strike Craft division polygons on their own dedicated layer above ship polygons
+            //     with dashed borders mimicking the Point Defense (PD) projection in the Firepower overlay.
+            if (!strikeCraftPolys.isEmpty()) {
+                renderStrikeCraftDivisionPolygons(strikeCraftPolys, basePolyAlpha, fade);
+            }
+
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-
-        // 2b. Layer 2 (Feature A): Render Strike Craft division polygons on their own dedicated layer above ship polygons
-        //     with dashed borders mimicking the Point Defense (PD) projection in the Firepower overlay.
-        if (!strikeCraftPolys.isEmpty()) {
-            renderStrikeCraftDivisionPolygons(strikeCraftPolys, basePolyAlpha, fade);
-        }
-
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
 
         long tAfterPolys = System.nanoTime();
 
@@ -1713,19 +1717,21 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         long tAfterTsfc = System.nanoTime();
 
         // 4. Render division waypoints & tactical intent vectors for friendly divisions above TSFC & ship sprites
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushMatrix();
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glEnable(GL11.GL_LINE_SMOOTH);
-        for (RenderedDivisionPolygon rp : renderedPolys) {
-            if (!rp.isEnemy && rp.isPrimaryDroplet) {
-                renderDivisionWaypointsAndIntent(rp, scale, offsetX, offsetY, friendlyLineAlpha, playerFog);
+        if (showDivisionBubbles) {
+            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+            GL11.glPushMatrix();
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_LINE_SMOOTH);
+            for (RenderedDivisionPolygon rp : renderedPolys) {
+                if (!rp.isEnemy && rp.isPrimaryDroplet) {
+                    renderDivisionWaypointsAndIntent(rp, scale, offsetX, offsetY, friendlyLineAlpha, playerFog);
+                }
             }
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
 
         // 4b. Render Fleet Flagship (gold star) and Division Leader (silver star) badges on top of ship sprites & TSFC
         renderFlagshipStarsOnTopLayer(cachedFleetFlagships, cachedDivisionFlagships, scale, offsetX, offsetY, fade);
@@ -1733,15 +1739,17 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         long tAfterStars = System.nanoTime();
 
         // 5. Render de-conflicted division labels anchored to the primary division droplet entity
-        for (RenderedDivisionPolygon rp : renderedPolys) {
-            if (rp.isPrimaryDroplet) {
-                renderDivisionEntityLabel(rp, fade, cachedFleetFlagships);
+        if (showDivisionText) {
+            for (RenderedDivisionPolygon rp : renderedPolys) {
+                if (rp.isPrimaryDroplet) {
+                    renderDivisionEntityLabel(rp, fade, cachedFleetFlagships);
+                }
             }
-        }
 
-        // 5b. Render "Voidstrike #" labels anchored cleanly to their visible Strike Craft envelopes
-        // (refreshed at top of render() in lockstep with Strike Craft Voidstrike envelopes)
-        renderVoidstrikeLabels(playerFog, scale, offsetX, offsetY, fade, renderedPolys, strikeCraftPolys);
+            // 5b. Render "Voidstrike #" labels anchored cleanly to their visible Strike Craft envelopes
+            // (refreshed at top of render() in lockstep with Strike Craft Voidstrike envelopes)
+            renderVoidstrikeLabels(playerFog, scale, offsetX, offsetY, fade, renderedPolys, strikeCraftPolys);
+        }
 
         if (TsfcWarroomRenderer.isC2OverlayVisible()) {
             TsfcWarroomRenderer.renderC2OverlayLabelsOnWarroom(

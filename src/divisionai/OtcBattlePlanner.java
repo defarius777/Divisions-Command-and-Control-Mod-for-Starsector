@@ -200,9 +200,14 @@ public class OtcBattlePlanner {
 
         // 1c. Fleet-Wide Line Passing: assign healthy divisions to cover (line-pass) any division that is hauling out
         //     to vent, and run the Engage -> Trade Space -> Feigned Retreat -> Alpha Strike fleet battle sequence.
+        //     Under Command by Negation (Spec 01 C2-INV-32), Division Leaders own local trade-space/strike tempo
+        //     unless Feigned Retreat Trap is explicitly active.
         if (!fullAssault && !endgameMopUp && auth.allowsPositioning()) {
             assignFleetLinePassing(engine, myGroup, active, visibleEnemies, now, expires, tasked);
-            evaluateFleetBattleSequence(engine, myGroup, active, visibleEnemies, now, expires, tasked);
+            if (auth != OtcAuthority.COMMAND_BY_NEGATION
+                    || myGroup.fleetFeignedRetreatActive) {
+                evaluateFleetBattleSequence(engine, myGroup, active, visibleEnemies, now, expires, tasked);
+            }
         }
 
         // 2. Crisis relief: exactly one relief division per crisis. A major crisis (Stabilize & Relieve) may pull a
@@ -355,8 +360,11 @@ public class OtcBattlePlanner {
             distributeFire(engine, myGroup, active, visibleEnemies, now, expires, tasked, allocation);
         }
 
-        // 6. Pincer flank sides
-        if (myGroup.isPlayEnabled(OtcPlay.DOUBLING) && auth.allowsPositioning()) {
+        // 6. Pincer flank sides (under Command by Negation, Division Leaders negotiate flank firing lanes directly
+        //    via Spec 01 C2-INV-32 rather than receiving top-down OTC FLANK micro-orders)
+        if (myGroup.isPlayEnabled(OtcPlay.DOUBLING)
+                && auth.allowsPositioning()
+                && auth != OtcAuthority.COMMAND_BY_NEGATION) {
             assignDoublingSides(engine, myGroup, active, allocation, now, expires, tasked);
         }
 
@@ -1027,6 +1035,16 @@ public class OtcBattlePlanner {
                 float maxFlux = explicitSetpieceDoctrine ? 0.48f : 0.45f;
                 float minEhp = explicitSetpieceDoctrine ? 0.55f : 0.58f;
                 if (d.avgFluxLevel >= maxFlux || d.effectiveHpRatio < minEhp) continue;
+                // Spec 01 C2-INV-32 (P4): In large-fleet general engagements (>= 10 divisions, >= 4 already in contact),
+                // never pull actively firing surface gun divisions back out of gun range into a 2,200u marshal hold!
+                boolean largeFleetEngaged = (active.size() >= 10 && myGroup.engagedDivisionCount >= 4);
+                boolean isCarrierOrMissile = DivisionCommanderAI.isCarrierStandoffPosture(d, now)
+                        || (d.archetype != null && (d.archetype.isCarrierArchetype() || d.archetype.isMissileArchetype()))
+                        || d.primaryMissileLoadoutRatio >= 0.55f;
+                if (largeFleetEngaged && !explicitSetpieceDoctrine && !isCarrierOrMissile
+                        && (d.effectiveEngagementLevel >= 0.25f || d.zoneBearingMemberCount >= 1)) {
+                    continue;
+                }
                 if (DivisionUiWidgets.distance(d.centroid, targetPos) > maxManeuverReach) continue;
                 if (!isInStrikeGunEnvelope(engine, d, targetPos)
                         && isEngagedAwayFromStrikeTarget(engine, myGroup, d, target, targetPos, visibleEnemies)) {
@@ -2316,7 +2334,8 @@ public class OtcBattlePlanner {
             // remains hidden in Fog of War (unspottedEnemyReserveDemandTsf), cap TSFC demand on that scout so 1 Van/Wing
             // division handles it while Center Anvil & opposite Wings hold their Battle Zone sectors!
             float threatW = Math.max(0.28f, e.combatThreatWeight);
-            float mult = prematureScoutContactOnly ? 1.50f : ((e == primary) ? 2.65f : 1.35f);
+            float primaryMult = (myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY) ? 3.50f : 2.65f;
+            float mult = prematureScoutContactOnly ? 1.50f : ((e == primary) ? primaryMult : 1.35f);
             float rawNeed = OtcAI.getVisibleTsfPowerForSide(engine, myGroup.side, e) * threatW * mult;
             if (prematureScoutContactOnly && e.overkillCapTsf > 8f) {
                 rawNeed = Math.min(rawNeed, Math.max(22f, e.overkillCapTsf));
@@ -2483,7 +2502,7 @@ public class OtcBattlePlanner {
                     && (d.isCrushedWingStrike || d.isRefusedWingScreen)) {
                 orderReason = d.isRefusedWingScreen
                         ? ("OTC: refused flank screen vs \"" + best.displayName + "\"")
-                        : ("OTC: crushed wing attack on \"" + best.displayName + "\"");
+                        : ("OTC: weighted wing attack on \"" + best.displayName + "\"");
             } else if (myGroup.authority == OtcAuthority.COMMAND_BY_NEGATION) {
                 orderReason = "OTC: free hunt - \"" + best.displayName + "\"";
             } else {
@@ -3396,29 +3415,56 @@ public class OtcBattlePlanner {
                     side = (d.wolfpackCellIndex == 0) ? 1f : -1f;
                 } else if (previous != 0f) {
                     side = previous;
-                } else if (Math.abs(lateralOffset) >= 420f) {
-                    // Already physically established >420u on one flank of this enemy division: stay on our current side
-                    // instead of cutting diagonally across the gun line!
-                    side = Math.signum(lateralOffset);
-                    if (side > 0f) right++;
-                    else left++;
                 } else {
-                    // Consent: prefer the division's consented Grand Formation wing side so Port Wing flankers
-                    // envelop the port flank (+1) and Starboard Wing flankers envelop the starboard flank (-1)
-                    // without crossing the fleet's battleline!
-                    float natural;
-                    if (d.consentedWingSide != 0) {
-                        natural = (d.consentedWingSide < 0) ? 1f : -1f;
-                    } else {
-                        natural = Math.signum(lateralOffset);
+                    // Spec 01 C2-INV-22: If this clash's active Engagement Zone exposes a weak enemy flank
+                    // (exposedFlankScore >= 18f), prefer exploiting that exposed wing before falling back to
+                    // established lateral offset or consented wing side.
+                    float ezExposedSide = 0f;
+                    if (myGroup.engagementZones != null && target.activeEngagementZoneIndex >= 0
+                            && target.activeEngagementZoneIndex < myGroup.engagementZones.length) {
+                        DivisionModel.OtcEngagementZone tez = myGroup.engagementZones[target.activeEngagementZoneIndex];
+                        if (tez != null && tez.active && tez.exposedEnemyFlankSide != 0 && tez.exposedFlankScore >= 18f) {
+                            ezExposedSide = (tez.exposedEnemyFlankSide < 0) ? 1f : -1f;
+                        }
+                    } else if (myGroup.engagementZones != null && tPos != null) {
+                        for (int ezi = 0; ezi < myGroup.engagementZones.length; ezi++) {
+                            DivisionModel.OtcEngagementZone tez = myGroup.engagementZones[ezi];
+                            if (tez == null || !tez.active || tez.exposedEnemyFlankSide == 0 || tez.exposedFlankScore < 18f) continue;
+                            if (tez.primaryEnemyDivision == target
+                                    || DivisionUiWidgets.distance(tPos, tez.center) <= Math.max(950f, tez.radius)) {
+                                ezExposedSide = (tez.exposedEnemyFlankSide < 0) ? 1f : -1f;
+                                break;
+                            }
+                        }
                     }
-                    if (natural == 0f) natural = 1f;
-                    side = natural;
-                    // Balance newly assigned flankers across port and starboard
-                    if (side > 0f && right > left) side = -1f;
-                    else if (side < 0f && left > right) side = 1f;
-                    if (side > 0f) right++;
-                    else left++;
+                    if (ezExposedSide != 0f) {
+                        side = ezExposedSide;
+                        if (side > 0f) right++;
+                        else left++;
+                    } else if (Math.abs(lateralOffset) >= 420f) {
+                        // Already physically established >420u on one flank of this enemy division: stay on our current side
+                        // instead of cutting diagonally across the gun line!
+                        side = Math.signum(lateralOffset);
+                        if (side > 0f) right++;
+                        else left++;
+                    } else {
+                        // Consent: prefer the division's consented Grand Formation wing side so Port Wing flankers
+                        // envelop the port flank (+1) and Starboard Wing flankers envelop the starboard flank (-1)
+                        // without crossing the fleet's battleline!
+                        float natural;
+                        if (d.consentedWingSide != 0) {
+                            natural = (d.consentedWingSide < 0) ? 1f : -1f;
+                        } else {
+                            natural = Math.signum(lateralOffset);
+                        }
+                        if (natural == 0f) natural = 1f;
+                        side = natural;
+                        // Balance newly assigned flankers across port and starboard
+                        if (side > 0f && right > left) side = -1f;
+                        else if (side < 0f && left > right) side = 1f;
+                        if (side > 0f) right++;
+                        else left++;
+                    }
                 }
                 d.lastCommittedFlankSide = side;
                 d.lastCommittedFlankTargetId = target.id;
@@ -3453,7 +3499,7 @@ public class OtcBattlePlanner {
                             d.wolfpackCellIndex + 1, sideWord, target.displayName);
                 } else if (myGroup.activeOperationalGeometry == DivisionModel.OtcOperationalGeometry.CRUSHED_WING_OBLIQUE
                         && d.isCrushedWingStrike) {
-                    flankReason = String.format("OTC: crushed wing %s flank attack on \"%s\"",
+                    flankReason = String.format("OTC: weighted wing %s flank attack on \"%s\"",
                             sideWord, target.displayName);
                 } else {
                     flankReason = String.format("OTC: %s flank of \"%s\"", sideWord, target.displayName);

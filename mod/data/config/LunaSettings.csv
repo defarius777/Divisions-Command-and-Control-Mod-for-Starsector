@@ -18,7 +18,6 @@ divai_enemy_div_chatter,Enemy Division Signals,Boolean,false,,"Show enemy single
 divai_enemy_multidiv_chatter,Enemy Multi-Division Signals,Boolean,false,,"Show enemy cross-division plays (screening, reinforcing, coordinated strikes) on screen.",,,
 ,,,,,,,,
 divai_overlayHeader,Warroom & Tactical Map (Tab),Header,Warroom & Tactical Map (Tab),,,,,
-divai_show_tactical_overlay,Show Division Overlay,Boolean,true,,"Draw fluid division polygons and intent vectors on the Tactical Map (Tab).",,,
 divai_circle_alpha_pct,Division Polygon Opacity,Int,18,,"Fill opacity of division polygons on the Tactical Map (Tab).",5,50,
 divai_tsfc_graphics_quality,T-S-F-C Graphics Quality,Radio,High,"High, Low","Rendering quality for Time, Space, Firepower, and Convergence overlays:
 - High: Smooth polar contours and anti-aliased rings.

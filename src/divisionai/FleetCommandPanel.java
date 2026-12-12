@@ -97,6 +97,8 @@ public final class FleetCommandPanel {
         final ButtonAPI[] styleNextButtonRef = new ButtonAPI[1];
         final ButtonAPI[] styleCustomizeButtonRef = new ButtonAPI[1];
         final ButtonAPI[] changeOtcButtonRef = new ButtonAPI[1];
+        final ButtonAPI[] compactLeftWingBtnRef = new ButtonAPI[1];
+        final ButtonAPI[] compactRightWingBtnRef = new ButtonAPI[1];
         final float[] liveEngagementLevel = new float[]{0f};
         final float[] liveCommitmentRatio = new float[]{0f};
         final float[] liveCohesionRatio = new float[]{1f};
@@ -637,6 +639,28 @@ public final class FleetCommandPanel {
             private void pollButtons() {
                 BattleGroupState playerGroup = activePlayerGroup();
                 organizer.runActiveOtcSelectorPollHook();
+                ButtonAPI wingLBtn = compactLeftWingBtnRef[0];
+                ButtonAPI wingRBtn = compactRightWingBtnRef[0];
+                if (wingLBtn != null && wingLBtn.isChecked()) {
+                    wingLBtn.setChecked(false);
+                    DivisionDeploymentDialogOrganizer.playDeploymentButtonSound();
+                    organizer.toggleBriefingWing(-1);
+                }
+                if (wingRBtn != null && wingRBtn.isChecked()) {
+                    wingRBtn.setChecked(false);
+                    DivisionDeploymentDialogOrganizer.playDeploymentButtonSound();
+                    organizer.toggleBriefingWing(1);
+                }
+                if (wingLBtn != null || wingRBtn != null) {
+                    if (wingLBtn != null) {
+                        if (organizer.isLeftWingOpen()) wingLBtn.highlight();
+                        else wingLBtn.unhighlight();
+                    }
+                    if (wingRBtn != null) {
+                        if (organizer.isRightWingOpen()) wingRBtn.highlight();
+                        else wingRBtn.unhighlight();
+                    }
+                }
                 ButtonAPI changeBtn = changeOtcButtonRef[0];
                 if (changeBtn != null && changeBtn.isChecked()) {
                     changeBtn.setChecked(false);
@@ -1147,6 +1171,25 @@ public final class FleetCommandPanel {
             DivisionUiWidgets.attachActionTooltip(buttons, entryButtonRef[0], "FLEET_ORCHESTRATED_ADVANCE");
             buttons.setHeightSoFar(height);
             panel.addUIElement(buttons).inTL(0f, 0f);
+        }
+        {
+            float wingBtnW = 86f;
+            float wingBtnH = 16f;
+            TooltipMakerAPI wingBar = panel.createUIElement(wingBtnW * 2f + 16f, topBarH, false);
+            compactLeftWingBtnRef[0] = wingBar.addButton("Battle Plan", "WING_TOGGLE_LEFT", base, dark,
+                    Alignment.MID, CutStyle.ALL, wingBtnW, wingBtnH, 0f);
+            compactLeftWingBtnRef[0].getPosition().inTL(0f, 2f);
+            compactRightWingBtnRef[0] = wingBar.addButton("Enemy Intel", "WING_TOGGLE_RIGHT",
+                    new Color(242, 118, 98), new Color(40, 22, 26),
+                    Alignment.MID, CutStyle.ALL, wingBtnW, wingBtnH, 0f);
+            compactRightWingBtnRef[0].getPosition().inTL(wingBtnW + 6f, 2f);
+            DivisionUiWidgets.addTooltip(wingBar, compactLeftWingBtnRef[0],
+                    "Friendly Battle Plan Wing",
+                    "Open or close the left briefing wing showing your OTC Authority + Conduct of Battle posture and live projected division orders (one wing at a time on compact 720p displays).");
+            DivisionUiWidgets.addTooltip(wingBar, compactRightWingBtnRef[0],
+                    "Hostile Intelligence Wing",
+                    "Open or close the right intelligence wing showing enemy faction doctrine, force composition, and likely opening formation (one wing at a time on compact 720p displays).");
+            panel.addUIElement(wingBar).inTL(width - (wingBtnW * 2f + 12f), 0f);
         }
         fcPlugin.advance(0f);
         return panel;

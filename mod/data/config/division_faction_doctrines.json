@@ -333,11 +333,6 @@
       "openingDurationSeconds": 35,
       "fleetWideFormation": "GRAND_WEDGE_SPEARHEAD",
       "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 600,
@@ -651,11 +646,6 @@
       "openingDurationSeconds": 35,
       "fleetWideFormation": "GRAND_WEDGE_SPEARHEAD",
       "multiDivisionSetpiece": "ECHELONED_WAVE_BREACH",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 600,
@@ -973,7 +963,10 @@
       "fleetWideFormation": "CRESCENT_HORNS",
       "multiDivisionSetpiece": "CANNAAE_DOUBLE_ENVELOPMENT",
       "hullMax": {
-        "CRUISER": 3
+        "CAPITAL": 4,
+        "CRUISER": 4,
+        "DESTROYER": 5,
+        "FRIGATE": 6
       },
       "divisionTypes": {
         "BATTLESHIP": {
@@ -2575,11 +2568,6 @@
       "plays": {
         "DOUBLING": false
       },
-      "hullMax": {
-        "CRUISER": 5,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 625,
@@ -3680,8 +3668,9 @@
         "MARTYRDOM": true
       },
       "hullMax": {
-        "CRUISER": 5,
-        "DESTROYER": 5,
+        "CAPITAL": 6,
+        "CRUISER": 6,
+        "DESTROYER": 6,
         "FRIGATE": 7
       },
       "divisionTypes": {
@@ -4097,8 +4086,8 @@
       "fleetWideFormation": "REFUSED_FLANK_OBLIQUE",
       "multiDivisionSetpiece": "CANNAAE_DOUBLE_ENVELOPMENT",
       "hullMax": {
-        "CAPITAL": 3,
-        "CRUISER": 5,
+        "CAPITAL": 6,
+        "CRUISER": 6,
         "DESTROYER": 6,
         "FRIGATE": 7
       },
@@ -4980,11 +4969,6 @@
       "openingDurationSeconds": 44,
       "fleetWideFormation": "FLEET_PROTECTIVE_BASTION",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 650,
@@ -5295,11 +5279,6 @@
       "openingDurationSeconds": 44,
       "fleetWideFormation": "GRAND_LINE_ABREAST",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 650,
@@ -5611,11 +5590,6 @@
       "openingDurationSeconds": 32,
       "fleetWideFormation": "GRAND_WEDGE_SPEARHEAD",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 650,
@@ -5930,11 +5904,6 @@
       "openingDurationSeconds": 40,
       "fleetWideFormation": "GRAND_LINE_ABREAST",
       "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 625,
@@ -6242,11 +6211,6 @@
       "openingDurationSeconds": 40,
       "fleetWideFormation": "GRAND_WEDGE_SPEARHEAD",
       "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 625,
@@ -9516,11 +9480,6 @@
       "openingDurationSeconds": 35,
       "fleetWideFormation": "FLEET_PROTECTIVE_BASTION",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
-      "hullMax": {
-        "CAPITAL": 3,
-        "DESTROYER": 5,
-        "FRIGATE": 6
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 600,
@@ -9828,8 +9787,8 @@
       "fleetWideFormation": "CRESCENT_HORNS",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
       "hullMax": {
-        "CAPITAL": 3,
-        "CRUISER": 5,
+        "CAPITAL": 6,
+        "CRUISER": 6,
         "DESTROYER": 6,
         "FRIGATE": 8
       },
@@ -10128,8 +10087,8 @@
       "fleetWideFormation": "CRESCENT_HORNS",
       "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
       "hullMax": {
-        "CAPITAL": 3,
-        "CRUISER": 5,
+        "CAPITAL": 6,
+        "CRUISER": 6,
         "DESTROYER": 6,
         "FRIGATE": 8
       },
@@ -10218,8 +10177,8 @@
       "fleetWideFormation": "CRESCENT_HORNS",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
       "hullMax": {
-        "CAPITAL": 3,
-        "CRUISER": 5,
+        "CAPITAL": 6,
+        "CRUISER": 6,
         "DESTROYER": 6,
         "FRIGATE": 7
       },
@@ -10519,14 +10478,6 @@
       "openingDurationSeconds": 34,
       "fleetWideFormation": "CRESCENT_HORNS",
       "multiDivisionSetpiece": "CONVERGENCE_KILL_BOX",
-      "hullMax": {
-        "BATTLESHIP": 4,
-        "CRUISER": 5,
-        "DESTROYER": 6,
-        "FRIGATE": 6,
-        "FLEET_CARRIER": 4,
-        "LIGHT_CARRIER": 4
-      },
       "divisionTypes": {
         "BATTLESHIP": {
           "stationSpacing": 600,
@@ -11184,7 +11135,10 @@
       "fleetWideFormation": "GRAND_WEDGE_SPEARHEAD",
       "multiDivisionSetpiece": "CANNAAE_DOUBLE_ENVELOPMENT",
       "hullMax": {
-        "CRUISER": 3
+        "CAPITAL": 4,
+        "CRUISER": 4,
+        "DESTROYER": 5,
+        "FRIGATE": 6
       },
       "divisionTypes": {
         "BATTLESHIP": {
@@ -12021,11 +11975,6 @@
       "multiDivisionSetpiece": "HAMMER_AND_ANVIL",
       "plays": {
         "DOUBLING": false
-      },
-      "hullMax": {
-        "CRUISER": 5,
-        "DESTROYER": 5,
-        "FRIGATE": 6
       },
       "divisionTypes": {
         "BATTLESHIP": {

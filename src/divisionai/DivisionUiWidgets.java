@@ -1016,6 +1016,19 @@ public final class DivisionUiWidgets {
             final String positiveNote,
             final String negativeNote,
             final String codexEntryId) {
+        addTooltip(host, target, title, body, null, null, positiveNote, negativeNote, codexEntryId);
+    }
+
+    public static void addTooltip(
+            TooltipMakerAPI host,
+            UIComponentAPI target,
+            final String title,
+            final String body,
+            final String bodyHighlightSpan,
+            final Color bodyHighlightColor,
+            final String positiveNote,
+            final String negativeNote,
+            final String codexEntryId) {
         if (target == null || (title == null && body == null)) return;
         TooltipMakerAPI effHost = resolveTooltipHost(host);
         if (effHost == null) return;
@@ -1045,7 +1058,17 @@ public final class DivisionUiWidgets {
                         tooltip.addPara(title.replace("%", "%%"), Misc.getHighlightColor(), 0f);
                     }
                     if (body != null && !body.trim().isEmpty()) {
-                        tooltip.addPara(body.replace("%", "%%"), Misc.getTextColor(), hasTitle ? 4f : 0f);
+                        if (bodyHighlightSpan != null && !bodyHighlightSpan.isEmpty() && body.contains(bodyHighlightSpan)) {
+                            Color hlCol = (bodyHighlightColor != null) ? bodyHighlightColor : Misc.getHighlightColor();
+                            tooltip.addPara(
+                                    body.replace("%", "%%"),
+                                    hasTitle ? 4f : 0f,
+                                    Misc.getTextColor(),
+                                    hlCol,
+                                    bodyHighlightSpan);
+                        } else {
+                            tooltip.addPara(body.replace("%", "%%"), Misc.getTextColor(), hasTitle ? 4f : 0f);
+                        }
                     }
                     if (positiveNote != null && !positiveNote.trim().isEmpty()) {
                         tooltip.addPara(positiveNote.replace("%", "%%"), Misc.getPositiveHighlightColor(), 4f);
@@ -1563,7 +1586,8 @@ public final class DivisionUiWidgets {
                     "Minimum lateral separation in combat units maintained between this division's formation footprint and neighboring friendly divisions in the battle line. Reference: a Paragon-class battleship is 364u long."
             };
         }
-        if (actionId.startsWith("SET_STANDOFF_RANGE:") || actionId.startsWith("DIV_STANDOFF_RANGE:")) {
+        if (actionId.startsWith("SET_STANDOFF_RANGE:") || actionId.startsWith("DIV_STANDOFF_RANGE:")
+                || actionId.startsWith("DIV_STANDOFF:")) {
             String tok = extractTrailingToken(actionId);
             if ("INHERIT".equals(tok)) return inheritTooltipSpec("Standoff Range");
             if ("AUTO".equals(tok)) {
@@ -1575,6 +1599,20 @@ public final class DivisionUiWidgets {
             return new String[]{
                     "Standoff Range: " + tok + "u",
                     "Preferred engagement distance in combat units maintained from enemy targets when holding station in the battle line or executing Standoff Engagement. Reference: a Paragon-class battleship is 364u long."
+            };
+        }
+        if (actionId.startsWith("SET_STRIKE_RANGE:") || actionId.startsWith("DIV_STRIKE_RANGE:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Strike Range");
+            if ("AUTO".equals(tok)) {
+                return new String[]{
+                        "Match Strike Weapons",
+                        "Automatically computes Strike Range from the division's fitted short-horizon strike weapons, torpedoes, and close-assault mounts (clamped inside Standoff Range). Governs the inner Strike zone boundary where enveloping and decisive close-quarters pressure engage."
+                };
+            }
+            return new String[]{
+                    "Strike Range: " + tok + "u",
+                    "Inner Strike engagement distance in combat units inside Standoff Range. When the division closes inside Strike Range (or executes a strike/envelopment order), captains commit short-range strike mounts and enveloping semicircle or assault geometry."
             };
         }
         if (actionId.startsWith("SET_CARRIER_STANDOFF_RANGE:") || actionId.startsWith("DIV_CARRIER_STANDOFF_RANGE:")) {
@@ -2060,6 +2098,12 @@ public final class DivisionUiWidgets {
             return new String[]{
                     "Standoff Range",
                     "Preferred engagement distance in combat units maintained from enemy targets when holding station in the battle line or executing Standoff Engagement."
+            };
+        }
+        if (lower.startsWith("strike range") || lower.startsWith("strike:")) {
+            return new String[]{
+                    "Strike Range",
+                    "Inner close-combat engagement threshold inside Standoff Range. Defaults to Match Weapons (derived from fitted torpedoes, strike weapons, and close-brawl guns) and marks the Strike band where divisions transition from ranged gunline exchange to close strike or envelopment."
             };
         }
         if (lower.startsWith("opening duration")) {

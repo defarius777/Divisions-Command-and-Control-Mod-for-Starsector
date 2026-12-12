@@ -761,7 +761,7 @@ public final class BattleFlightRecorder {
                 int zf = 0;
                 if (ez.vanguardOutgunnedTrap) zf |= ZONE_FLAG_VANGUARD_TRAP;
                 if (ez.anchorObjective != null) zf |= ZONE_FLAG_HAS_OBJECTIVE;
-                if (ez.exposedFlankScore >= 0.48f) {
+                if (ez.exposedEnemyFlankSide != 0 && ez.exposedFlankScore >= 18f) {
                     if (ez.exposedEnemyFlankSide < 0) zf |= ZONE_FLAG_EXPOSED_PORT;
                     else if (ez.exposedEnemyFlankSide > 0) zf |= ZONE_FLAG_EXPOSED_STBD;
                 }
@@ -1107,7 +1107,8 @@ public final class BattleFlightRecorder {
                 for (int i = 0, n = weapons.size(); i < n; i++) {
                     WeaponAPI w = weapons.get(i);
                     if (w == null || w.isDecorative()) continue;
-                    boolean pdOnly = w.hasAIHint(AIHints.PD_ONLY);
+                    boolean pdOnly = w.hasAIHint(AIHints.PD_ONLY)
+                            || (w.hasAIHint(AIHints.PD) && !w.hasAIHint(AIHints.PD_ALSO));
                     if (!pdOnly && w.getRange() > bestNonPd) {
                         bestNonPd = w.getRange();
                     }
@@ -1123,7 +1124,11 @@ public final class BattleFlightRecorder {
         for (int i = 0, n = weapons.size(); i < n; i++) {
             WeaponAPI w = weapons.get(i);
             if (w == null || w.isDecorative() || !w.isFiring()) continue;
-            if (!w.hasAIHint(AIHints.PD_ONLY)) {
+            // Starsector's pure PD mounts (PD Laser, LR PD, Burst PD, Vulcan, Flak) carry AIHints.PD without PD_ALSO;
+            // only dual-purpose PD_ALSO guns (e.g., Heavy MG) and non-PD weapons count as offensive ship gunnery.
+            boolean isPurePd = w.hasAIHint(AIHints.PD_ONLY)
+                    || (w.hasAIHint(AIHints.PD) && !w.hasAIHint(AIHints.PD_ALSO));
+            if (!isPurePd) {
                 return true;
             }
         }

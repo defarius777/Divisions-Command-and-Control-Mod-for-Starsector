@@ -474,7 +474,7 @@ public class VoidstrikeCoordinator {
     static final float SORTIE_COHESION_RADIUS = 1400f;
     static final float SORTIE_ATTRITION_FRACTION = 0.25f;
     static final float EGRESS_RECOVERY_RADIUS = 700f;
-    static final float EGRESS_MAX_SECONDS = 12f;
+    static final float EGRESS_MAX_SECONDS = 6.5f;
     static BattleGroupState lastVoidstrikePlayerGroup;
     static BattleGroupState lastVoidstrikeAlliedGroup;
     static BattleGroupState lastVoidstrikeEnemyGroup;
@@ -2662,10 +2662,16 @@ public class VoidstrikeCoordinator {
         float maxWepRange = computeMaxStrikeWeaponRange(fighter);
         float dToAssignedNow = DivisionUiWidgets.distance(fighter.getLocation(), wingTargetShip.getLocation());
         boolean inTerminalDropRange = dToAssignedNow <= 820f;
-        float minContinueHull = isFiniteAmmoCraft ? (inTerminalDropRange ? 0.38f : 0.56f) : 0.54f;
-        boolean criticalSelfPreservationRetreat = (!inTerminalDropRange && fighter.getHullLevel() < 0.50f)
-                || (!isFiniteAmmoCraft && fighter.getHullLevel() < 0.48f)
-                || (dToAssignedNow > 420f && fighter.getHullLevel() < 0.36f);
+        float minContinueHull = isFiniteAmmoCraft ? (inTerminalDropRange ? 0.12f : 0.24f) : 0.22f;
+        // Fighters/bombers already committed downrange (> 800u from carrier, inside 2,400u of target) press home
+        // unless critically crippled (< 20% hull); damaged craft (< 48% hull) still near their carrier deck or far
+        // from target (> 2,400u) break off cleanly before entering heavy AA.
+        float dToCarrierNow = (carrier != null && carrier.getLocation() != null)
+                ? DivisionUiWidgets.distance(fighter.getLocation(), carrier.getLocation())
+                : Float.MAX_VALUE;
+        boolean criticalSelfPreservationRetreat = ((dToAssignedNow > 2400f || (dToAssignedNow > 1050f && dToCarrierNow <= 800f))
+                && fighter.getHullLevel() < 0.48f)
+                || (!hasUnexpendedOrdnance && dToAssignedNow > 950f && fighter.getHullLevel() < 0.20f);
         if (!holdFightersInFormation && !emergencyPullback && inVoidstrike && wing.isReturning(fighter) && !criticalSelfPreservationRetreat) {
             boolean shouldKeepPressing = isFiniteAmmoCraft
                     ? (hasUnexpendedOrdnance && fighter.getHullLevel() >= minContinueHull)
@@ -2700,7 +2706,7 @@ public class VoidstrikeCoordinator {
             }
         }
         float dEnemy = DivisionUiWidgets.distance(fighter.getLocation(), attackTarget.getLocation());
-        boolean unguidedCraft = isBomberWing || hasUnguidedStrikeMunitions(fighter);
+        boolean unguidedCraft = hasDriftBombOrdnance(fighter) || hasUnguidedStrikeMunitions(fighter);
         float baseGateDist = computeDoctrinalFlankingGateBaseDist(wing, maxWepRange);
         float terminalStartRange = Math.max(880f, Math.max(baseGateDist + 220f, maxWepRange + 140f));
         boolean isStandoffGunship = isStandoffGunshipOrCorvette(wing, fighter);
@@ -2771,7 +2777,7 @@ public class VoidstrikeCoordinator {
                     fighter.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
                 }
             }
-            if (dEnemy <= maxWepRange + 320f) {
+            if (unguidedCraft && dEnemy <= maxWepRange + 320f) {
                 if (findFriendlyBlockingStrikeLineOfFire(fighter, attackTarget, attackTarget.getLocation()) != null) {
                     fighter.blockCommandForOneFrame(ShipCommand.FIRE);
                     div.voidstrikeFireGatedCraftCount++;
@@ -2985,7 +2991,7 @@ public class VoidstrikeCoordinator {
                 } else {
                     fFlags.unsetFlag(AIFlags.MOVEMENT_DEST);
                 }
-                if (unguidedCraft) {
+                if (unguidedCraft && dLeaderEnemy > Math.max(950f, baseGateDist + 250f)) {
                     fighter.blockCommandForOneFrame(ShipCommand.FIRE);
                 }
                 return true;
@@ -3215,6 +3221,19 @@ public class VoidstrikeCoordinator {
                     continue;
                 }
                 if (wt == WeaponType.MISSILE) {
+                    String wId = (w.getSpec() != null && w.getSpec().getWeaponId() != null)
+                            ? w.getSpec().getWeaponId().toLowerCase(Locale.ROOT)
+                            : (w.getId() != null ? w.getId().toLowerCase(Locale.ROOT) : "");
+                    boolean knownGuided = wId.contains("atropos") || wId.contains("sabot")
+                            || wId.contains("harpoon") || wId.contains("swarmer")
+                            || wId.contains("salamander") || wId.contains("gorgon")
+                            || wId.contains("gazer") || wId.contains("pilum")
+                            || wId.contains("locust") || wId.contains("breach")
+                            || wId.contains("heatseeker") || wId.contains("squall")
+                            || wId.contains("dragon") || wId.contains("hydra");
+                    if (knownGuided) {
+                        continue;
+                    }
                     if (w.getSpec() != null && w.getSpec().getProjectileSpec() instanceof MissileSpecAPI) {
                         MissileSpecAPI ms = (MissileSpecAPI) w.getSpec().getProjectileSpec();
                         if (ms.getHullSpec() != null && ms.getHullSpec().getEngineSpec() != null) {
@@ -3229,21 +3248,15 @@ public class VoidstrikeCoordinator {
                         return true;
                     }
                 } else if ((wt == WeaponType.BALLISTIC || wt == WeaponType.ENERGY) && !w.isBeam()) {
-                    boolean isPdOrAntiFtr = w.getSpec() != null && w.getSpec().getAIHints() != null
-                            && (w.getSpec().getAIHints().contains(AIHints.PD_ONLY)
-                            || w.getSpec().getAIHints().contains(AIHints.ANTI_FTR)
-                            || w.getSpec().getAIHints().contains(AIHints.PD));
-                    boolean isWideTurret = (w.getSlot() != null && w.getSlot().isTurret() && w.getArc() > 35f)
-                            || w.getArc() > 45f;
-                    if (!isPdOrAntiFtr && !isWideTurret) {
+                    // Only treat explicit unguided strike/bomb ordnance as unguided craft — never standard fighter
+                    // pulse lasers, machine guns, or railguns (which fire cleanly over friendly ships).
+                    boolean isBombOrRocketHint = w.getSpec() != null && w.getSpec().getAIHints() != null
+                            && w.getSpec().getAIHints().contains(AIHints.BOMB);
+                    if (isBombOrRocketHint) {
                         return true;
                     }
                 }
             }
-        }
-        if (fighter.getWing() != null) {
-            if (fighter.getWing().getRole() == com.fs.starfarer.api.loading.WingRole.BOMBER) return true;
-            if (fighter.getWing().getSpec() != null && fighter.getWing().getSpec().isBomber()) return true;
         }
         return false;
     }
@@ -3461,26 +3474,26 @@ public class VoidstrikeCoordinator {
             ShipAPI focusEnemyShip) {
         if (carrier != null && carrier.isAlive() && !carrier.isHulk()) {
             boolean carrierOverloaded = carrier.getFluxTracker() != null && carrier.getFluxTracker().isOverloaded();
-            boolean enemyCloseToCarrier = (div != null && div.localEnemyStrength >= 6f)
-                    || (focusEnemyShip != null && DivisionUiWidgets.distance(carrier.getLocation(), focusEnemyShip.getLocation()) <= 1150f);
+            boolean enemyCloseToCarrier = (div != null && div.localEnemyStrength >= 16f)
+                    || (focusEnemyShip != null && DivisionUiWidgets.distance(carrier.getLocation(), focusEnemyShip.getLocation()) <= 950f);
             if (carrierOverloaded && enemyCloseToCarrier) {
                 return true;
             }
-            if (enemyCloseToCarrier && (carrier.getFluxLevel() >= 0.82f || carrier.getHullLevel() < 0.32f)) {
+            if (enemyCloseToCarrier && carrier.getFluxLevel() >= 0.85f) {
                 return true;
             }
         }
         if (div != null) {
-            boolean divisionOverrunInCqb = div.localEnemyStrength >= 18f
-                    && div.localForceRatio < 0.50f
-                    && (div.avgFluxLevel >= 0.58f || div.avgHullLevel < 0.52f);
+            boolean divisionOverrunInCqb = div.localEnemyStrength >= 24f
+                    && div.localForceRatio < 0.42f
+                    && div.avgFluxLevel >= 0.82f;
             boolean emergencyVentUnderFire = div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
-                    && div.incomingInRangeFirepower > 35f
-                    && div.avgFluxLevel >= 0.72f;
+                    && div.incomingInRangeFirepower > 80f
+                    && div.avgFluxLevel >= 0.86f;
             boolean emergencyFightingRetirement = myGroup != null
                     && myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT
-                    && div.localEnemyStrength >= 12f
-                    && div.avgFluxLevel >= 0.60f;
+                    && div.localEnemyStrength >= 16f
+                    && div.avgFluxLevel >= 0.78f;
             if (divisionOverrunInCqb || emergencyVentUnderFire || emergencyFightingRetirement) {
                 return true;
             }
@@ -4718,9 +4731,9 @@ public class VoidstrikeCoordinator {
             }
         }
 
-        // Fire-Gate Discipline under STRONG AoA: hold unguided torpedo/rocket release when off-boresight (> 9.5 deg)
-        // while outside standoff release floor (dEnemy > 380u), releasing immediately once aligned!
-        if (isStrong && hasUnguidedOrdnance && Math.abs(angleDiff) > 9.5f && dEnemy > 380f) {
+        // Fire-Gate Discipline under STRONG AoA: hold unguided torpedo/rocket release on the wing leader when
+        // significantly off-boresight (> 16 deg) outside standoff release floor (dEnemy > 420u), never muting wingmen!
+        if (isWingLeaderOrSolo && isStrong && hasUnguidedOrdnance && Math.abs(angleDiff) > 16.0f && dEnemy > 420f) {
             fighter.blockCommandForOneFrame(ShipCommand.FIRE);
             return true;
         }
@@ -4736,6 +4749,23 @@ public class VoidstrikeCoordinator {
         return false;
     }
 
+    public static boolean hasGuidedStrikeMunitions(ShipAPI fighter) {
+        if (fighter == null || fighter.getAllWeapons() == null) return false;
+        for (WeaponAPI w : fighter.getAllWeapons()) {
+            if (w == null || w.isDecorative() || w.isPermanentlyDisabled()) continue;
+            if (w.usesAmmo() && w.getAmmo() <= 0) continue;
+            String wid = w.getId() != null ? w.getId().toLowerCase(Locale.ROOT) : "";
+            if (wid.contains("atropos") || wid.contains("sabot") || wid.contains("harpoon")
+                    || wid.contains("swarmer") || wid.contains("salamander") || wid.contains("gorgon")
+                    || wid.contains("gazer") || wid.contains("pilum") || wid.contains("locust")
+                    || wid.contains("breach") || wid.contains("heatseeker") || wid.contains("squall")
+                    || wid.contains("dragon") || wid.contains("hydra")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean hasDriftBombOrdnance(ShipAPI fighter) {
         if (fighter == null || fighter.getAllWeapons() == null) return false;
         for (WeaponAPI w : fighter.getAllWeapons()) {
@@ -4743,6 +4773,17 @@ public class VoidstrikeCoordinator {
             if (w.usesAmmo() && w.getAmmo() <= 0) continue;
             if (w.getSpec() != null && w.getSpec().getAIHints() != null
                     && w.getSpec().getAIHints().contains(AIHints.BOMB)) {
+                // Guided torpedoes/missiles (e.g. Dagger Atropos, Khopesh/Longbow/Trident Sabot/Harpoon/Gorgon)
+                // sometimes carry AIHints.BOMB for bomber-AI behavior; they steer around friendlies and must NOT
+                // be classified as unguided drift-bombs!
+                String wid = w.getId() != null ? w.getId().toLowerCase(Locale.ROOT) : "";
+                if (wid.contains("atropos") || wid.contains("sabot") || wid.contains("harpoon")
+                        || wid.contains("swarmer") || wid.contains("salamander") || wid.contains("gorgon")
+                        || wid.contains("gazer") || wid.contains("pilum") || wid.contains("locust")
+                        || wid.contains("breach") || wid.contains("heatseeker") || wid.contains("squall")
+                        || wid.contains("dragon") || wid.contains("hydra")) {
+                    continue;
+                }
                 return true;
             }
         }
@@ -4785,8 +4826,14 @@ public class VoidstrikeCoordinator {
         float targetRad = (rawTgtRad > 1f) ? rawTgtRad : 85f;
         boolean isDriftBomb = hasDriftBombOrdnance(fighter);
         boolean isUnguided = isDriftBomb || hasUnguidedStrikeMunitions(fighter);
+        boolean guidedOnly = !isUnguided && hasGuidedStrikeMunitions(fighter);
+        if (guidedOnly) {
+            // Guided homing torpedoes/missiles (Dagger Atropos, Longbow Sabot, Harpoon, etc.) steer around friendlies
+            // and never collide with friendly shields in Starsector — never freeze guided bombers behind the screen!
+            return null;
+        }
         float maxBlockProj = Math.max(85f, dTargetCenter - targetRad * (isDriftBomb ? 0.12f : 0.45f));
-        float margin = isDriftBomb ? 95f : (isUnguided ? 65f : 48f);
+        float margin = isDriftBomb ? 95f : (isUnguided ? 65f : 18f);
 
         float vpX;
         float vpY;

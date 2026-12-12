@@ -67,6 +67,8 @@ public class ShipCapabilityProfile {
     public final float mainBatteryGunRange;
     /** Spec 01 C2-INV-11: range at which 70% of the direct-fire main battery (OP-weighted) bears (P30). */
     public final float mainBatteryBearingRange;
+    /** Close-in Strike band weapon envelope (torpedoes, AM blasters, heavy blasters, short-horizon burst mounts). */
+    public final float strikeWeaponRange;
     public final int bomberWings;
     public final int interceptorSupportWings;
 
@@ -238,8 +240,10 @@ public class ShipCapabilityProfile {
         float weaponOnlyOpSum = 0f;
         float directGunWeightSum = 0f;
         float pureDirectGunWeightSum = 0f;
+        float closeStrikeWeightSum = 0f;
         java.util.ArrayList<float[]> directGunRangeWeights = null;
         java.util.ArrayList<float[]> pureDirectGunRangeWeights = null;
+        java.util.ArrayList<float[]> closeStrikeRangeWeights = null;
         int largeMissileCount = 0;
         int mediumMissileCount = 0;
         String hullIdLower = (spec != null && spec.getHullId() != null)
@@ -336,6 +340,21 @@ public class ShipCapabilityProfile {
                 if (isStrike || (type == WeaponType.MISSILE && fireClass != BattlefieldFirepowerEvaluator.FireClassification.POINT_DEFENSE)) {
                     strikeSum += weight * (isStrike ? (type == WeaponType.MISSILE ? 1.35f : 1.0f) : 0.85f);
                 }
+                if (fireClass != BattlefieldFirepowerEvaluator.FireClassification.POINT_DEFENSE && range > 150f) {
+                    boolean isCloseTorpedoOrRocket = (type == WeaponType.MISSILE)
+                            && range <= 1350f * wRangeScale;
+                    boolean isDirectStrikeOrBrawl = (type != WeaponType.MISSILE)
+                            && (isStrike || (fireClass != BattlefieldFirepowerEvaluator.FireClassification.HYBRID
+                                    && range <= Math.max(shortGunCeil, 680f * wRangeScale)));
+                    if (isCloseTorpedoOrRocket || isDirectStrikeOrBrawl) {
+                        if (closeStrikeRangeWeights == null) {
+                            closeStrikeRangeWeights = new java.util.ArrayList<>(6);
+                        }
+                        float sw = weight * (isStrike ? 1.35f : 1.0f);
+                        closeStrikeRangeWeights.add(new float[]{range, sw});
+                        closeStrikeWeightSum += sw;
+                    }
+                }
             }
         }
 
@@ -412,6 +431,38 @@ public class ShipCapabilityProfile {
         } else {
             this.mainBatteryGunRange = this.avgWeaponRange;
             this.mainBatteryBearingRange = this.avgWeaponRange;
+        }
+
+        // Compute close-in Strike weapon range envelope (OP-weighted P50 of torpedoes / AM blasters / close burst mounts,
+        // falling back to 0.84x bearing range for pure sustained-gun warships that lack short-horizon strike ordnance).
+        float minStrikeFloor = (this.hasSafetyOverrides ? 450f : 360f) * wRangeScale;
+        if (!this.isDedicatedCarrier
+                && !this.isPrimaryMissileBoat
+                && closeStrikeRangeWeights != null
+                && !closeStrikeRangeWeights.isEmpty()
+                && closeStrikeWeightSum >= Math.max(1.5f, nonPdWeaponOp * 0.16f)) {
+            java.util.Collections.sort(closeStrikeRangeWeights, (a, b) -> Float.compare(a[0], b[0]));
+            float targetStrikeWt = closeStrikeWeightSum * 0.50f;
+            float cumStrikeWt = 0f;
+            float chosenStrike = closeStrikeRangeWeights.get(0)[0];
+            for (int i = 0, n = closeStrikeRangeWeights.size(); i < n; i++) {
+                float[] rw = closeStrikeRangeWeights.get(i);
+                cumStrikeWt += rw[1];
+                if (cumStrikeWt >= targetStrikeWt - 0.001f) {
+                    chosenStrike = rw[0];
+                    break;
+                }
+            }
+            // Close inside the strike mount's effective envelope (~0.90x of mount max range) so arcing/maneuvering ships stay in reach
+            this.strikeWeaponRange = Math.max(minStrikeFloor, Math.min(this.mainBatteryBearingRange * 0.92f, chosenStrike * 0.92f));
+        } else if (this.isDedicatedCarrier || this.isPrimaryMissileBoat) {
+            this.strikeWeaponRange = Math.max(620f * wRangeScale, this.avgWeaponRange * 0.86f);
+        } else {
+            float fallbackBase = (this.mainBatteryBearingRange > 250f) ? this.mainBatteryBearingRange : this.avgWeaponRange;
+            boolean nimbleStrikeHull = (this.hullSize == HullSize.FRIGATE || this.hullSize == HullSize.DESTROYER || this.isPhase)
+                    && strikeSum >= 2.5f;
+            float mult = nimbleStrikeHull ? 0.76f : 0.84f;
+            this.strikeWeaponRange = Math.max(minStrikeFloor, fallbackBase * mult);
         }
 
         boolean isHeadlessMockMissileShip = (weapons != null && weapons.size() <= 2 && strikeSum >= 3.0f);

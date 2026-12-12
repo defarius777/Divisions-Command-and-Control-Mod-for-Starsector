@@ -1152,12 +1152,12 @@ public final class ShipSystemCoordinator {
                 }
 
                 if (prof.category.isLinearVector()
-                        && !isForwardCorridorClearOfFleetFriendlies(engine, ship, alive, myGroup, prof.isDesignedToRam ? 760f : 560f)) {
+                        && !isForwardCorridorClearOfFleetFriendlies(engine, ship, alive, myGroup, prof.isDesignedToRam ? 480f : 360f)) {
                     ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
                     continue;
                 }
 
-                if (outOfCombatMarch && alive.size() >= 2 && (prof.category.isLinearVector() || prof.estimatedSpeedBonus > 10f)) {
+                if (outOfCombatMarch && alive.size() >= 2 && prof.category.isLinearVector()) {
                     boolean slowCapitalLongTransit = ship.isCapital()
                             && !prof.dropsShield
                             && div.centroid != null
@@ -1190,7 +1190,7 @@ public final class ShipSystemCoordinator {
                         && div.localForceRatio < 1.25f) {
                     float alongLead = (ship.getLocation().x - div.centroid.x) * div.formationHeadingX
                             + (ship.getLocation().y - div.centroid.y) * div.formationHeadingY;
-                    if (alongLead > 110f
+                    if (alongLead > 340f
                             && (effTarget == null || DivisionCommanderAI.distance(ship.getLocation(), effTarget.getLocation()) <= 2400f)) {
                         ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
                         continue;
@@ -1218,7 +1218,7 @@ public final class ShipSystemCoordinator {
 
                 // D. SYNCHRONIZED OFFENSIVE AMPLIFIER (Ammo Feed / High Energy Focus / Lidar)
                 if (prof.category == ShipSkillCategory.OFFENSIVE_AMP && focusEnemy != null) {
-                    handleSynchronizedOffensiveAmplifier(div, ship, prof, focusEnemy, stage1Marshaling);
+                    handleSynchronizedOffensiveAmplifier(engine, div, ship, prof, focusEnemy, stage1Marshaling);
                 }
             }
 
@@ -1858,6 +1858,7 @@ public final class ShipSystemCoordinator {
     }
 
     private static void handleSynchronizedOffensiveAmplifier(
+            CombatEngineAPI engine,
             DivisionState div,
             ShipAPI ship,
             ShipSkillProfile prof,
@@ -1868,8 +1869,32 @@ public final class ShipSystemCoordinator {
                 && !ship.getShipTarget().isHulk() && ship.getShipTarget().getOwner() != ship.getOwner()) {
             distE = Math.min(distE, DivisionCommanderAI.distance(ship.getLocation(), ship.getShipTarget().getLocation()));
         }
-        float maxGunRange = Math.max(1350f, div.avgEngageRange * 1.08f);
-        if (distE > maxGunRange || (stage1Marshaling && distE > 1100f)) {
+        // Also measure nearest live visible combat enemy so Ammo Feeder / High Energy Focus / Temporal Shell
+        // are never suppressed when an enemy ship is directly inside gun range while focusEnemy is farther away.
+        if (engine != null && engine.getShips() != null && ship.getLocation() != null) {
+            List<ShipAPI> all = engine.getShips();
+            for (int i = 0, n = all.size(); i < n; i++) {
+                ShipAPI e = all.get(i);
+                if (e == null || !e.isAlive() || e.isHulk() || e.isFighter() || e.getOwner() == ship.getOwner()) continue;
+                if (e.getLocation() == null) continue;
+                if (!OtcAI.isShipVisibleToSide(engine, ship.getOwner(), e)) continue;
+                float de = DivisionCommanderAI.distance(ship.getLocation(), e.getLocation());
+                if (de < distE) distE = de;
+            }
+        }
+        float shipMaxGunRange = 0f;
+        if (ship.getAllWeapons() != null) {
+            for (com.fs.starfarer.api.combat.WeaponAPI w : ship.getAllWeapons()) {
+                if (w == null || w.isDisabled() || w.isPermanentlyDisabled() || w.isDecorative()) continue;
+                if (w.getType() == com.fs.starfarer.api.combat.WeaponAPI.WeaponType.MISSILE) continue;
+                if (w.hasAIHint(com.fs.starfarer.api.combat.WeaponAPI.AIHints.PD_ONLY)) continue;
+                if (w.getRange() > shipMaxGunRange) shipMaxGunRange = w.getRange();
+            }
+        }
+        float maxGunRange = Math.max(1350f, Math.max(div.avgEngageRange * 1.15f, shipMaxGunRange * 1.15f));
+        if (stage1Marshaling && distE > Math.min(1150f, maxGunRange)) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+        } else if (distE > maxGunRange * 1.18f) {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
         } else if (isShipSystemReady(ship, prof)
                 && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))

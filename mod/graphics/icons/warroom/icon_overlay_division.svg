@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Division Overlay — Unfilled Bubble Ring + Filled Triangle with Compact Negative-Space Cutout 'A' -->
+  <circle cx="32" cy="32" r="28.4"
+          fill="none"
+          stroke="#FFFFFF" stroke-width="2.4" stroke-opacity="0.94" />
+  <path fill="#FFFFFF" fill-opacity="0.96" fill-rule="evenodd"
+        d="M 32.00 7.00 L 53.69 44.57 L 10.31 44.57 Z M 25.40 36.57 L 28.05 36.57 L 28.92 34.29 L 35.08 34.29 L 35.95 36.57 L 38.60 36.57 L 33.40 22.86 L 30.60 22.86 Z M 32.00 26.15 L 34.22 32.00 L 29.78 32.00 Z" />
+</svg>

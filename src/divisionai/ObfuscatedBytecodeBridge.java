@@ -227,6 +227,61 @@ public final class ObfuscatedBytecodeBridge {
     }
 
     /**
+     * Resolves Starsector's native {@code FleetMember} OpenGL ship preview renderer class
+     * ({@code com.fs.starfarer.title.Object.oO0O} in 0.98.5a-RC9, {@code com.fs.starfarer.title.Object.do}
+     * in 0.98a-RC8) by inspecting {@code com.fs.starfarer.campaign.ui.fleet.FleetMemberView}'s constant pool
+     * (and one hop into its {@code com/fs/starfarer/coreui/*} button renderer if needed) for a class declaring
+     * the unobfuscated {@code updateWithStatus} and {@code generateShipFBO} methods.
+     */
+    public static Class<?> resolveFleetMemberShipPreviewClass(ClassLoader cl) throws ClassNotFoundException {
+        ClassBytecodeInfo fmvInfo = readClassInfo(cl, "com.fs.starfarer.campaign.ui.fleet.FleetMemberView");
+        if (fmvInfo != null) {
+            for (int i = 0, n = fmvInfo.referencedInternalClasses.size(); i < n; i++) {
+                String ref = fmvInfo.referencedInternalClasses.get(i);
+                if (ref == null || ref.indexOf('$') >= 0) continue;
+                if (ref.startsWith("com/fs/starfarer/title/")) {
+                    String dotName = ref.replace('/', '.');
+                    if (isShipPreviewClassCandidate(cl, dotName)) {
+                        return Class.forName(dotName, false, cl);
+                    }
+                }
+            }
+            for (int i = 0, n = fmvInfo.referencedInternalClasses.size(); i < n; i++) {
+                String ref = fmvInfo.referencedInternalClasses.get(i);
+                if (ref == null || !ref.startsWith("com/fs/starfarer/coreui/")) continue;
+                ClassBytecodeInfo subInfo = readClassInfo(cl, ref.replace('/', '.'));
+                if (subInfo == null) continue;
+                for (int j = 0, m = subInfo.referencedInternalClasses.size(); j < m; j++) {
+                    String subRef = subInfo.referencedInternalClasses.get(j);
+                    if (subRef != null && subRef.startsWith("com/fs/starfarer/title/") && subRef.indexOf('$') < 0) {
+                        String dotName = subRef.replace('/', '.');
+                        if (isShipPreviewClassCandidate(cl, dotName)) {
+                            return Class.forName(dotName, false, cl);
+                        }
+                    }
+                }
+            }
+        }
+        return resolveFirstAvailableClass(
+                cl,
+                "com.fs.starfarer.title.Object.oO0O",
+                "com.fs.starfarer.title.Object.do");
+    }
+
+    private static boolean isShipPreviewClassCandidate(ClassLoader cl, String dotClassName) {
+        ClassBytecodeInfo info = readClassInfo(cl, dotClassName);
+        if (info == null) return false;
+        boolean hasUpdateWithStatus = false;
+        boolean hasGenerateShipFbo = false;
+        for (int i = 0, n = info.methods.size(); i < n; i++) {
+            String mName = info.methods.get(i).name;
+            if ("updateWithStatus".equals(mName)) hasUpdateWithStatus = true;
+            else if ("generateShipFBO".equals(mName)) hasGenerateShipFbo = true;
+        }
+        return hasUpdateWithStatus && hasGenerateShipFbo;
+    }
+
+    /**
      * Resolves the music controller singleton class ({@code sound.H} on Windows, {@code sound.OooO} on macOS,
      * {@code sound.OooOOOO...} on Linux) by inspecting {@code com.fs.starfarer.combat.CombatMain}'s constant pool
      * for a {@code sound/*} class containing a {@link Thread} field.

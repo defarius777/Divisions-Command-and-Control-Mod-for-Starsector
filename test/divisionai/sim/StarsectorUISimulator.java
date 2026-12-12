@@ -1180,13 +1180,13 @@ public class StarsectorUISimulator {
                 }
             }
         }
-        if (preBattle && fcButtons.size() != 9) {
-            System.out.println("FAIL command style + fighting style + fleet formation + OTC change buttons: " + fcButtons.size());
+        if (preBattle && fcButtons.size() != 11) {
+            System.out.println("FAIL command style + fighting style + fleet formation + OTC change + wing toggle buttons: " + fcButtons.size());
             return false;
         }
         // Verify groupSizes=[4, 15, 5] in UITestHarness still matches, and in StarsectorUISimulator div3 is rendered in reservesGrid
         // while div3's officerless leader (sim_ship_12) is excluded from OTC Selection Window (still 1 Close + 4 officer cards = 5 buttons!)
-        if (!preBattle && (fcButtons.size() != 1 || !sawEngagement || !sawCohesion)) {
+        if (!preBattle && (fcButtons.size() != 3 || !sawEngagement || !sawCohesion)) {
             System.out.println("FAIL post-deployment live status: buttons=" + fcButtons.size()
                     + ", engagement=" + sawEngagement + ", cohesion=" + sawCohesion);
             return false;
@@ -2228,6 +2228,8 @@ public class StarsectorUISimulator {
 
         for (String tabCmd : new String[]{
                 "TOGGLE_HULL_GROUP:BATTLESHIPS",
+                "SET_STRIKE_RANGE:BATTLESHIP:650",
+                "SET_STRIKE_RANGE:BATTLESHIP:AUTO",
                 "TOGGLE_RAMMING_OPTS:BATTLESHIP",
                 "TOGGLE_DT_CARD:BATTLESHIP",
                 "TOGGLE_DT_CARD:BATTLESHIP",
@@ -2317,6 +2319,9 @@ public class StarsectorUISimulator {
                 "TOGGLE_DD:DIV_OPEN_DD",
                 "TOGGLE_DD:DIV_MAIN_DD",
                 "TOGGLE_DIV_TUNING_OPTIONS",
+                "DIV_STRIKE_RANGE:600",
+                "DIV_STRIKE_RANGE:AUTO",
+                "DIV_STRIKE_RANGE:INHERIT",
                 "TOGGLE_DIV_TUNING_OPTIONS",
                 "TOGGLE_DIV_RAMMING_OPTIONS",
                 "TOGGLE_DIV_CARRIER_OPTIONS",

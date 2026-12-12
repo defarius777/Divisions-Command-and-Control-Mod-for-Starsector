@@ -349,7 +349,7 @@ public final class FightingStyleModalDialog {
                 final float colW = Math.max(180f, Math.min(260f, (rowW - colGap * 2f) / 3f));
                 final float totalSpan = colW * 3f + colGap * 2f;
                 final float colStartX = Math.max(6f, (rowW - totalSpan) * 0.5f);
-                final float tplPanelH = topPad + cardSize + 98f;
+                final float tplPanelH = topPad + cardSize + 114f;
                 final CustomPanelAPI[] tplBannerRef = new CustomPanelAPI[1];
 
                 BaseCustomUIPanelPlugin tplPlugin = new BaseCustomUIPanelPlugin() {
@@ -454,13 +454,19 @@ public final class FightingStyleModalDialog {
                 String couplingSummary = PermanentDivisionManager.resolveOtcConductCouplingSummary(
                         modalAuth, modalAnc, modalArm, modalDisc);
                 String conductLabel = (matchedTpl != null) ? matchedTpl.displayName : "Custom Conduct";
-                String hdrRaw = "[" + modalAuth.dropdownLabel + " + " + conductLabel + "] - " + couplingTitle;
+                String bracketTag = "[" + modalAuth.dropdownLabel + " + " + conductLabel + "]";
+                String hdrRaw = bracketTag + " - " + couplingTitle;
                 LabelAPI sumLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
-                sumLbl.setColor(matchedTpl != null ? activeColor : goldActive);
+                sumLbl.setColor(activeColor);
                 sumLbl.setAlignment(Alignment.MID);
                 DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(sumLbl);
                 tplPanel.addComponent((UIComponentAPI) sumLbl).setSize(rowW - 20f, 16f).inTL(10f, topPad + cardSize + 30f);
-                sumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(hdrRaw, sumLbl, rowW - 28f));
+                String fittedHdr = CampaignFleetTooltipOrganizer.fitSingleLineToWidth(hdrRaw, sumLbl, rowW - 28f);
+                sumLbl.setText(fittedHdr);
+                if (fittedHdr.startsWith(bracketTag)) {
+                    sumLbl.setHighlight(bracketTag);
+                    sumLbl.setHighlightColor(goldActive);
+                }
 
                 DivisionUiWidgets.addWrappedCenteredLines(
                         tplPanel,
@@ -471,13 +477,18 @@ public final class FightingStyleModalDialog {
                         topPad + cardSize + 47f,
                         rowW - 20f,
                         15f,
-                        3,
+                        4,
                         true);
                 DivisionUiWidgets.addTooltip(
                         tplUi,
                         (UIComponentAPI) sumLbl,
                         couplingTitle,
-                        "[" + modalAuth.dropdownLabel + " + " + conductLabel + "] " + couplingSummary);
+                        bracketTag + " " + couplingSummary,
+                        bracketTag,
+                        goldActive,
+                        null,
+                        null,
+                        DivisionCodexSetup.ENTRY_OTC);
 
                 tplUi.setHeightSoFar(tplPanelH);
                 tplPanel.addUIElement(tplUi).inTL(0f, 0f);

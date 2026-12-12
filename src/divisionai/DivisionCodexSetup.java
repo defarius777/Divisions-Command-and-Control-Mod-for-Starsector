@@ -260,6 +260,7 @@ public final class DivisionCodexSetup {
                 || actionId.contains("SPACING")
                 || actionId.contains("INTERVAL")
                 || actionId.contains("STANDOFF")
+                || actionId.contains("STRIKE_RANGE")
                 || actionId.contains("LINE_STATION")
                 || actionId.contains("STICKINESS")
                 || actionId.contains("SPEED_GOVERNOR")
@@ -291,6 +292,9 @@ public final class DivisionCodexSetup {
         if (lower.contains("callsign") || lower.contains("naming") || lower.contains("numbering")
                 || lower.contains("hull") || lower.contains("auto-assign")) {
             return ENTRY_ORGANIZATION;
+        }
+        if (lower.startsWith("strike range") || lower.startsWith("strike:")) {
+            return ENTRY_FORMATIONS;
         }
         if (lower.contains("division type") || lower.contains("mission") || lower.contains("opening")
                 || lower.contains("strike craft") || lower.contains("voidstrike") || lower.contains("carrier")
@@ -480,12 +484,14 @@ public final class DivisionCodexSetup {
         secs.add(new SectionBlock("Conduct of Battle & Operational Coupling")
                 .p("In %s (or on the Deployment Screen via %s), your Conduct of Battle combines with Command Style into twelve naval postures:",
                         "Fleet Doctrine", "Conduct of Battle")
-                .b("%s - Forms an %s that holds one refused wing back at range while concentrating fast divisions to roll up the enemy's %s.",
+                .b("%s - Anchors the fleet on a battle line; under Positive Control or Command by Direction, shifts into an %s when an %s develops (refused wing holds standoff while the weighted wing pushes forward), whereas Command by Negation fights autonomously with crossfire/isolation vetoes.",
                         "Linear Warfare", "Oblique Order", "open flank")
-                .b("%s - Splits mobile divisions into two or three %s where pressured groups kite the enemy line while unengaged groups strike the exposed flank.",
-                        "Light & Strike Warfare", "Converging Flotillas")
-                .b("%s - Makes the carrier group the %s in the lee of the fighting line while surface warships hold a protective screening arc ahead during space strikes.",
-                        "Carrier-Centric Ops", "Fleet Guide")
+                .b("%s - Splits mobile surface divisions into 2-3 %s where heavily pressured cells trade space as lures while free cells strike open flanks; Command Style sets how tightly the approach is paced and whether OTC issues binding orders or vetoes.",
+                        "Light & Strike Warfare", "Converging Wolfpacks")
+                .b("%s - Makes the carrier group the %s orbiting back toward the safer flank lee while surface divisions hold a forward %s arc ahead during space strikes; under Command by Negation, screen vetoes recall drifted escorts when carriers are threatened.",
+                        "Carrier-Centric Ops", "Fleet Guide", "Breakwater")
+                .p("Under %s, maneuver leashes, reserve holds, and setpiece marshals are disabled across all three conducts; the OTC acts solely as a Fire-Control Director coordinating targets, overkill caps, and +-18 deg clear firing arcs.",
+                        "Fire Distribution Only")
                 .p("Changes made in combat via %s apply to %s without overwriting your saved campaign doctrine.",
                         "Conduct of Battle", "that battle only"));
 
@@ -589,11 +595,13 @@ public final class DivisionCodexSetup {
 
     private static DivisionManualEntry buildFormationsEntry(String icon) {
         List<SectionBlock> secs = new ArrayList<>();
-        secs.add(new SectionBlock("Line Station & Standoff Range")
+        secs.add(new SectionBlock("Line Station, Standoff Range & Strike Range")
                 .b("%s (%s, %s, %s) sets whether the division deploys ahead of, inside, or astern of the main battle line.",
                         "Line Station", "Van", "Center", "Rear")
                 .b("%s sets preferred engagement distance. Fleet Doctrine defaults every division type to %s (synced dynamically to each division's primary main-battery gun or offensive fighter-wing reach), or you can pick a fixed doctrinal distance; individual divisions can %s Fleet Doctrine, lock %s, or step a custom range.",
-                        "Standoff Range", "Match Guns", "Inherit", "Match Guns"));
+                        "Standoff Range", "Match Guns", "Inherit", "Match Guns")
+                .b("%s sets the inner close-assault threshold inside Standoff Range (defining the %s band vs the middle %s standoff band). Fleet Doctrine defaults to %s (derived from fitted torpedoes and short-horizon strike or brawl mounts), and individual divisions can %s Fleet Doctrine, lock %s, or step an explicit distance.",
+                        "Strike Range", "Strike", "Engage", "Match Weapons", "Inherit", "Match"));
 
         secs.add(new SectionBlock("Formations & Cohesion")
                 .b("%s selects the geometric arrangement of ships (%s, %s, %s, %s, %s, etc.).",
@@ -615,6 +623,7 @@ public final class DivisionCodexSetup {
 
     private static DivisionManualEntry buildWarroomEntry(String icon) {
         String c2Icon = safeSprite("division_ai", "icon_overlay_c2", "graphics/icons/warroom/icon_overlay_c2.png");
+        String divIcon = safeSprite("division_ai", "icon_overlay_division", "graphics/icons/warroom/icon_overlay_division.png");
         String timeIcon = safeSprite("division_ai", "icon_overlay_time", "graphics/icons/warroom/icon_overlay_time.png");
         String spaceIcon = safeSprite("division_ai", "icon_overlay_space", "graphics/icons/warroom/icon_overlay_space.png");
         String fpIcon = safeSprite("division_ai", "icon_overlay_firepower", "graphics/icons/warroom/icon_overlay_firepower.png");
@@ -632,8 +641,11 @@ public final class DivisionCodexSetup {
                 .p("Square icon buttons on the right side of the Tactical Map toggle live C2 and tactical overlays. %s",
                         "You may use these as a source of information, though T-S-F-C fields are mainly for the benefit of your C2 chain.")
                 .icon(c2Icon,
-                        "%s - Visualizes fleet command structure, OTC tasking, formation geometry, and division intent.",
+                        "%s - Cycles fleet echelons and battlezones (OTC sectors plus each division's 3 TSFC-deformed Strike, Engage, and Rear engagement bands), OTC tasking, formation slots, and division intent.",
                         "C2")
+                .icon(divIcon,
+                        "%s - Cycles division bubbles and callsign labels on the Tactical Map (%s, %s, %s, %s).",
+                        "Division Overlay", "On", "Bubbles Only", "Text Only", "Off")
                 .icon(timeIcon,
                         "%s - Visualizes division mobility reach and how quickly each formation can close, flank, or disengage before opposing forces can react.",
                         "Time")

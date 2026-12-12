@@ -1185,9 +1185,18 @@ public final class BattleReplayAnalyzer {
         if (path == null || !path.exists()) return out;
 
         if (path.isFile()) {
-            String text = readUtf8File(path);
-            RecordedBattle rb = parseNdjson(text);
-            rb.sourceLabel = path.getName();
+            List<File> chunks = resolveSiblingChunkFiles(path);
+            StringBuilder joined = new StringBuilder();
+            for (int ci = 0; ci < chunks.size(); ci++) {
+                joined.append(readUtf8File(chunks.get(ci)));
+                if (joined.length() > 0 && joined.charAt(joined.length() - 1) != '\n') {
+                    joined.append('\n');
+                }
+            }
+            RecordedBattle rb = parseNdjson(joined.toString());
+            rb.sourceLabel = (chunks.size() > 1)
+                    ? (path.getName() + String.format(Locale.ROOT, " (+%d chunks)", chunks.size() - 1))
+                    : path.getName();
             if (!rb.frames.isEmpty()) {
                 out.add(rb);
             }
@@ -3516,11 +3525,61 @@ public final class BattleReplayAnalyzer {
         System.out.println("[BattleReplayAnalyzer] Wrote text statistical report -> " + reportFile.getAbsolutePath());
     }
 
+    private static List<File> resolveSiblingChunkFiles(File path) {
+        List<File> out = new ArrayList<File>();
+        if (path == null) return out;
+        File parent = path.getParentFile();
+        String nm = path.getName();
+        if (parent != null && nm.startsWith("battle_") && nm.contains("_p")) {
+            int us = nm.indexOf("_p");
+            int dot = nm.indexOf('.', us);
+            if (dot < 0) dot = nm.length();
+            try {
+                int slot = Integer.parseInt(nm.substring("battle_".length(), us));
+                String prefix = String.format(Locale.ROOT, "battle_%02d_p", slot);
+                String altPrefix = "battle_" + slot + "_p";
+                File[] siblings = parent.listFiles();
+                if (siblings != null) {
+                    TreeMap<Integer, File> parts = new TreeMap<Integer, File>();
+                    for (int i = 0; i < siblings.length; i++) {
+                        File sf = siblings[i];
+                        if (!sf.isFile()) continue;
+                        String snm = sf.getName();
+                        if (snm.startsWith(prefix) || snm.startsWith(altPrefix)) {
+                            int sus = snm.indexOf("_p");
+                            int sdot = snm.indexOf('.', sus);
+                            if (sdot < 0) sdot = snm.length();
+                            try {
+                                int part = Integer.parseInt(snm.substring(sus + 2, sdot));
+                                parts.put(Integer.valueOf(part), sf);
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
+                    if (!parts.isEmpty()) {
+                        out.addAll(parts.values());
+                        return out;
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        out.add(path);
+        return out;
+    }
+
     private static void collectRawPayloadsFromPath(File path, List<String> payloads, List<String> labels) throws Exception {
         if (path == null || !path.exists()) return;
         if (path.isFile()) {
-            payloads.add(readUtf8File(path));
-            labels.add(path.getName());
+            List<File> chunks = resolveSiblingChunkFiles(path);
+            StringBuilder joined = new StringBuilder();
+            for (int ci = 0; ci < chunks.size(); ci++) {
+                joined.append(readUtf8File(chunks.get(ci))).append('\n');
+            }
+            payloads.add(joined.toString());
+            labels.add(chunks.size() > 1
+                    ? (path.getName() + String.format(Locale.ROOT, " (+%d chunks)", chunks.size() - 1))
+                    : path.getName());
             return;
         }
         File[] files = path.listFiles();

@@ -5,8 +5,10 @@ import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CustomUIPanelPlugin;
 import com.fs.starfarer.api.characters.PersonAPI;
+import com.fs.starfarer.api.combat.ShipVariantAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
+import com.fs.starfarer.api.impl.campaign.DModManager;
 import com.fs.starfarer.api.input.InputEventAPI;
 import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.ButtonAPI;
@@ -40,7 +42,11 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import java.awt.Color;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -183,6 +189,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     private long lastDivClickTimeMs = 0L;
 
     private LabelAPI dragFloatingLabel = null;
+    private final Map<String, CachedShipPreview> shipPreviewCache = new LinkedHashMap<>();
+    private CachedShipPreview dragGhostPreview = null;
 
     final CustomUIPanelPlugin subPanelPlugin = new BaseCustomUIPanelPlugin() {
         @Override
@@ -314,6 +322,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         dropTargetZones.clear();
         pressedTile = null;
         isDraggingShip = false;
+        clearShipPreviewCache();
         if (hostCoreUI != null && rootModalPanel != null) {
             hostCoreUI.removeComponent(rootModalPanel);
         }
@@ -1251,12 +1260,22 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         final Color positive = Misc.getPositiveHighlightColor();
 
         final PersonAPI captain = member.getCaptain();
-        final boolean hasCommander = (captain != null && !captain.isDefault());
+        final boolean hasCommander = captain != null && !captain.isDefault();
         final int commanderLevel = (hasCommander && captain.getStats() != null)
                 ? captain.getStats().getLevel()
                 : 0;
         final boolean showCommanderLevel = hasCommander && commanderLevel >= 1;
         final float portraitBoxSize = 24f;
+        final int numDMods = countMemberDMods(member);
+        final int numSMods = countMemberSMods(member);
+        final boolean isMothballed = member.isMothballed();
+        final boolean cannotDeploy = !isMothballed && !safeCanBeDeployed(member);
+        final float hullFraction = (member.getStatus() != null)
+                ? Math.max(0f, Math.min(1f, member.getStatus().getHullFraction()))
+                : 1f;
+        final float crFraction = (member.getRepairTracker() != null)
+                ? Math.max(0f, Math.min(1f, member.getRepairTracker().getCR()))
+                : 1f;
 
         final CustomPanelAPI[] panelRef = new CustomPanelAPI[1];
         CustomPanelAPI tilePanel = Global.getSettings().createCustom(width, height, new BaseCustomUIPanelPlugin() {
@@ -1321,14 +1340,29 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
                 GL11.glPopAttrib();
 
-                // Render Ship Hull Sprite centered in upper portion of tile
+                // Render Ship with fitted weapons, D-mod damage decals, modules, and hull/mothball state
                 renderShipMemberSprite(
+                        shipPreviewCache,
                         member,
                         x + w * 0.5f,
                         y + h * 0.56f,
-                        w - 14f,
-                        h - 30f,
+                        w - 10f,
+                        h - 28f,
                         effAlpha);
+
+                // Render Fleet-window D-mod / S-mod vertical pips and hull / CR / mothballed indicators
+                renderFleetMemberStatusOverlays(
+                        x,
+                        y,
+                        w,
+                        h,
+                        effAlpha,
+                        numDMods,
+                        numSMods,
+                        isMothballed,
+                        cannotDeploy,
+                        hullFraction,
+                        crFraction);
 
                 // Render Commander Portrait on the upper-left side of the ship icon box
                 float px = x + 2f;
@@ -1443,9 +1477,22 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         String roleDesc = isFlagship
                 ? "Division Leader (*LDR)"
                 : (sourceDivisionId != null ? "Assigned Division Member" : "Unassigned Fleet Pool");
+        StringBuilder statusExtras = new StringBuilder();
+        if (isMothballed) {
+            statusExtras.append(" | MOTHBALLED");
+        } else if (cannotDeploy) {
+            statusExtras.append(" | Not Combat-Ready");
+        }
+        statusExtras.append(String.format(Locale.ROOT, " | Hull %.0f%% | CR %.0f%%", hullFraction * 100f, crFraction * 100f));
+        if (numSMods > 0) {
+            statusExtras.append(" | ").append(numSMods).append(numSMods == 1 ? " S-Mod" : " S-Mods");
+        }
+        if (numDMods > 0) {
+            statusExtras.append(" | ").append(numDMods).append(numDMods == 1 ? " D-Mod" : " D-Mods");
+        }
         String tileTipTitle = (member.getShipName() != null ? member.getShipName() + " - " : "")
                 + hullName + String.format(Locale.ROOT, " (%.0f DP)", member.getDeploymentPointsCost());
-        String tileTipBody = "Officer: " + officerDesc + " | Status: " + roleDesc
+        String tileTipBody = "Officer: " + officerDesc + " | Status: " + roleDesc + statusExtras
                 + ". Left-Click: Set Division Leader (in division) or assign to selected division. "
                 + "Right-Click: Quick-assign or unassign. Drag & Drop: Move between divisions or swap order.";
         DivisionUiWidgets.addTooltip(textUi, (UIComponentAPI) topLbl, tileTipTitle, tileTipBody);
@@ -1509,7 +1556,458 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         }
     }
 
+    private static final Color SHIP_PREVIEW_TINT_NORMAL = Color.WHITE;
+    private static final Color SHIP_PREVIEW_TINT_DISABLED = new Color(125, 125, 125, 255);
+
+    private static final class CachedShipPreview {
+        final String memberId;
+        Object previewInstance;
+        int stateSignature;
+
+        CachedShipPreview(String memberId, Object previewInstance, int stateSignature) {
+            this.memberId = memberId;
+            this.previewInstance = previewInstance;
+            this.stateSignature = stateSignature;
+        }
+    }
+
+    private static final class NativeFleetMemberPreviewBridge {
+        private static volatile boolean initialized = false;
+        private static volatile boolean available = false;
+        private static Class<?> fleetMemberClass;
+        private static Class<?> previewClass;
+        private static MethodHandle ctorHandle;
+        private static MethodHandle getStatusHandle;
+        private static MethodHandle updateWithStatusHandle;
+        private static MethodHandle setScissorHandle;
+        private static MethodHandle setScaleDownMagHandle;
+        private static MethodHandle setShowDestroyedFightersHandle;
+        private static MethodHandle makeLookDisabledHandle;
+        private static MethodHandle renderHandle;
+        private static MethodHandle cleanupHandle;
+
+        static boolean ensureInitialized(ClassLoader cl) {
+            if (initialized) return available;
+            synchronized (NativeFleetMemberPreviewBridge.class) {
+                if (initialized) return available;
+                try {
+                    ClassLoader effCl = (cl != null) ? cl : DivisionEditorDialog.class.getClassLoader();
+                    Class<?> fmCls = Class.forName("com.fs.starfarer.campaign.fleet.FleetMember", false, effCl);
+                    Class<?> fmsCls = Class.forName("com.fs.starfarer.campaign.fleet.FleetMemberStatus", false, effCl);
+                    Class<?> prvCls = ObfuscatedBytecodeBridge.resolveFleetMemberShipPreviewClass(effCl);
+                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+
+                    MethodHandle ctor = lookup.findConstructor(prvCls, MethodType.methodType(void.class, fmCls))
+                            .asType(MethodType.methodType(Object.class, Object.class));
+                    MethodHandle getSt = lookup.findVirtual(fmCls, "getStatus", MethodType.methodType(fmsCls))
+                            .asType(MethodType.methodType(Object.class, Object.class));
+                    MethodHandle updSt = lookup.findVirtual(prvCls, "updateWithStatus", MethodType.methodType(void.class, fmCls, fmsCls))
+                            .asType(MethodType.methodType(void.class, Object.class, Object.class, Object.class));
+                    MethodHandle setSc = lookup.findVirtual(prvCls, "setScissor", MethodType.methodType(void.class, boolean.class))
+                            .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                    MethodHandle setMag = lookup.findVirtual(prvCls, "setScaleDownSmallerShipsMagnitude", MethodType.methodType(void.class, float.class))
+                            .asType(MethodType.methodType(void.class, Object.class, float.class));
+                    MethodHandle setShowFtr = lookup.findVirtual(prvCls, "setShowDestroyedFighters", MethodType.methodType(void.class, boolean.class))
+                            .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                    MethodHandle mkDis = lookup.findVirtual(prvCls, "makeLookDisabled", MethodType.methodType(void.class))
+                            .asType(MethodType.methodType(void.class, Object.class));
+                    MethodHandle rnd = lookup.findVirtual(
+                                    prvCls,
+                                    "render",
+                                    MethodType.methodType(
+                                            void.class,
+                                            float.class,
+                                            float.class,
+                                            float.class,
+                                            float.class,
+                                            float.class,
+                                            Color.class,
+                                            boolean.class))
+                            .asType(MethodType.methodType(
+                                    void.class,
+                                    Object.class,
+                                    float.class,
+                                    float.class,
+                                    float.class,
+                                    float.class,
+                                    float.class,
+                                    Color.class,
+                                    boolean.class));
+                    MethodHandle cln = lookup.findVirtual(prvCls, "cleanup", MethodType.methodType(void.class))
+                            .asType(MethodType.methodType(void.class, Object.class));
+
+                    fleetMemberClass = fmCls;
+                    previewClass = prvCls;
+                    ctorHandle = ctor;
+                    getStatusHandle = getSt;
+                    updateWithStatusHandle = updSt;
+                    setScissorHandle = setSc;
+                    setScaleDownMagHandle = setMag;
+                    setShowDestroyedFightersHandle = setShowFtr;
+                    makeLookDisabledHandle = mkDis;
+                    renderHandle = rnd;
+                    cleanupHandle = cln;
+                    available = true;
+                } catch (Throwable ignored) {
+                    available = false;
+                } finally {
+                    initialized = true;
+                }
+            }
+            return available;
+        }
+
+        static Object createConfiguredPreview(FleetMemberAPI member, boolean disabledLook) throws Throwable {
+            Object preview = ctorHandle.invokeExact((Object) member);
+            setScissorHandle.invokeExact(preview, false);
+            setScaleDownMagHandle.invokeExact(preview, 0.35f);
+            Object status = getStatusHandle.invokeExact((Object) member);
+            if (status != null) {
+                updateWithStatusHandle.invokeExact(preview, (Object) member, status);
+            }
+            if (disabledLook) {
+                setShowDestroyedFightersHandle.invokeExact(preview, true);
+                makeLookDisabledHandle.invokeExact(preview);
+            }
+            return preview;
+        }
+
+        static void safeCleanup(Object previewInstance) {
+            if (previewInstance == null || cleanupHandle == null) return;
+            try {
+                cleanupHandle.invokeExact(previewInstance);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Test hook for {@code UITestHarness} / {@code StarsectorUISimulator} verifying that the native
+     * {@code FleetMember} ship preview class and all 9 unobfuscated {@link MethodHandle}s bind cleanly
+     * against the active obfuscated {@code starfarer_obf.jar} without requiring an OpenGL context.
+     */
+    public static boolean verifyNativeShipPreviewBridgeForTests(ClassLoader cl) {
+        return NativeFleetMemberPreviewBridge.ensureInitialized(cl)
+                && NativeFleetMemberPreviewBridge.previewClass != null
+                && NativeFleetMemberPreviewBridge.renderHandle != null
+                && NativeFleetMemberPreviewBridge.updateWithStatusHandle != null
+                && NativeFleetMemberPreviewBridge.cleanupHandle != null;
+    }
+
+    private void clearShipPreviewCache() {
+        for (CachedShipPreview entry : shipPreviewCache.values()) {
+            if (entry != null) {
+                NativeFleetMemberPreviewBridge.safeCleanup(entry.previewInstance);
+            }
+        }
+        shipPreviewCache.clear();
+        if (dragGhostPreview != null) {
+            NativeFleetMemberPreviewBridge.safeCleanup(dragGhostPreview.previewInstance);
+            dragGhostPreview = null;
+        }
+    }
+
+    private static int computeMemberVisualSignature(FleetMemberAPI member, boolean disabledLook) {
+        int h = disabledLook ? 1231 : 1237;
+        if (member.getHullId() != null) {
+            h = 31 * h + member.getHullId().hashCode();
+        }
+        if (member.getStatus() != null) {
+            h = 31 * h + Math.round(member.getStatus().getHullFraction() * 20f);
+        }
+        ShipVariantAPI v = member.getVariant();
+        if (v != null) {
+            try {
+                Collection<String> slots = v.getFittedWeaponSlots();
+                if (slots != null) {
+                    for (String s : slots) {
+                        if (s == null) continue;
+                        h = 31 * h + s.hashCode();
+                        String wId = v.getWeaponId(s);
+                        if (wId != null) h = 31 * h + wId.hashCode();
+                    }
+                }
+                Collection<String> mods = v.getHullMods();
+                if (mods != null) {
+                    for (String mod : mods) {
+                        if (mod != null) h = 31 * h + mod.hashCode();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return h;
+    }
+
+    private static int countMemberDMods(FleetMemberAPI member) {
+        if (member == null || member.getVariant() == null) return 0;
+        try {
+            return Math.max(0, DModManager.getNumDMods(member.getVariant()));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static int countMemberSMods(FleetMemberAPI member) {
+        if (member == null || member.getVariant() == null) return 0;
+        try {
+            Collection<String> smods = member.getVariant().getSMods();
+            return smods != null ? smods.size() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean safeCanBeDeployed(FleetMemberAPI member) {
+        if (member == null) return false;
+        try {
+            return member.canBeDeployedForCombat();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static void renderFleetMemberStatusOverlays(
+            float x,
+            float y,
+            float w,
+            float h,
+            float effAlpha,
+            int numDMods,
+            int numSMods,
+            boolean isMothballed,
+            boolean cannotDeploy,
+            float hullFraction,
+            float crFraction) {
+        boolean showHullBar = hullFraction < 0.985f;
+        boolean showLowCrBar = !isMothballed && crFraction < 0.45f;
+        if (numDMods <= 0 && numSMods <= 0 && !isMothballed && !cannotDeploy && !showHullBar && !showLowCrBar) {
+            return;
+        }
+        Color dModCol = Misc.getNegativeHighlightColor();
+        Color sModCol = Misc.getStoryOptionColor();
+
+        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+
+        // Status strip just above the bottom hull-name label (y + 15.5f)
+        float barLeft = x + 3f;
+        float barRight = x + w - 3f;
+        float barY = y + 15.5f;
+        if (isMothballed || cannotDeploy) {
+            float r = isMothballed ? (dModCol.getRed() / 255f) : 0.95f;
+            float g = isMothballed ? (dModCol.getGreen() / 255f) : 0.65f;
+            float b = isMothballed ? (dModCol.getBlue() / 255f) : 0.15f;
+            GL11.glColor4f(r, g, b, 0.72f * effAlpha);
+            GL11.glBegin(GL11.GL_QUADS);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barRight, barY);
+            GL11.glVertex2f(barRight, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+            GL11.glEnd();
+            barY += 3.0f;
+        }
+        if (showHullBar) {
+            float bw = Math.max(4f, barRight - barLeft);
+            GL11.glColor4f(0.03f, 0.05f, 0.08f, 0.82f * effAlpha);
+            GL11.glBegin(GL11.GL_QUADS);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barRight, barY);
+            GL11.glVertex2f(barRight, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+            GL11.glEnd();
+
+            float fillW = bw * Math.max(0.06f, hullFraction);
+            GL11.glColor4f(0.98f, 0.48f, 0.16f, 0.92f * effAlpha);
+            GL11.glBegin(GL11.GL_QUADS);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barLeft + fillW, barY);
+            GL11.glVertex2f(barLeft + fillW, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+            GL11.glEnd();
+            barY += 3.0f;
+        }
+        if (showLowCrBar) {
+            float bw = Math.max(4f, barRight - barLeft);
+            float fillW = bw * Math.max(0.06f, crFraction);
+            GL11.glColor4f(0.92f, 0.25f, 0.22f, 0.85f * effAlpha);
+            GL11.glBegin(GL11.GL_QUADS);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barLeft + fillW, barY);
+            GL11.glVertex2f(barLeft + fillW, barY + 1.8f);
+            GL11.glVertex2f(barLeft, barY + 1.8f);
+            GL11.glEnd();
+            barY += 2.6f;
+        }
+
+        // Regular Fleet window vertical D-mod (orange/red) and S-mod (story green) pip bars at lower-right of ship box
+        float pipW = 2.8f;
+        float pipH = 6.5f;
+        float pipGapY = 1.6f;
+        float pipBaseY = Math.max(y + 18f, barY + 1.5f);
+        float rightColX = x + w - 3f - pipW;
+
+        if (numDMods > 0) {
+            int shownD = Math.min(5, numDMods);
+            float dr = dModCol.getRed() / 255f;
+            float dg = dModCol.getGreen() / 255f;
+            float db = dModCol.getBlue() / 255f;
+            for (int i = 0; i < shownD; i++) {
+                float py = pipBaseY + i * (pipH + pipGapY);
+                if (py + pipH > y + h - 14f) break;
+                GL11.glColor4f(0.02f, 0.03f, 0.05f, 0.88f * effAlpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(rightColX - 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py + pipH + 0.7f);
+                GL11.glVertex2f(rightColX - 0.7f, py + pipH + 0.7f);
+                GL11.glEnd();
+
+                GL11.glColor4f(dr, dg, db, 0.95f * effAlpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(rightColX, py);
+                GL11.glVertex2f(rightColX + pipW, py);
+                GL11.glVertex2f(rightColX + pipW, py + pipH);
+                GL11.glVertex2f(rightColX, py + pipH);
+                GL11.glEnd();
+            }
+            rightColX -= (pipW + 2.2f);
+        }
+
+        if (numSMods > 0) {
+            int shownS = Math.min(5, numSMods);
+            float sr = sModCol.getRed() / 255f;
+            float sg = sModCol.getGreen() / 255f;
+            float sb = sModCol.getBlue() / 255f;
+            for (int i = 0; i < shownS; i++) {
+                float py = pipBaseY + i * (pipH + pipGapY);
+                if (py + pipH > y + h - 14f) break;
+                GL11.glColor4f(0.02f, 0.03f, 0.05f, 0.88f * effAlpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(rightColX - 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py + pipH + 0.7f);
+                GL11.glVertex2f(rightColX - 0.7f, py + pipH + 0.7f);
+                GL11.glEnd();
+
+                GL11.glColor4f(sr, sg, sb, 0.95f * effAlpha);
+                GL11.glBegin(GL11.GL_QUADS);
+                GL11.glVertex2f(rightColX, py);
+                GL11.glVertex2f(rightColX + pipW, py);
+                GL11.glVertex2f(rightColX + pipW, py + pipH);
+                GL11.glVertex2f(rightColX, py + pipH);
+                GL11.glEnd();
+            }
+        }
+
+        GL11.glPopAttrib();
+    }
+
     private static void renderShipMemberSprite(
+            Map<String, CachedShipPreview> previewCache,
+            FleetMemberAPI member,
+            float centerX,
+            float centerY,
+            float maxW,
+            float maxH,
+            float alpha) {
+        if (member == null) return;
+        if (previewCache != null && tryRenderNativeShipPreview(previewCache, member, centerX, centerY, maxW, maxH, alpha)) {
+            return;
+        }
+        renderFallbackHullSprite(member, centerX, centerY, maxW, maxH, alpha);
+    }
+
+    private void renderDragGhostShipSprite(
+            FleetMemberAPI member,
+            float centerX,
+            float centerY,
+            float maxW,
+            float maxH,
+            float alpha) {
+        if (member == null) return;
+        try {
+            ClassLoader cl = member.getClass().getClassLoader();
+            if (NativeFleetMemberPreviewBridge.ensureInitialized(cl)
+                    && NativeFleetMemberPreviewBridge.fleetMemberClass.isInstance(member)) {
+                boolean disabledLook = member.isMothballed() || !safeCanBeDeployed(member);
+                int sig = computeMemberVisualSignature(member, disabledLook);
+                String mId = member.getId() != null ? member.getId() : "";
+                if (dragGhostPreview == null
+                        || !mId.equals(dragGhostPreview.memberId)
+                        || dragGhostPreview.stateSignature != sig
+                        || dragGhostPreview.previewInstance == null) {
+                    if (dragGhostPreview != null) {
+                        NativeFleetMemberPreviewBridge.safeCleanup(dragGhostPreview.previewInstance);
+                    }
+                    Object prv = NativeFleetMemberPreviewBridge.createConfiguredPreview(member, disabledLook);
+                    dragGhostPreview = new CachedShipPreview(mId, prv, sig);
+                }
+                Color tint = disabledLook ? SHIP_PREVIEW_TINT_DISABLED : SHIP_PREVIEW_TINT_NORMAL;
+                NativeFleetMemberPreviewBridge.renderHandle.invokeExact(
+                        dragGhostPreview.previewInstance,
+                        centerX - maxW * 0.5f,
+                        centerY - maxH * 0.5f,
+                        maxW,
+                        maxH,
+                        Math.max(0f, Math.min(1f, alpha)),
+                        tint,
+                        false);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        renderFallbackHullSprite(member, centerX, centerY, maxW, maxH, alpha);
+    }
+
+    private static boolean tryRenderNativeShipPreview(
+            Map<String, CachedShipPreview> previewCache,
+            FleetMemberAPI member,
+            float centerX,
+            float centerY,
+            float maxW,
+            float maxH,
+            float alpha) {
+        if (maxW <= 2f || maxH <= 2f || alpha <= 0.001f) return true;
+        try {
+            ClassLoader cl = member.getClass().getClassLoader();
+            if (!NativeFleetMemberPreviewBridge.ensureInitialized(cl)
+                    || !NativeFleetMemberPreviewBridge.fleetMemberClass.isInstance(member)) {
+                return false;
+            }
+            boolean disabledLook = member.isMothballed() || !safeCanBeDeployed(member);
+            int sig = computeMemberVisualSignature(member, disabledLook);
+            String key = (member.getId() != null && !member.getId().isEmpty())
+                    ? member.getId()
+                    : String.valueOf(System.identityHashCode(member));
+            CachedShipPreview cached = previewCache.get(key);
+            if (cached == null || cached.previewInstance == null || cached.stateSignature != sig) {
+                if (cached != null) {
+                    NativeFleetMemberPreviewBridge.safeCleanup(cached.previewInstance);
+                }
+                Object prv = NativeFleetMemberPreviewBridge.createConfiguredPreview(member, disabledLook);
+                cached = new CachedShipPreview(key, prv, sig);
+                previewCache.put(key, cached);
+            }
+            Color tint = disabledLook ? SHIP_PREVIEW_TINT_DISABLED : SHIP_PREVIEW_TINT_NORMAL;
+            NativeFleetMemberPreviewBridge.renderHandle.invokeExact(
+                    cached.previewInstance,
+                    centerX - maxW * 0.5f,
+                    centerY - maxH * 0.5f,
+                    maxW,
+                    maxH,
+                    Math.max(0f, Math.min(1f, alpha)),
+                    tint,
+                    false);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void renderFallbackHullSprite(
             FleetMemberAPI member,
             float centerX,
             float centerY,
@@ -1537,11 +2035,13 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
             Color oldColor = sprite.getColor();
             float oldAngle = sprite.getAngle();
+            boolean disabledLook = member.isMothballed() || !safeCanBeDeployed(member);
+            int rgb = disabledLook ? 130 : 255;
 
             sprite.setSize(drawW, drawH);
             sprite.setCenter(drawW * 0.5f, drawH * 0.5f);
             sprite.setAngle(0f);
-            sprite.setColor(new Color(255, 255, 255, Math.max(0, Math.min(255, Math.round(alpha * 255f)))));
+            sprite.setColor(new Color(rgb, rgb, rgb, Math.max(0, Math.min(255, Math.round(alpha * 255f)))));
             sprite.renderAtCenter(centerX, centerY);
 
             sprite.setSize(origW, origH);
@@ -1903,7 +2403,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         GL11.glEnd();
         GL11.glPopAttrib();
 
-        renderShipMemberSprite(m, mouseX, mouseY + 4f, ghostW - 14f, ghostH - 24f, 0.95f * alphaMult);
+        renderDragGhostShipSprite(m, mouseX, mouseY + 4f, ghostW - 10f, ghostH - 22f, 0.95f * alphaMult);
 
         String actionDesc;
         if (hoveredShipTile != null

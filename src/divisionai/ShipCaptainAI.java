@@ -1894,12 +1894,30 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                             stampCaptainMobilityVeto(engine, ship);
                         }
                     } else if (bowDotEnemy > 0.45f) {
-                        float projectedBurstSpd = Math.max(spd + 160f, maxSpd * 1.70f);
-                        float projectedStop = (projectedBurstSpd * projectedBurstSpd) / (2f * decel);
-                        float standoffFloor = Math.max(520f, div.standoffRange * 0.82f);
-                        if (eDist <= standoffFloor + projectedStop * 0.90f) {
-                            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
-                            stampCaptainMobilityVeto(engine, ship);
+                        boolean sysReady = (sys == null) || (sys.getCooldownRemaining() <= 0.05f && !sys.isOutOfAmmo());
+                        boolean chargeIntent = (div.currentIntent == DivisionIntentType.PRESS_HOME
+                                || div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                                || div.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE);
+                        if (sysReady && !(chargeIntent && ship.getFluxLevel() < 0.50f)) {
+                            // Spec 01 C2-INV-32: Calibrate Burn Drive overshoot veto by hull agility class so slow
+                            // armored capitals (45-95 su/s Onslaught/Legion/Enforcer) aren't falsely vetoed at
+                            // 1,500-2,600u at low flux, while fast cruisers retain full stopping-distance safety.
+                            boolean slowArmoredBurnHull = (maxSpd <= 95f);
+                            float projectedBurstSpd = slowArmoredBurnHull
+                                    ? Math.min(maxSpd + 145f, Math.max(spd + 115f, maxSpd * 2.15f))
+                                    : Math.max(spd + 160f, maxSpd * 1.70f);
+                            float projectedStop = (projectedBurstSpd * projectedBurstSpd) / (2f * decel);
+                            float standoffFloor = Math.max(520f, div.standoffRange * 0.82f);
+                            float stopPad = slowArmoredBurnHull
+                                    ? Math.min(520f, projectedStop * 0.42f)
+                                    : (projectedStop * 0.90f);
+                            boolean slowHullNeedsVeto = !slowArmoredBurnHull
+                                    || ship.getFluxLevel() >= 0.48f
+                                    || eDist <= standoffFloor * 1.04f;
+                            if (slowHullNeedsVeto && eDist <= standoffFloor + stopPad) {
+                                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                                stampCaptainMobilityVeto(engine, ship);
+                            }
                         }
                     }
                 }
@@ -2099,24 +2117,34 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float minHMult = (effBias <= 0.82f) ? 2.40f : (effBias <= 1.12f ? (standoffPosture ? 1.90f : 1.50f) : 1.15f);
         float maxAllowedCos = (effBias <= 0.82f) ? 0.25f : (effBias <= 1.12f ? (standoffPosture ? 0.12f : -0.10f) : -0.35f);
 
-        boolean severeCrossfirePocket = threatCount >= 2 && minPairCos < maxAllowedCos && effDanger >= 120f;
+        boolean severeCrossfirePocket = threatCount >= 2
+                && minPairCos < maxAllowedCos
+                && effDanger >= Math.max(180f, bufEhp * 0.12f)
+                && (divAliveCount <= 1
+                || minPairCos < -0.25f
+                || div.localForceRatio < 0.85f
+                || ship.getFluxLevel() >= 0.44f);
         boolean survivalHorizonViolated = (effDanger * minHMult * tEsc) > bufEhp
                 && (threatCount >= 2 || standoffPosture)
                 && div.localForceRatio < (effBias <= 1.12f ? 1.35f : 1.10f);
 
-        // Spec 01 C2-INV-26: Without multi-bearing crossfire (minPairCos >= 0.05, single forward shield sector),
-        // close-assault / strike hulls outside their own effective combat band must be allowed to close into gun
-        // range (1D real-damage survival is governed by Discipline 3b applySurvivalHorizonBreakOff).
+        // Spec 01 C2-INV-26: Without multi-bearing crossfire (minPairCos >= 0.08, single forward shield sector),
+        // fresh healthy warships (flux < 52%, hull >= 65%, even local force ratio) must NEVER trigger a frontal
+        // BACK_OFF veto merely upon entering their own gun range in a peer battle-line engagement.
         float ownCombatReach = BattlefieldFirepowerEvaluator.resolveShipOwnCombatReach(ship, div);
         float ownAllGunsBand = ownCombatReach * 0.82f;
         boolean hasMultiBearingCrossfire = threatCount >= 2 && minPairCos < 0.08f;
+        boolean shipPressuredForFrontalVeto = ship.getFluxLevel() >= 0.52f
+                || ship.getHullLevel() < 0.65f
+                || div.localForceRatio < 0.72f
+                || divAliveCount <= 1;
         boolean frontalOrCrossfireOvercommit = survivalHorizonViolated
                 && (hasMultiBearingCrossfire
-                || standoffPosture
-                || (nearestCurrentEnemyDist <= ownAllGunsBand && (!orderedCloseStrike || ship.getFluxLevel() >= 0.58f)));
+                || (standoffPosture && (ship.getFluxLevel() >= 0.42f || (nearestCurrentEnemyDist <= ownAllGunsBand * 0.82f && shipPressuredForFrontalVeto)))
+                || (nearestCurrentEnemyDist <= ownAllGunsBand && shipPressuredForFrontalVeto && (!orderedCloseStrike || ship.getFluxLevel() >= 0.58f)));
         boolean violatingStandoffDoNotPursue = standoffPosture
                 && flags.hasFlag(AIFlags.DO_NOT_PURSUE)
-                && minEnemyDist < div.standoffRange * 0.92f;
+                && minEnemyDist < div.standoffRange * ((ship.getFluxLevel() >= 0.42f) ? 0.88f : 0.62f);
 
         if (!severeCrossfirePocket && !frontalOrCrossfireOvercommit && !violatingStandoffDoNotPursue) {
             return;
@@ -2329,7 +2357,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             // exposing unshielded engines under RUN_QUICKLY + MOVEMENT_DEST; keep shields forward while backing out!
             flags.unsetFlag(AIFlags.RUN_QUICKLY);
             flags.unsetFlag(AIFlags.MOVEMENT_DEST);
-            if (ship.getFluxLevel() < 0.90f) {
+            if (ship.getFluxLevel() < 0.70f) {
                 flags.setFlag(AIFlags.KEEP_SHIELDS_ON, 0.35f);
             }
             if (st.hasAwayVector) {
@@ -2493,22 +2521,74 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
         boolean reliefReady = hasActiveIntactShield(ship)
                 && hasFreshReliefPartner(engine, ship, div, resolveFriendlyBattleGroup(ship));
-        float effectiveArmorMult = 1.0f;
-        if (reliefReady) {
-            hullRisk *= 0.45f;
-            effectiveArmorMult = 0.50f;
-            if (horizonMult < 1.50f && effBias <= 1.40f) {
-                horizonMult = Math.max(horizonMult, 1.45f);
+        // Anti-cascade guard: never let > 33% of a division simultaneously invoke early-relief buffer cuts!
+        if (reliefReady && div != null && div.members != null) {
+            int aliveDivCnt = 0;
+            int brkDivCnt = 0;
+            for (int i = 0, n = div.members.size(); i < n; i++) {
+                ShipAPI m = div.members.get(i);
+                if (m == null || !m.isAlive() || m.isHulk() || m.isRetreating()) continue;
+                aliveDivCnt++;
+                if (m != ship && isSurvivalBreakOffActive(m)) brkDivCnt++;
+            }
+            if (aliveDivCnt >= 2 && (brkDivCnt + 1) * 3 > aliveDivCnt) {
+                reliefReady = false;
             }
         }
-        float tDeath = computeSurvivalTimeToDeath(ship, st, hullRisk, effectiveArmorMult);
+        float effectiveArmorMult = 1.0f;
+        float currFluxLvl = (ship.getFluxTracker() != null) ? ship.getFluxLevel() : 0f;
+        float currHardLvl = (ship.getFluxTracker() != null && ship.getFluxTracker().getMaxFlux() > 1f)
+                ? (ship.getFluxTracker().getHardFlux() / ship.getFluxTracker().getMaxFlux())
+                : 0f;
+        if (reliefReady) {
+            // Spec 01 C2-INV-31: Scale early-relief buffer reduction smoothly by actual flux/hull load so fresh
+            // front-rank hulls below 42% flux and intact hull use their shield headroom instead of reversing on
+            // brief salvo spikes, while pressured (>= 42-64% flux) or battered (< 78% hull) ships cycle out cleanly.
+            float fluxPressure = Math.max(0f, Math.min(1f, (currFluxLvl - 0.42f) / 0.24f));
+            float hullPressure = Math.max(0f, Math.min(1f, (0.78f - hullLevel) / 0.28f));
+            float reliefPressure = Math.max(fluxPressure, hullPressure);
+            hullRisk *= (1.0f - 0.45f * reliefPressure);
+            effectiveArmorMult = 1.0f - 0.40f * reliefPressure;
+            if (reliefPressure >= 0.35f && horizonMult < 1.50f && effBias <= 1.40f) {
+                horizonMult = Math.max(horizonMult, 1.0f + 0.40f * reliefPressure);
+            }
+        }
+        boolean steadyIntactLowFluxShield = effBias >= 0.92f
+                && hasActiveIntactShield(ship)
+                && hullLevel >= 0.80f
+                && currFluxLvl < 0.42f
+                && currHardLvl < 0.28f
+                && st.emaDirectLoss < SURVIVAL_MIN_INTAKE_PER_SEC;
+        // Spec 01 C2-INV-32: Synchronized short-range AMB/Strike pack run — when >= 3 packmates are committing into the
+        // Strike zone together and this hull is still below 48% flux with >= 72% hull, credit multi-ship target splitting
+        // so the lead frigate completes its AMB burst instead of aborting 0.5s early at 30% flux!
+        if (div != null
+                && div.strikePackWaveActive
+                && div.zoneAbleMemberCount >= 3
+                && effBias >= 0.92f
+                && hullLevel >= 0.72f
+                && currFluxLvl < 0.48f) {
+            horizonMult *= 0.68f;
+        }
+        float tDeath = steadyIntactLowFluxShield
+                ? SURVIVAL_UNBOUNDED_SEC
+                : computeSurvivalTimeToDeath(ship, st, hullRisk, effectiveArmorMult);
         float tEscape = computeSurvivalTimeToEscape(ship, depth, SURVIVAL_AWAY_SCRATCH[0], SURVIVAL_AWAY_SCRATCH[1]);
+        // Cap effective disengage horizon at 14s so slow 25-45 speed capitals (Invictus, Onslaught, Legion, Astral)
+        // don't compute 30-50s theoretical escape times and latch permanent BACK_OFF on minor chip damage!
+        float effTEscape = Math.min(tEscape, 14.0f);
+        boolean slowShieldlessCapital = BattlefieldFirepowerEvaluator.isShieldlessArmorTank(ship)
+                && !ShipCapabilityProfile.hasTruePhaseCloak(ship)
+                && (ship.getHullSize() == ShipAPI.HullSize.CAPITAL_SHIP
+                        || ship.getHullSize() == ShipAPI.HullSize.CRUISER)
+                && ship.getMaxSpeed() < 60f;
         st.lastTimeToDeath = tDeath;
         st.lastTimeToEscape = tEscape;
         st.lastHorizonMult = horizonMult;
 
         if (!st.breakingOff) {
-            if (depth > 0f && tDeath < horizonMult * tEscape) {
+            boolean allowTrigger = !slowShieldlessCapital || hullLevel < 0.35f || tEscape <= 8.0f;
+            if (allowTrigger && depth > 0f && tDeath < horizonMult * effTEscape) {
                 st.breakingOff = true;
                 st.breakOffSince = now;
                 ShipCaptainAI inst = INSTALLED_CAPTAINS.get(ship);
@@ -2527,8 +2607,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float fluxLevel = ship.getFluxLevel();
         float hardFrac = (ft != null && ft.getMaxFlux() > 1f) ? ft.getHardFlux() / ft.getMaxFlux() : 0f;
         boolean clearAndCooling = depth <= 0f && fluxLevel < 0.45f;
-        boolean recovered = tDeath >= 2f * horizonMult * tEscape && fluxLevel < 0.50f && hardFrac < 0.35f;
-        if (clearAndCooling || recovered) {
+        boolean recovered = tDeath >= 2f * horizonMult * effTEscape && fluxLevel < 0.50f && hardFrac < 0.35f;
+        boolean cooledReadyToReengage = fluxLevel < 0.38f && hardFrac < 0.24f
+                && st.emaDirectLoss < SURVIVAL_MIN_INTAKE_PER_SEC
+                && ship.getHullLevel() >= 0.45f;
+        boolean slowArmorDreadnoughtHold = slowShieldlessCapital && ship.getHullLevel() >= 0.38f;
+        if (clearAndCooling || recovered || cooledReadyToReengage || slowArmorDreadnoughtHold) {
             st.breakingOff = false;
         }
     }
@@ -2557,10 +2641,18 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             return SURVIVAL_UNBOUNDED_SEC;
         }
         float buffer = st.lastArmorPool * Math.max(0.25f, armorWeight) + hullRisk * resolveCurrentHullHp(ship);
-        float netRise = Math.max(0f, st.emaNetFluxRise);
-        if (shieldCapable && netRise > 1f) {
+        // Only hostile shield hard-flux rise threatens overload at moderate flux — a ship firing its own weapons
+        // generates soft flux that halts the moment it eases off the trigger. Above 70% flux (or under direct
+        // armor/hull damage), include total net rise so imminent self-overload under fire still breaks off.
+        float hardRise = Math.max(0f, st.emaHardFluxRise);
+        float rawNetRise = Math.max(0f, st.emaNetFluxRise);
+        float fluxFrac = (ft != null && ft.getMaxFlux() > 1f) ? (ft.getCurrFlux() / ft.getMaxFlux()) : 0f;
+        float effectiveShieldRise = (fluxFrac >= 0.70f || directLoss >= SURVIVAL_MIN_INTAKE_PER_SEC)
+                ? Math.max(hardRise, rawNetRise)
+                : Math.min(rawNetRise, hardRise * 1.15f);
+        if (shieldCapable && effectiveShieldRise > 1f) {
             float headroom = Math.max(0f, ft.getMaxFlux() - ft.getCurrFlux());
-            float tOverload = headroom / netRise;
+            float tOverload = headroom / effectiveShieldRise;
             float lostBeforeOverload = directLoss * tOverload;
             if (lostBeforeOverload >= buffer) {
                 return buffer / Math.max(1f, directLoss);
@@ -2847,10 +2939,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float ty = SALVO_SCRATCH[3];
         float evadeSign = SALVO_SCRATCH[4];
 
-        // 1. Hard Vent Lockout: never drop shields to vent while >= 450 damage of missiles/torpedoes are < 2.75s out
+        // 1. Hard Vent Lockout: never drop shields to vent while >= 1100 damage of missiles/torpedoes are < 2.75s out
+        //    (below 84% flux; above 84% flux let ships vent cleanly once outside close gun range instead of overloading!)
         boolean hasActiveDefense = (ship.getShield() != null && ship.getShield().getType() != ShieldAPI.ShieldType.NONE)
                 || ShipCapabilityProfile.hasTruePhaseCloak(ship);
-        if (hasActiveDefense && inboundDmg >= 450f && ship.getFluxLevel() < 0.94f) {
+        if (hasActiveDefense && inboundDmg >= 1100f && ship.getFluxLevel() < 0.84f) {
             ship.blockCommandForOneFrame(ShipCommand.VENT_FLUX);
             stampCaptainVentVeto(engine, ship);
         }

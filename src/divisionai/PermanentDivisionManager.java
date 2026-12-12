@@ -64,6 +64,8 @@ public class PermanentDivisionManager {
     public static final int MAX_DIVISION_INTERVAL_UNITS = 2200;
     public static final int MIN_STANDOFF_RANGE_UNITS = 300;
     public static final int MAX_STANDOFF_RANGE_UNITS = 2400;
+    public static final int MIN_STRIKE_RANGE_UNITS = 350;
+    public static final int MAX_STRIKE_RANGE_UNITS = 1800;
     public static final int MIN_CARRIER_STANDOFF_RANGE_UNITS = 1000;
     public static final int MAX_CARRIER_STANDOFF_RANGE_UNITS = 5200;
     public static final int DEFAULT_CARRIER_STANDOFF_RANGE_UNITS = 3200;
@@ -94,6 +96,39 @@ public class PermanentDivisionManager {
         if (scale <= 1.15f) return MAX_STANDOFF_RANGE_UNITS;
         int scaled = Math.round((MAX_STANDOFF_RANGE_UNITS * scale) / 100f) * 100;
         return Math.max(MAX_STANDOFF_RANGE_UNITS, Math.min(16000, scaled));
+    }
+
+    public static int getEffectiveMaxStrikeRangeUnits() {
+        float scale = Math.max(
+                CombatPhysicsProfile.getGlobalWeaponRangeScale(),
+                CombatPhysicsProfile.getGlobalMissileRangeScale() * 0.85f);
+        if (scale <= 1.15f) return MAX_STRIKE_RANGE_UNITS;
+        int scaled = Math.round((MAX_STRIKE_RANGE_UNITS * scale) / 100f) * 100;
+        return Math.max(MAX_STRIKE_RANGE_UNITS, Math.min(12000, scaled));
+    }
+
+    public static int scaleVanillaStrikeRange(DoctrineDivisionType dt, int vanillaUnits) {
+        boolean isCarrier = dt != null && dt.isCarrierType();
+        boolean isMissile = dt != null && dt.primaryArchetype != null && dt.primaryArchetype.isMissileArchetype();
+        float mult = CombatPhysicsProfile.getGlobalStandoffMult(isCarrier, isMissile);
+        if (mult <= 1.01f) return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(MAX_STRIKE_RANGE_UNITS, vanillaUnits));
+        int scaled = Math.round((vanillaUnits * mult) / 50f) * 50;
+        return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(getEffectiveMaxStrikeRangeUnits(), scaled));
+    }
+
+    public static int getDefaultVanillaStrikeRangeUnits(DoctrineDivisionType dt) {
+        int baseStandoff = (dt != null && dt.defaultStandoffRangeUnits > 0) ? dt.defaultStandoffRangeUnits : 850;
+        boolean nimble = dt != null && dt.primaryArchetype != null
+                && (dt.primaryArchetype.isFrigateArchetype()
+                || dt.primaryArchetype.isDestroyerArchetype()
+                || dt.primaryArchetype.isPhaseArchetype()
+                || dt.primaryArchetype.isStrikeArchetype());
+        int raw = Math.round((baseStandoff * (nimble ? 0.72f : 0.78f)) / 25f) * 25;
+        return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(MAX_STRIKE_RANGE_UNITS, raw));
+    }
+
+    public static int getEffectiveDefaultStrikeRangeUnits(DoctrineDivisionType dt) {
+        return scaleVanillaStrikeRange(dt, getDefaultVanillaStrikeRangeUnits(dt));
     }
 
     public static int getEffectiveMaxCarrierStandoffRangeUnits() {
@@ -2090,49 +2125,49 @@ public class PermanentDivisionManager {
                 "Min Ships",
                 "Max Ships",
                 0,
-                4,
+                6,
                 DivisionArchetype.CRUISER_DIVISION),
         CAPITAL(
                 "Capital Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                2,
+                6,
                 DivisionArchetype.BATTLESHIP_DIVISION),
         DESTROYER(
                 "Destroyer Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                4,
+                6,
                 DivisionArchetype.DESTROYER_DIVISION),
         FRIGATE(
                 "Frigate Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                5,
+                6,
                 DivisionArchetype.FRIGATE_DIVISION),
         FREIGHTER(
                 "Freighter Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                4,
+                6,
                 DivisionArchetype.SERVICE_GROUP),
         TANKER(
                 "Tanker Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                4,
+                6,
                 DivisionArchetype.SERVICE_GROUP),
         TRANSPORT(
                 "Transport Hulls",
                 "Min Ships",
                 "Max Ships",
                 0,
-                4,
+                6,
                 DivisionArchetype.SERVICE_GROUP);
 
         public final String displayName;
@@ -2399,15 +2434,19 @@ public class PermanentDivisionManager {
             EngagementDiscipline discipline) {
         OtcAuthority auth = (authority != null) ? authority : OtcAuthority.COMMAND_BY_DIRECTION;
         OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
+        OperationalAnchor effectiveAnc = (anc == OperationalAnchor.OPEN_FLOTILLA
+                && discipline == EngagementDiscipline.CLOSE_SCREEN)
+                ? OperationalAnchor.CARRIER_SCREEN
+                : anc;
         if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
-            if (anc == OperationalAnchor.OPEN_FLOTILLA) {
-                return "Flotilla Fire Direction";
-            } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
+            if (effectiveAnc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
                 return "Space and Surface Fire Direction";
+            } else if (effectiveAnc == OperationalAnchor.OPEN_FLOTILLA) {
+                return "Flotilla Fire Direction";
             }
             return "Battle-Line Fire Direction";
         }
-        switch (anc) {
+        switch (effectiveAnc) {
             case OPEN_FLOTILLA:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
                     return "Coordinated Flotilla Attack";
@@ -2447,39 +2486,43 @@ public class PermanentDivisionManager {
             EngagementDiscipline discipline) {
         OtcAuthority auth = (authority != null) ? authority : OtcAuthority.COMMAND_BY_DIRECTION;
         OperationalAnchor anc = (anchor != null) ? anchor : OperationalAnchor.BATTLE_LINE;
+        OperationalAnchor effectiveAnc = (anc == OperationalAnchor.OPEN_FLOTILLA
+                && discipline == EngagementDiscipline.CLOSE_SCREEN)
+                ? OperationalAnchor.CARRIER_SCREEN
+                : anc;
         if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
-            if (anc == OperationalAnchor.OPEN_FLOTILLA) {
-                return "Divisions will maneuver on their own missions in dispersed packs. The OTC will coordinate target assignments and shift divisions slightly to keep friendly ships from blocking each other's line of fire.";
-            } else if (anc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
-                return "Carriers and surface divisions will maneuver independently according to their own missions. The OTC will coordinate space strikes and gun targets while keeping surface firing lanes clear.";
+            if (effectiveAnc == OperationalAnchor.CARRIER_SCREEN || arm == DecisiveArm.CARRIER_STRIKE) {
+                return "The OTC will apply no maneuver leashes, screen recalls, or reserve holds during the battle. The carriers and surface divisions will maneuver solely on their own missions, while the OTC will coordinate voidstrike and gun targets and shift blocked firing arcs by up to 18 degrees.";
+            } else if (effectiveAnc == OperationalAnchor.OPEN_FLOTILLA) {
+                return "The OTC will apply no maneuver leashes, reserve holds, or tactical vetoes to the fleet. The dispersed flotillas will hunt strictly on their own missions, while the OTC will distribute targets to prevent overkill and fan blocked divisions out by up to 18 degrees to keep their guns clear.";
             }
-            return "Divisions will hold their own combat ranges and execute their assigned missions independently. The OTC will distribute target assignments across the enemy line and keep friendly firing arcs clear.";
+            return "The OTC will apply no maneuver leashes, reserve holds, or setpiece marshals during the engagement. Each division will carry out its own mission independently, while the OTC will spread targets across the enemy line with overkill caps and shift blocked firing arcs by up to 18 degrees.";
         }
-        switch (anc) {
+        switch (effectiveAnc) {
             case OPEN_FLOTILLA:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "The OTC will divide the fleet into converging strike groups under direct orders. A heavily pressured group will kite the enemy line at gun range, while sister groups strike the enemy's exposed flank.";
+                    return "The OTC will pace the initial approach in dressed echelons and then split the surface divisions into two or three converging wolfpack cells under binding orders. The pressured cells will kite at gun range as lures while the unengaged cells will sweep around to strike the open flanks.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "The OTC will assign divisions to converging strike groups that maneuver freely once battle is joined. Pressured groups will give ground to draw the enemy in, while unengaged groups roll up the exposed flank.";
+                    return "Once the enemy fleet is spotted, the divisions will split into two or three converging wolfpack cells assigned across Battle Zone sectors. The pressured cells will trade space while the free cells will strike the open flanks, and the OTC will coordinate strike timing and relief rotations.";
                 } else {
-                    return "Divisions will hunt independently along converging crossfire bearings. The OTC will hold a reserve and order a withdrawal only if a division becomes isolated or caught in an enemy crossfire.";
+                    return "The flotillas will split into independent wolfpack cells that hunt on their own missions without a formation leash once battle begins. The OTC will share priority targets across the fleet, hold the reserves, and only step in with vetoes to stop crossfire pockets or outnumbered isolation.";
                 }
             case CARRIER_SCREEN:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "The carrier group will act as the Fleet Guide, keeping distance on the disengaged side of the battle while the OTC dresses surface warships in a tight protective screen between the carriers and the enemy.";
+                    return "The carrier group will act as the Fleet Guide and orbit back toward the safer flank while the OTC binds the surface divisions into a tight forward breakwater arc. The OTC will cap how far forward the screen can pursue and will synchronize the fleet's voidstrikes with the surface line.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "The carriers will maneuver to stay in the lee of the fighting line while the OTC positions surface divisions in a wide screening arc ahead of them to absorb enemy pressure during space strikes.";
+                    return "The carriers will orbit in the rear lee while the OTC assigns the surface divisions to forward breakwater and flank sectors around them. The division leaders will maneuver locally within their assigned sectors, while the OTC will coordinate voidstrike timing and rotate relief units forward.";
                 } else {
-                    return "Surface divisions will engage on their own initiative ahead of the carrier group. The OTC will recall any escort division that drifts too far off station and leaves the carriers exposed.";
+                    return "The carriers will orbit clear of the main fight while the surface divisions battle ahead on their own initiative without a formation leash. The OTC will coordinate fleet targets and reserves, and will issue screen vetoes to pull drifted escorts back whenever the carriers come under threat.";
                 }
             case BATTLE_LINE:
             default:
                 if (auth == OtcAuthority.POSITIVE_CONTROL) {
-                    return "The OTC will form a dressed battle line, holding one wing back at long range while concentrating fast divisions on the opposite wing to roll up the enemy's open flank.";
+                    return "The OTC will hold all divisions in dressed echelons, pacing the advance and synchronizing fleet setpieces from the flagship. When an open flank develops, the refused wing will hold at standoff range while the weighted wing will push forward to roll up the enemy line.";
                 } else if (auth == OtcAuthority.COMMAND_BY_DIRECTION) {
-                    return "The Main Effort will fix the enemy center in place, while the OTC directs wing divisions to concentrate against the enemy's weakest flank and rotates fresh divisions forward to relieve battered ones.";
+                    return "The Main Effort will fix the enemy center while the OTC assigns each division to an active Battle Zone sector and weights an oblique push against any open flank. The OTC will rotate fresh relief forces into pressured zones, while division leaders will maneuver locally inside their sectors.";
                 } else {
-                    return "Divisions will fight along the battle line under their own commanders' initiative. The OTC will commit the fleet reserve when needed and pull back any division that overextends into a crossfire pocket.";
+                    return "The OTC will place no formation leash on divisions once contact begins, so each squadron will fight along the line on its own mission using non-binding OTC targets. The OTC will hold the fleet reserves and will only issue keep-out vetoes to prevent crossfire pockets or deep isolation.";
                 }
         }
     }
@@ -2627,6 +2670,8 @@ public class PermanentDivisionManager {
         private final Map<DoctrineDivisionType, Integer> divisionIntervalByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, Integer> standoffRangeByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, Boolean> standoffMatchGunsByType = new LinkedHashMap<>();
+        private final Map<DoctrineDivisionType, Integer> strikeRangeByType = new LinkedHashMap<>();
+        private final Map<DoctrineDivisionType, Boolean> strikeMatchWeaponsByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, Float> stationKeepingByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, DivisionEngineTelegraph> engineTelegraphByType = new LinkedHashMap<>();
         private final Map<DoctrineDivisionType, DivisionMissionType> openingMissionByType = new LinkedHashMap<>();
@@ -2712,6 +2757,8 @@ public class PermanentDivisionManager {
                 divisionIntervalByType.put(dt, getEffectiveDefaultDivisionIntervalUnits(dt));
                 standoffRangeByType.put(dt, getEffectiveDefaultStandoffRangeUnits(dt));
                 standoffMatchGunsByType.put(dt, Boolean.TRUE);
+                strikeRangeByType.put(dt, getEffectiveDefaultStrikeRangeUnits(dt));
+                strikeMatchWeaponsByType.put(dt, Boolean.TRUE);
                 carrierStandoffRangeByType.put(dt, getEffectiveDefaultCarrierStandoffRangeUnits(dt));
                 carrierStandoffMatchFighterRangeByType.put(dt, Boolean.TRUE);
                 stationKeepingByType.put(dt, dt.defaultStationKeepingMult);
@@ -3104,13 +3151,6 @@ public class PermanentDivisionManager {
         }
 
         public static VoidstrikeSplitMode defaultVoidstrikeSplitModeFor(DoctrineDivisionType dt) {
-            if (dt == DoctrineDivisionType.FLEET_CARRIER
-                    || (dt != null && dt.isBattlecarrierType())
-                    || dt == DoctrineDivisionType.LIGHT_CARRIER
-                    || dt == DoctrineDivisionType.ESCORT_CARRIER
-                    || dt == DoctrineDivisionType.CARRIER_GROUP) {
-                return VoidstrikeSplitMode.SPLIT_TARGETS;
-            }
             return VoidstrikeSplitMode.UNIFIED;
         }
 
@@ -3489,6 +3529,35 @@ public class PermanentDivisionManager {
             standoffMatchGunsByType.put(dt, Boolean.FALSE);
         }
 
+        public int getStrikeRange(DoctrineDivisionType dt) {
+            if (dt == null) return getEffectiveDefaultStrikeRangeUnits(null);
+            Integer v = (strikeRangeByType != null) ? strikeRangeByType.get(dt) : null;
+            int raw = v != null ? v : getEffectiveDefaultStrikeRangeUnits(dt);
+            return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(getEffectiveMaxStrikeRangeUnits(), raw));
+        }
+
+        public boolean isStrikeMatchWeapons(DoctrineDivisionType dt) {
+            if (dt == null) return true;
+            return strikeMatchWeaponsByType == null || !Boolean.FALSE.equals(strikeMatchWeaponsByType.get(dt));
+        }
+
+        public void setStrikeMatchWeapons(DoctrineDivisionType dt, boolean matchWeapons) {
+            if (dt == null) return;
+            strikeMatchWeaponsByType.put(dt, Boolean.valueOf(matchWeapons));
+        }
+
+        public void setStrikeRangeBaselinePreservingMode(DoctrineDivisionType dt, int units) {
+            if (dt == null) return;
+            int clamped = Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(getEffectiveMaxStrikeRangeUnits(), units));
+            strikeRangeByType.put(dt, clamped);
+        }
+
+        public void setStrikeRange(DoctrineDivisionType dt, int units) {
+            if (dt == null) return;
+            setStrikeRangeBaselinePreservingMode(dt, units);
+            strikeMatchWeaponsByType.put(dt, Boolean.FALSE);
+        }
+
         public int getCarrierStandoffRange(DoctrineDivisionType dt) {
             if (dt == null) return getEffectiveDefaultCarrierStandoffRangeUnits(null);
             Integer v = (carrierStandoffRangeByType != null) ? carrierStandoffRangeByType.get(dt) : null;
@@ -3803,6 +3872,18 @@ public class PermanentDivisionManager {
                 } else if (stObj instanceof Number) {
                     cfg.setStandoffMatchGuns(dt, false);
                 }
+                Object srObj = map.get("strike_range_" + dt.name());
+                if (srObj instanceof Number) {
+                    int srVal = ((Number) srObj).intValue();
+                    if (CombatPhysicsProfile.isGlobalScaledEnvironment() && srVal == getDefaultVanillaStrikeRangeUnits(dt)) {
+                        srVal = getEffectiveDefaultStrikeRangeUnits(dt);
+                    }
+                    cfg.setStrikeRangeBaselinePreservingMode(dt, srVal);
+                }
+                Object srMatchObj = map.get("strike_match_weapons_" + dt.name());
+                if (srMatchObj instanceof Boolean) {
+                    cfg.setStrikeMatchWeapons(dt, ((Boolean) srMatchObj).booleanValue());
+                }
                 Object cvStObj = map.get("carrier_standoff_" + dt.name());
                 if (cvStObj instanceof Number) {
                     int cvStVal = ((Number) cvStObj).intValue();
@@ -3986,6 +4067,8 @@ public class PermanentDivisionManager {
             serialized.put("inter_spacing_" + dt.name(), cfg.getDivisionInterval(dt));
             serialized.put("standoff_" + dt.name(), cfg.getStandoffRange(dt));
             serialized.put("standoff_match_guns_" + dt.name(), Boolean.valueOf(cfg.isStandoffMatchGuns(dt)));
+            serialized.put("strike_range_" + dt.name(), cfg.getStrikeRange(dt));
+            serialized.put("strike_match_weapons_" + dt.name(), Boolean.valueOf(cfg.isStrikeMatchWeapons(dt)));
             serialized.put("carrier_standoff_" + dt.name(), cfg.getCarrierStandoffRange(dt));
             serialized.put("carrier_standoff_match_fighters_" + dt.name(), Boolean.valueOf(cfg.isCarrierStandoffMatchFighterRange(dt)));
             serialized.put("leash_" + dt.name(), cfg.getStationKeepingMult(dt));
@@ -4094,6 +4177,20 @@ public class PermanentDivisionManager {
         if (dt == null) return;
         FleetDoctrineConfig cfg = getFleetDoctrine();
         cfg.setStandoffMatchGuns(dt, matchGuns);
+        saveFleetDoctrine(cfg);
+    }
+
+    public static void updateDivisionTypeStrikeRange(DoctrineDivisionType dt, int newStrikeUnits) {
+        if (dt == null) return;
+        FleetDoctrineConfig cfg = getFleetDoctrine();
+        cfg.setStrikeRange(dt, newStrikeUnits);
+        saveFleetDoctrine(cfg);
+    }
+
+    public static void updateDivisionTypeStrikeMatchWeapons(DoctrineDivisionType dt, boolean matchWeapons) {
+        if (dt == null) return;
+        FleetDoctrineConfig cfg = getFleetDoctrine();
+        cfg.setStrikeMatchWeapons(dt, matchWeapons);
         saveFleetDoctrine(cfg);
     }
 
@@ -4683,6 +4780,10 @@ public class PermanentDivisionManager {
         public boolean customStandoffManual = false;
         /** Spec 01 C2-INV-11: True when this division explicitly overrides Fleet Doctrine with dynamic per-division Match Guns. */
         public boolean customStandoffMatchGuns = false;
+        /** Spec 01 C2-INV-31: Per-division Strike Range override (null = inherit from Fleet Doctrine). */
+        public Integer customStrikeRange = null;
+        public boolean customStrikeManual = false;
+        public boolean customStrikeMatchWeapons = false;
         /** Spec 02 SC-INV-05: Per-division Carrier Standoff Range override (null = inherit from Fleet Doctrine). */
         public Integer customCarrierStandoffRange = null;
         public boolean customCarrierStandoffManual = false;
@@ -5193,6 +5294,160 @@ public class PermanentDivisionManager {
             }
         }
         return cfg != null ? cfg.getStandoffRange(dt) : getEffectiveDefaultStandoffRangeUnits(dt);
+    }
+
+    public static boolean isEffectiveStrikeMatchWeapons(
+            PermanentDivisionSpec spec,
+            FleetDoctrineConfig cfg) {
+        if (spec != null && !spec.customStrikeMatchWeapons
+                && spec.customStrikeRange != null
+                && spec.customStrikeManual) {
+            return false;
+        }
+        if (spec != null && spec.customStrikeMatchWeapons) {
+            return true;
+        }
+        DoctrineDivisionType dt = DoctrineDivisionType.forArchetype(spec != null ? spec.archetype : null);
+        return cfg == null || cfg.isStrikeMatchWeapons(dt);
+    }
+
+    public static int resolveEffectiveStrikeRange(PermanentDivisionSpec spec, FleetDoctrineConfig cfg) {
+        CampaignFleetAPI fleet = null;
+        try {
+            SectorAPI sector = Global.getSector();
+            if (sector != null) {
+                fleet = sector.getPlayerFleet();
+            }
+        } catch (Throwable ignored) {
+        }
+        return resolveEffectiveStrikeRange(spec, cfg, fleet);
+    }
+
+    public static int resolveEffectiveStrikeRange(
+            PermanentDivisionSpec spec,
+            FleetDoctrineConfig cfg,
+            CampaignFleetAPI fleet) {
+        int effStandoff = resolveEffectiveStandoffRange(spec, cfg, fleet);
+        if (spec != null && !spec.customStrikeMatchWeapons && spec.customStrikeRange != null) {
+            int manualCeil = Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(getEffectiveMaxStrikeRangeUnits(), effStandoff));
+            return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(manualCeil, spec.customStrikeRange));
+        }
+        DoctrineDivisionType dt = DoctrineDivisionType.forArchetype(spec != null ? spec.archetype : null);
+        boolean matchWeapons = isEffectiveStrikeMatchWeapons(spec, cfg);
+        if (matchWeapons && spec != null && fleet != null && !spec.memberIds.isEmpty()) {
+            int strikeWep = computeDivisionMatchedStrikeRange(spec, fleet);
+            if (strikeWep > 0) {
+                int autoCeil = Math.max(MIN_STRIKE_RANGE_UNITS, Math.round((effStandoff * 0.90f) / 25f) * 25);
+                return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(autoCeil, strikeWep));
+            }
+        }
+        int docStrike = (cfg != null) ? cfg.getStrikeRange(dt) : getEffectiveDefaultStrikeRangeUnits(dt);
+        int docCeil = Math.max(MIN_STRIKE_RANGE_UNITS,
+                matchWeapons ? (Math.round((effStandoff * 0.90f) / 25f) * 25) : effStandoff);
+        return Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(docCeil, docStrike));
+    }
+
+    /**
+     * Spec 01 C2-INV-31: Computes "Match Weapons" Strike Range for a campaign division from constituent
+     * short-horizon strike / torpedo / close-brawl mounts (matching {@link ShipCapabilityProfile#strikeWeaponRange}
+     * in combat), honoring ship range bonuses and Safety Overrides floors.
+     */
+    public static int computeDivisionMatchedStrikeRange(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+        if (spec == null || fleet == null || spec.memberIds.isEmpty()) return 0;
+        List<FleetMemberAPI> members = getMembersInDivision(spec, fleet);
+        return computeDivisionMatchedStrikeRangeFromMembers(spec, members);
+    }
+
+    public static int computeDivisionMatchedStrikeRangeFromMembers(
+            PermanentDivisionSpec spec,
+            List<FleetMemberAPI> members) {
+        if (members == null || members.isEmpty()) return 0;
+        float wScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+        List<Float> shipStrikes = new ArrayList<>(members.size());
+        boolean anySo = false;
+        for (FleetMemberAPI m : members) {
+            if (m == null) continue;
+            ShipVariantAPI variant = m.getVariant();
+            if (variant == null) continue;
+            boolean shipSo = variant.hasHullMod("safetyoverrides");
+            if (shipSo) anySo = true;
+
+            List<float[]> closeStrikeWeights = new ArrayList<>();
+            float closeStrikeSum = 0f;
+            List<float[]> directGunWeights = new ArrayList<>();
+            float directGunSum = 0f;
+            float nonPdOp = 0f;
+            float strikeSum = 0f;
+
+            for (String slotId : variant.getFittedWeaponSlots()) {
+                if (slotId == null) continue;
+                WeaponSpecAPI wSpec = variant.getWeaponSpec(slotId);
+                if (wSpec == null) continue;
+                Set<AIHints> hints = wSpec.getAIHints();
+                boolean pdOnly = hints != null && (hints.contains(AIHints.PD_ONLY)
+                        || (hints.contains(AIHints.PD) && !hints.contains(AIHints.ANTI_FTR) && wSpec.getMaxRange() <= 550f));
+                if (pdOnly) continue;
+                boolean isStrikeHint = hints != null && hints.contains(AIHints.STRIKE);
+                boolean hasAnyPdHint = hints != null && (hints.contains(AIHints.PD) || hints.contains(AIHints.PD_ALSO));
+                float baseRange = wSpec.getMaxRange();
+                if (baseRange <= 150f) continue;
+
+                float effectiveRange = baseRange;
+                WeaponType wt = wSpec.getType();
+                if (m.getStats() != null) {
+                    if (wt == WeaponType.BALLISTIC) {
+                        effectiveRange = m.getStats().getBallisticWeaponRangeBonus().computeEffective(baseRange);
+                    } else if (wt == WeaponType.ENERGY) {
+                        effectiveRange = m.getStats().getEnergyWeaponRangeBonus().computeEffective(baseRange);
+                    } else if (wt == WeaponType.MISSILE) {
+                        effectiveRange = m.getStats().getMissileWeaponRangeBonus().computeEffective(baseRange);
+                    }
+                    if (wSpec.isBeam()) {
+                        effectiveRange = m.getStats().getBeamWeaponRangeBonus().computeEffective(effectiveRange);
+                    }
+                }
+                effectiveRange = applyShipWeaponRangeThreshold(m.getStats(), variant, wt, effectiveRange);
+                float opWt = resolveWeaponOpWeightForStandoff(wSpec);
+                nonPdOp += opWt;
+                if (isStrikeHint || wt == WeaponType.MISSILE) {
+                    strikeSum += opWt * (isStrikeHint ? (wt == WeaponType.MISSILE ? 1.35f : 1.0f) : 0.85f);
+                }
+                if (wt != WeaponType.MISSILE && !hasAnyPdHint) {
+                    directGunWeights.add(new float[]{effectiveRange, opWt});
+                    directGunSum += opWt;
+                }
+                boolean isCloseTorp = (wt == WeaponType.MISSILE) && effectiveRange <= 1350f * wScale;
+                boolean isDirectStrike = (wt != WeaponType.MISSILE)
+                        && (isStrikeHint || (!hasAnyPdHint && effectiveRange <= 680f * wScale));
+                if (isCloseTorp || isDirectStrike) {
+                    float sw = opWt * (isStrikeHint ? 1.35f : 1.0f);
+                    closeStrikeWeights.add(new float[]{effectiveRange, sw});
+                    closeStrikeSum += sw;
+                }
+            }
+            float minShipFloor = (shipSo ? 450f : 360f) * wScale;
+            float bearingGun = !directGunWeights.isEmpty()
+                    ? computeOpWeightedRangePercentile(directGunWeights, directGunSum, MATCH_GUNS_BEARING_PERCENTILE)
+                    : 0f;
+            float shipStrike = 0f;
+            if (!closeStrikeWeights.isEmpty() && closeStrikeSum >= Math.max(1.5f, nonPdOp * 0.16f)) {
+                float chosenStrike = computeOpWeightedRangePercentile(closeStrikeWeights, closeStrikeSum, 0.50f);
+                float gunCeil = (bearingGun > 250f) ? (bearingGun * 0.92f) : (chosenStrike * 0.92f);
+                shipStrike = Math.max(minShipFloor, Math.min(gunCeil, chosenStrike * 0.92f));
+            } else if (bearingGun > 250f) {
+                boolean nimble = m.isFrigate() || m.isDestroyer() || m.isPhaseShip() || strikeSum >= 2.5f;
+                shipStrike = Math.max(minShipFloor, bearingGun * (nimble ? 0.76f : 0.84f));
+            }
+            if (shipStrike > 150f) {
+                shipStrikes.add(Float.valueOf(shipStrike));
+            }
+        }
+        if (shipStrikes.isEmpty()) return 0;
+        Collections.sort(shipStrikes);
+        int idx = Math.min(shipStrikes.size() - 1, Math.max(0, (int) ((shipStrikes.size() - 1) * 0.40f)));
+        int rounded = Math.round(shipStrikes.get(idx).floatValue() / 25f) * 25;
+        int minFloor = Math.round(((anySo ? 450f : (float) MIN_STRIKE_RANGE_UNITS) * wScale) / 25f) * 25;
+        return Math.max(minFloor, Math.min(getEffectiveMaxStrikeRangeUnits(), rounded));
     }
 
     public static boolean isEffectiveCarrierStandoffMatchFighterRange(
@@ -6130,6 +6385,30 @@ public class PermanentDivisionManager {
                                 Math.min(getEffectiveMaxCarrierStandoffRangeUnits(), carrierStandoff))
                         : null;
                 spec.customCarrierStandoffManual = (carrierStandoff != null);
+            }
+        });
+    }
+
+    public static void autoSetDivisionStrikeRange(String divisionId) {
+        mutatePlayerDivisionSpec(divisionId, new DivisionSpecMutator() {
+            @Override
+            public void mutate(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+                spec.customStrikeMatchWeapons = true;
+                spec.customStrikeRange = null;
+                spec.customStrikeManual = false;
+            }
+        });
+    }
+
+    public static void updateDivisionStrikeRange(String divisionId, final Integer strikeRangeUnits) {
+        mutatePlayerDivisionSpec(divisionId, new DivisionSpecMutator() {
+            @Override
+            public void mutate(PermanentDivisionSpec spec, CampaignFleetAPI fleet) {
+                spec.customStrikeMatchWeapons = false;
+                spec.customStrikeRange = (strikeRangeUnits != null)
+                        ? Math.max(MIN_STRIKE_RANGE_UNITS, Math.min(getEffectiveMaxStrikeRangeUnits(), strikeRangeUnits))
+                        : null;
+                spec.customStrikeManual = (strikeRangeUnits != null);
             }
         });
     }
@@ -7632,6 +7911,9 @@ public class PermanentDivisionManager {
         copy.customStandoffRange = spec.customStandoffRange;
         copy.customStandoffManual = spec.customStandoffManual;
         copy.customStandoffMatchGuns = spec.customStandoffMatchGuns;
+        copy.customStrikeRange = spec.customStrikeRange;
+        copy.customStrikeManual = spec.customStrikeManual;
+        copy.customStrikeMatchWeapons = spec.customStrikeMatchWeapons;
         copy.customCarrierStandoffRange = spec.customCarrierStandoffRange;
         copy.customCarrierStandoffManual = spec.customCarrierStandoffManual;
         copy.customCarrierStandoffMatchFighterRange = spec.customCarrierStandoffMatchFighterRange;
@@ -8073,6 +8355,49 @@ public class PermanentDivisionManager {
         return fallback;
     }
 
+    /**
+     * Resolves and clamps a division's close-in Strike engagement band range (`strikeRange`) relative to its
+     * `standoffRange` (`Engage` band) and constituent `strikeWeaponRange` profiles so Strike always sits cleanly
+     * inside the Engage envelope while honoring weapon-range scaling and Safety Overrides floors.
+     */
+    public static float clampDivisionStrikeRangeToStandoff(DivisionState div) {
+        if (div == null) return 520f;
+        float wScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+        boolean anySo = false;
+        float bestStrike = 0f;
+        if (div.profiles != null && !div.profiles.isEmpty()) {
+            List<Float> sList = new ArrayList<>(div.profiles.size());
+            for (int i = 0, n = div.profiles.size(); i < n; i++) {
+                ShipCapabilityProfile p = div.profiles.get(i);
+                if (p == null) continue;
+                if (p.hasSafetyOverrides) anySo = true;
+                if (p.strikeWeaponRange > 150f) sList.add(Float.valueOf(p.strikeWeaponRange));
+            }
+            if (!sList.isEmpty()) {
+                Collections.sort(sList);
+                int idx = Math.min(sList.size() - 1, Math.max(0, (int) ((sList.size() - 1) * 0.40f)));
+                bestStrike = sList.get(idx).floatValue();
+            }
+        }
+        if (bestStrike <= 150f) {
+            float ref = (div.avgEngageRange > 250f) ? div.avgEngageRange : div.standoffRange;
+            boolean nimble = div.archetype != null
+                    && (div.archetype.isFrigateArchetype()
+                    || div.archetype.isDestroyerArchetype()
+                    || div.archetype.isPhaseArchetype()
+                    || div.archetype.isStrikeArchetype());
+            bestStrike = ref * (nimble ? 0.76f : 0.84f);
+        }
+        boolean shortRangeAmbOrStrike = (div.standoffRange > 150f && div.standoffRange <= 560f * wScale)
+                || (bestStrike > 150f && bestStrike < 400f * wScale && (div.archetype != null && div.archetype.isStrikeArchetype()));
+        float minFloor = (anySo ? (shortRangeAmbOrStrike ? 310f : 450f) : (shortRangeAmbOrStrike ? 260f : 360f)) * wScale;
+        float standoffCap = (div.standoffRange > 200f)
+                ? (div.standoffRange * (shortRangeAmbOrStrike ? 0.82f : 0.90f))
+                : (420f * wScale);
+        float maxCeil = Math.max(minFloor, standoffCap);
+        return Math.max(minFloor, Math.min(maxCeil, bestStrike));
+    }
+
     public static void applyDoctrineModifiersToCombatDivision(DivisionState div, PermanentDivisionSpec spec) {
         applyDoctrineModifiersToCombatDivision(div, spec, getFleetDoctrine());
     }
@@ -8167,6 +8492,31 @@ public class PermanentDivisionManager {
         div.hasExplicitCustomStandoff = lockExplicitStandoff;
         div.standoffRange = adaptDoctrinalStandoffToLiveEnvelope(
                 div, dt, rawConfiguredStandoff, lockExplicitStandoff);
+
+        // Spec 01 C2-INV-31: Strike Range (Match Weapons vs explicit manual division or fixed doctrine Strike Range)
+        boolean hasExplicitManualDivStrike = optionalSpec != null
+                && !optionalSpec.customStrikeMatchWeapons
+                && optionalSpec.customStrikeRange != null
+                && optionalSpec.customStrikeManual;
+        boolean useMatchStrikeWeapons = !hasExplicitManualDivStrike
+                && ((optionalSpec != null && optionalSpec.customStrikeMatchWeapons)
+                || ((optionalSpec == null || (optionalSpec.customStrikeRange == null && !optionalSpec.customStrikeMatchWeapons))
+                        && cfg.isStrikeMatchWeapons(dt)));
+        boolean isExplicitFixedDoctrineStrike = !hasExplicitManualDivStrike
+                && !useMatchStrikeWeapons
+                && !cfg.isStrikeMatchWeapons(dt);
+        div.hasExplicitCustomStrikeRange = hasExplicitManualDivStrike || isExplicitFixedDoctrineStrike;
+        if (useMatchStrikeWeapons) {
+            div.strikeRange = clampDivisionStrikeRangeToStandoff(div);
+        } else {
+            float cfgStrike = hasExplicitManualDivStrike
+                    ? optionalSpec.customStrikeRange.intValue()
+                    : cfg.getStrikeRange(dt);
+            float wScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+            float minFloor = MIN_STRIKE_RANGE_UNITS * wScale;
+            float maxCeil = Math.max(minFloor, div.standoffRange);
+            div.strikeRange = Math.max(minFloor, Math.min(maxCeil, cfgStrike));
+        }
 
         // Spec 02 SC-INV-05: Carrier Standoff Range ("Match Fighter Range" = 80% OP-weighted LPC max range, or explicit override)
         boolean hasExplicitManualDivCarrierStandoff = optionalSpec != null
@@ -8667,6 +9017,402 @@ public class PermanentDivisionManager {
                     if (s > bestB) bestB = s;
                 }
                 // Keep flagship division at index 0, otherwise larger/heavier homogeneous divisions first
+                boolean aFlag = bestA >= 5000f;
+                boolean bFlag = bestB >= 5000f;
+                if (aFlag != bFlag) return aFlag ? -1 : 1;
+                if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
+                return Float.compare(bestB, bestA);
+            }
+        });
+        return chunks;
+    }
+
+    private static long mixDivisionSizeSeed(long s) {
+        s += 0x9E3779B97F4A7C15L;
+        s = (s ^ (s >>> 30)) * 0xBF58476D1CE4E5B9L;
+        s = (s ^ (s >>> 27)) * 0x94D049BB133111EBL;
+        return s ^ (s >>> 31);
+    }
+
+    private static boolean canPartitionIntoRange(int total, int minT, int maxT) {
+        if (total == 0) return true;
+        if (total < minT) return false;
+        int minChunks = (total + maxT - 1) / maxT;
+        int maxChunks = total / minT;
+        return minChunks <= maxChunks;
+    }
+
+    private static int weightForDivisionTargetSize(int sz) {
+        switch (sz) {
+            case 3:  return 28;
+            case 4:  return 34;
+            case 5:  return 22;
+            case 6:  return 16;
+            case 7:  return 10;
+            case 8:  return 8;
+            default: return 12;
+        }
+    }
+
+    /**
+     * Deterministically rolls a single preferred division target size in {@code [minTarget..maxTarget]}
+     * (Domain-heritage standard: 3-6 ships per division) for reinforcement top-ups.
+     */
+    public static int rollRandomizedDivisionTargetCap(int minTarget, int maxTarget, long seed) {
+        int maxT = Math.max(1, Math.min(MAX_DIVISION_SIZE, maxTarget));
+        int minT = Math.max(1, Math.min(minTarget, maxT));
+        if (minT >= maxT) return maxT;
+        int totalW = 0;
+        for (int k = minT; k <= maxT; k++) {
+            totalW += weightForDivisionTargetSize(k);
+        }
+        long mixed = mixDivisionSizeSeed(seed);
+        int roll = (int) (Math.abs(mixed % Math.max(1, totalW)));
+        int acc = 0;
+        for (int k = minT; k <= maxT; k++) {
+            acc += weightForDivisionTargetSize(k);
+            if (roll < acc) return k;
+        }
+        return maxT;
+    }
+
+    /**
+     * Partitions {@code totalShips} into randomized division sizes in {@code [minTarget..maxTarget]} (typically 3-6)
+     * using an exact O(1) feasibility check so multi-ship pools never leave stranded 1-2 ship tails when a valid
+     * partition exists. Deterministic for a given {@code seed}.
+     */
+    public static List<Integer> planRandomizedDivisionSizes(
+            int totalShips,
+            int minTarget,
+            int maxTarget,
+            long seed) {
+        List<Integer> sizes = new ArrayList<>();
+        if (totalShips <= 0) return sizes;
+        int maxT = Math.max(1, Math.min(MAX_DIVISION_SIZE, maxTarget));
+        int minT = Math.max(1, Math.min(minTarget, maxT));
+        if (totalShips <= minT) {
+            sizes.add(totalShips);
+            return sizes;
+        }
+        if (!canPartitionIntoRange(totalShips, minT, maxT)) {
+            int rem = totalShips;
+            while (rem > 0) {
+                int take = Math.min(maxT, rem);
+                sizes.add(take);
+                rem -= take;
+            }
+            return sizes;
+        }
+
+        long state = seed;
+        int rem = totalShips;
+        int[] validChoices = new int[MAX_DIVISION_SIZE + 1];
+        int[] validWeights = new int[MAX_DIVISION_SIZE + 1];
+        while (rem > 0) {
+            int nChoices = 0;
+            int totalW = 0;
+            int hi = Math.min(maxT, rem);
+            for (int k = minT; k <= hi; k++) {
+                if (canPartitionIntoRange(rem - k, minT, maxT)) {
+                    int w = weightForDivisionTargetSize(k);
+                    validChoices[nChoices] = k;
+                    validWeights[nChoices] = w;
+                    totalW += w;
+                    nChoices++;
+                }
+            }
+            if (nChoices == 0) {
+                int take = Math.min(maxT, rem);
+                sizes.add(take);
+                rem -= take;
+                continue;
+            }
+            state = mixDivisionSizeSeed(state + rem * 1315423911L);
+            int roll = (int) (Math.abs(state % Math.max(1, totalW)));
+            int picked = validChoices[0];
+            int acc = 0;
+            for (int i = 0; i < nChoices; i++) {
+                acc += validWeights[i];
+                if (roll < acc) {
+                    picked = validChoices[i];
+                    break;
+                }
+            }
+            sizes.add(picked);
+            rem -= picked;
+        }
+        return sizes;
+    }
+
+    /**
+     * Domain-heritage randomized division packer: preserves same-hull-family cohesion and distributes officers/flagships
+     * first, while varying division sizes organically across {@code [minTargetPerDiv..maxTargetPerDiv]} (typically 3-6)
+     * without leaving unnecessary 1-2 ship tail fragments.
+     */
+    public static List<List<FleetMemberAPI>> distributePoolWithCommandersFirstRandomized(
+            List<FleetMemberAPI> pool,
+            int minTargetPerDiv,
+            int maxTargetPerDiv,
+            long seed) {
+        List<List<FleetMemberAPI>> chunks = new ArrayList<>();
+        if (pool == null || pool.isEmpty()) return chunks;
+        int maxT = Math.max(1, Math.min(MAX_DIVISION_SIZE, maxTargetPerDiv));
+        int minT = Math.max(1, Math.min(minTargetPerDiv, maxT));
+        if (maxT <= 2 || minT >= maxT) {
+            return distributePoolWithCommandersFirst(pool, maxT);
+        }
+
+        // 1. Group ships by canonical hull family so same-kind hulls stay together
+        Map<String, List<FleetMemberAPI>> byFamily = new LinkedHashMap<>();
+        for (FleetMemberAPI m : pool) {
+            if (m == null) continue;
+            String fam = resolveCanonicalHullFamilyKey(m);
+            List<FleetMemberAPI> grp = byFamily.get(fam);
+            if (grp == null) {
+                grp = new ArrayList<>();
+                byFamily.put(fam, grp);
+            }
+            grp.add(m);
+        }
+        if (byFamily.isEmpty()) return chunks;
+
+        final Map<String, Float> maxDpByFamily = new HashMap<>();
+        final Map<String, Float> maxFlagScoreByFamily = new HashMap<>();
+        for (Map.Entry<String, List<FleetMemberAPI>> e : byFamily.entrySet()) {
+            String fam = e.getKey();
+            List<FleetMemberAPI> grp = e.getValue();
+            sortSameFamilyMembersForPacking(grp);
+            float maxDp = 0f;
+            float maxFs = -1f;
+            for (FleetMemberAPI m : grp) {
+                float mCap = ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
+                if (mCap > maxDp) maxDp = mCap;
+                float fs = computeFlagshipCandidateScore(m, false);
+                if (fs > maxFs) maxFs = fs;
+            }
+            maxDpByFamily.put(fam, maxDp);
+            maxFlagScoreByFamily.put(fam, maxFs);
+        }
+
+        List<String> sortedFamilies = new ArrayList<>(byFamily.keySet());
+        Collections.sort(sortedFamilies, new Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                int sA = byFamily.get(a).size();
+                int sB = byFamily.get(b).size();
+                if (sA != sB) return Integer.compare(sB, sA);
+                int dpCmp = Float.compare(maxDpByFamily.get(b), maxDpByFamily.get(a));
+                if (dpCmp != 0) return dpCmp;
+                int fsCmp = Float.compare(maxFlagScoreByFamily.get(b), maxFlagScoreByFamily.get(a));
+                if (fsCmp != 0) return fsCmp;
+                return a.compareTo(b);
+            }
+        });
+
+        List<List<FleetMemberAPI>> finalizedDivs = new ArrayList<>();
+        List<List<FleetMemberAPI>> smallGroups = new ArrayList<>();
+        long state = seed;
+
+        for (String fam : sortedFamilies) {
+            List<FleetMemberAPI> grp = byFamily.get(fam);
+            state = mixDivisionSizeSeed(state ^ ((long) fam.hashCode() * 2654435761L));
+            if (grp.size() >= minT) {
+                List<Integer> sliceSizes = planRandomizedDivisionSizes(grp.size(), minT, maxT, state);
+                if (sliceSizes.size() == 1) {
+                    finalizedDivs.add(new ArrayList<>(grp));
+                } else {
+                    List<FleetMemberAPI> leaders = new ArrayList<>();
+                    List<FleetMemberAPI> nonLeaders = new ArrayList<>();
+                    for (FleetMemberAPI m : grp) {
+                        if (m.isFlagship() || (m.getCaptain() != null && !m.getCaptain().isDefault())) {
+                            leaders.add(m);
+                        } else {
+                            nonLeaders.add(m);
+                        }
+                    }
+                    List<List<FleetMemberAPI>> slices = new ArrayList<>(sliceSizes.size());
+                    for (int k = 0; k < sliceSizes.size(); k++) {
+                        slices.add(new ArrayList<FleetMemberAPI>(sliceSizes.get(k)));
+                    }
+                    int lIdx = 0;
+                    for (int k = 0; k < slices.size() && lIdx < leaders.size(); k++) {
+                        if (slices.get(k).size() < sliceSizes.get(k)) {
+                            slices.get(k).add(leaders.get(lIdx++));
+                        }
+                    }
+                    List<FleetMemberAPI> poolRest = new ArrayList<>();
+                    while (lIdx < leaders.size()) {
+                        poolRest.add(leaders.get(lIdx++));
+                    }
+                    poolRest.addAll(nonLeaders);
+                    int rIdx = 0;
+                    for (int k = 0; k < slices.size(); k++) {
+                        List<FleetMemberAPI> sl = slices.get(k);
+                        int target = sliceSizes.get(k);
+                        while (sl.size() < target && rIdx < poolRest.size()) {
+                            sl.add(poolRest.get(rIdx++));
+                        }
+                        if (!sl.isEmpty()) {
+                            finalizedDivs.add(sl);
+                        }
+                    }
+                }
+            } else {
+                smallGroups.add(new ArrayList<>(grp));
+            }
+        }
+
+        // 2. Pack smaller (< minT) hull-family groups together into randomized [minT..maxT] bins
+        if (!smallGroups.isEmpty()) {
+            Collections.sort(smallGroups, new Comparator<List<FleetMemberAPI>>() {
+                @Override
+                public int compare(List<FleetMemberAPI> a, List<FleetMemberAPI> b) {
+                    if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
+                    float fsA = computeFlagshipCandidateScore(a.get(0), false);
+                    float fsB = computeFlagshipCandidateScore(b.get(0), false);
+                    int fsCmp = Float.compare(fsB, fsA);
+                    if (fsCmp != 0) return fsCmp;
+                    return resolveCanonicalHullFamilyKey(a.get(0)).compareTo(resolveCanonicalHullFamilyKey(b.get(0)));
+                }
+            });
+
+            int smallTotal = 0;
+            for (List<FleetMemberAPI> sg : smallGroups) smallTotal += sg.size();
+
+            if (smallTotal < minT && !finalizedDivs.isEmpty()) {
+                // Absorb 1-2 leftover hulls into an existing division with spare room <= maxT
+                List<FleetMemberAPI> allSmall = new ArrayList<>(smallTotal);
+                for (List<FleetMemberAPI> sg : smallGroups) allSmall.addAll(sg);
+                for (FleetMemberAPI m : allSmall) {
+                    List<FleetMemberAPI> bestHost = null;
+                    int bestSize = Integer.MAX_VALUE;
+                    for (List<FleetMemberAPI> div : finalizedDivs) {
+                        if (div.size() < maxT && div.size() < bestSize) {
+                            bestSize = div.size();
+                            bestHost = div;
+                        }
+                    }
+                    if (bestHost != null) {
+                        bestHost.add(m);
+                    } else {
+                        List<FleetMemberAPI> fallbackBin = new ArrayList<>();
+                        fallbackBin.add(m);
+                        finalizedDivs.add(fallbackBin);
+                    }
+                }
+            } else {
+                List<Integer> binTargets = planRandomizedDivisionSizes(smallTotal, minT, maxT, mixDivisionSizeSeed(state + 7919L));
+                List<List<FleetMemberAPI>> packedBins = new ArrayList<>(binTargets.size());
+                for (int k = 0; k < binTargets.size(); k++) {
+                    packedBins.add(new ArrayList<FleetMemberAPI>(binTargets.get(k)));
+                }
+                // Try placing whole small hull-family clusters intact into bins with matching remaining capacity first
+                List<FleetMemberAPI> overflow = new ArrayList<>();
+                for (List<FleetMemberAPI> sg : smallGroups) {
+                    int bestBinIdx = -1;
+                    int bestSlack = Integer.MAX_VALUE;
+                    for (int b = 0; b < packedBins.size(); b++) {
+                        int slack = binTargets.get(b) - (packedBins.get(b).size() + sg.size());
+                        if (slack >= 0 && slack < bestSlack) {
+                            bestSlack = slack;
+                            bestBinIdx = b;
+                        }
+                    }
+                    if (bestBinIdx >= 0) {
+                        packedBins.get(bestBinIdx).addAll(sg);
+                    } else {
+                        overflow.addAll(sg);
+                    }
+                }
+                for (FleetMemberAPI m : overflow) {
+                    int bestBinIdx = -1;
+                    int bestSlack = -1;
+                    for (int b = 0; b < packedBins.size(); b++) {
+                        int slack = binTargets.get(b) - packedBins.get(b).size();
+                        if (slack > bestSlack) {
+                            bestSlack = slack;
+                            bestBinIdx = b;
+                        }
+                    }
+                    if (bestBinIdx >= 0 && bestSlack > 0) {
+                        packedBins.get(bestBinIdx).add(m);
+                    } else {
+                        boolean placed = false;
+                        for (List<FleetMemberAPI> bin : packedBins) {
+                            if (bin.size() < maxT) {
+                                bin.add(m);
+                                placed = true;
+                                break;
+                            }
+                        }
+                        if (!placed) {
+                            List<FleetMemberAPI> extra = new ArrayList<>();
+                            extra.add(m);
+                            packedBins.add(extra);
+                        }
+                    }
+                }
+                for (List<FleetMemberAPI> bin : packedBins) {
+                    if (!bin.isEmpty()) {
+                        finalizedDivs.add(bin);
+                    }
+                }
+            }
+        }
+
+        // 3. Final anti-splinter rebalance: if any division ended up < minT while another division can absorb or share
+        for (int i = finalizedDivs.size() - 1; i >= 0; i--) {
+            List<FleetMemberAPI> small = finalizedDivs.get(i);
+            if (small.size() >= minT || finalizedDivs.size() <= 1) continue;
+            // Option A: merge completely into an existing division with space <= maxT
+            List<FleetMemberAPI> mergeHost = null;
+            int bestHostSize = Integer.MAX_VALUE;
+            for (int j = 0; j < finalizedDivs.size(); j++) {
+                if (j == i) continue;
+                List<FleetMemberAPI> cand = finalizedDivs.get(j);
+                if (cand.size() + small.size() <= maxT && cand.size() < bestHostSize) {
+                    bestHostSize = cand.size();
+                    mergeHost = cand;
+                }
+            }
+            if (mergeHost != null) {
+                mergeHost.addAll(small);
+                finalizedDivs.remove(i);
+                continue;
+            }
+            // Option B: borrow non-flagship hulls from larger (> minT) divisions until small reaches minT
+            while (small.size() < minT) {
+                List<FleetMemberAPI> donor = null;
+                int maxSz = minT;
+                for (int j = 0; j < finalizedDivs.size(); j++) {
+                    if (j == i) continue;
+                    List<FleetMemberAPI> cand = finalizedDivs.get(j);
+                    if (cand.size() > maxSz) {
+                        maxSz = cand.size();
+                        donor = cand;
+                    }
+                }
+                if (donor == null) break;
+                small.add(donor.remove(donor.size() - 1));
+            }
+        }
+
+        chunks.addAll(finalizedDivs);
+
+        // Order divisions so Fleet Flagship's division comes first, then larger/heavier divisions
+        Collections.sort(chunks, new Comparator<List<FleetMemberAPI>>() {
+            @Override
+            public int compare(List<FleetMemberAPI> a, List<FleetMemberAPI> b) {
+                float bestA = -1f;
+                for (FleetMemberAPI m : a) {
+                    float s = computeFlagshipCandidateScore(m, false);
+                    if (s > bestA) bestA = s;
+                }
+                float bestB = -1f;
+                for (FleetMemberAPI m : b) {
+                    float s = computeFlagshipCandidateScore(m, false);
+                    if (s > bestB) bestB = s;
+                }
                 boolean aFlag = bestA >= 5000f;
                 boolean bFlag = bestB >= 5000f;
                 if (aFlag != bFlag) return aFlag ? -1 : 1;
@@ -9353,6 +10099,9 @@ public class PermanentDivisionManager {
         Object cStandoff = map.get("customLineStandoff");
         Object cStandoffManual = map.get("customLineStandoffManual");
         Object cStandoffMatchGuns = map.get("customLineStandoffMatchGuns");
+        Object cStrike = map.get("customStrikeRange");
+        Object cStrikeManual = map.get("customStrikeManual");
+        Object cStrikeMatchWeapons = map.get("customStrikeMatchWeapons");
         Object cCvStandoff = map.get("customCarrierStandoff");
         Object cCvStandoffManual = map.get("customCarrierStandoffManual");
         Object cCvStandoffMatchFighters = map.get("customCarrierStandoffMatchFighters");
@@ -9402,6 +10151,9 @@ public class PermanentDivisionManager {
         if (cStandoff instanceof Number) spec.customStandoffRange = ((Number) cStandoff).intValue();
         spec.customStandoffManual = Boolean.TRUE.equals(cStandoffManual);
         spec.customStandoffMatchGuns = Boolean.TRUE.equals(cStandoffMatchGuns);
+        if (cStrike instanceof Number) spec.customStrikeRange = ((Number) cStrike).intValue();
+        spec.customStrikeManual = Boolean.TRUE.equals(cStrikeManual);
+        spec.customStrikeMatchWeapons = Boolean.TRUE.equals(cStrikeMatchWeapons);
         if (cCvStandoff instanceof Number) spec.customCarrierStandoffRange = ((Number) cCvStandoff).intValue();
         spec.customCarrierStandoffManual = Boolean.TRUE.equals(cCvStandoffManual);
         spec.customCarrierStandoffMatchFighterRange = Boolean.TRUE.equals(cCvStandoffMatchFighters);
@@ -9533,6 +10285,14 @@ public class PermanentDivisionManager {
             map.put("customLineStandoff", spec.customStandoffRange);
             if (spec.customStandoffManual) {
                 map.put("customLineStandoffManual", Boolean.TRUE);
+            }
+        }
+        if (spec.customStrikeMatchWeapons) {
+            map.put("customStrikeMatchWeapons", Boolean.TRUE);
+        } else if (spec.customStrikeRange != null) {
+            map.put("customStrikeRange", spec.customStrikeRange);
+            if (spec.customStrikeManual) {
+                map.put("customStrikeManual", Boolean.TRUE);
             }
         }
         if (spec.customCarrierStandoffMatchFighterRange) {
