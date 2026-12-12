@@ -163,7 +163,9 @@ public class OtcAI {
         int otcCmdDivCount = 0;
 
         for (DivisionState div : battleGroup.divisions) {
-            if (!battleGroup.isPassiveOpposingView || (div.id != null && div.id.startsWith("unassigned_"))) {
+            boolean isPassiveContactCluster = div.id != null
+                    && (div.id.startsWith("unassigned_") || div.id.contains("_contact_"));
+            if (!battleGroup.isPassiveOpposingView || isPassiveContactCluster) {
                 updateSingleDivisionTelemetry(engine, battleGroup, div);
             }
             if (!div.isUnableDivision && !div.getAliveMembers().isEmpty()) {
@@ -1060,15 +1062,24 @@ public class OtcAI {
         float sumW = 0f;
         boolean anyHeavyOrLineInForwardHemisphere = false;
 
+        boolean anyOrganizedEnemyVisible = false;
         if (enemyGroup != null) {
             List<DivisionState> effEnemies = getEffectiveEnemyDivisions(engine, enemyGroup);
+            for (int i = 0, n = effEnemies.size(); i < n; i++) {
+                DivisionState ed = effEnemies.get(i);
+                if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
+                if ((ed.id == null || !ed.id.startsWith("unassigned_")) && ed.divisionNumber < 90) {
+                    anyOrganizedEnemyVisible = true;
+                    break;
+                }
+            }
             for (int i = 0, n = effEnemies.size(); i < n; i++) {
                 DivisionState ed = effEnemies.get(i);
                 if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
                 Vector2f ep = getVisibleCentroidForSide(engine, myGroup.side, ed);
                 if (ep == null) continue;
                 float baseTsf = Math.max(1f, getVisibleTsfPowerForSide(engine, myGroup.side, ed) * Math.max(0.28f, ed.combatThreatWeight));
-                boolean isUnassignedStraggler = ed.id != null && ed.id.startsWith("unassigned_");
+                boolean isUnassignedStraggler = anyOrganizedEnemyVisible && ed.id != null && ed.id.startsWith("unassigned_");
                 boolean isLightSkirmisher = ed.archetype != null
                         && (ed.archetype.isFrigateArchetype()
                                 || (ed.archetype.isDestroyerArchetype() && ed.currentIntent == DivisionModel.DivisionIntentType.WORK_FLANK));
@@ -1089,7 +1100,7 @@ public class OtcAI {
         if (prim != null && prim.isCombatEffective() && isDivisionVisibleToSide(engine, myGroup.side, prim)) {
             Vector2f pp = getVisibleCentroidForSide(engine, myGroup.side, prim);
             if (pp != null) {
-                boolean primStraggler = prim.id != null && prim.id.startsWith("unassigned_");
+                boolean primStraggler = anyOrganizedEnemyVisible && prim.id != null && prim.id.startsWith("unassigned_");
                 boolean primLight = prim.archetype != null
                         && (prim.archetype.isFrigateArchetype() || prim.archetype.isDestroyerArchetype());
                 if (sumW <= 0.5f) {
@@ -1285,10 +1296,19 @@ public class OtcAI {
         if (myGroup.mainBodyContactDeveloped && enemyGroup != null) {
             float rScaleEch = CombatPhysicsProfile.getWeaponRangeScale(engine);
             List<DivisionState> effEnemies = getEffectiveEnemyDivisions(engine, enemyGroup);
+            boolean anyOrganizedForClamp = false;
             for (int i = 0, n = effEnemies.size(); i < n; i++) {
                 DivisionState ed = effEnemies.get(i);
                 if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
-                if (ed.id != null && ed.id.startsWith("unassigned_")) continue;
+                if ((ed.id == null || !ed.id.startsWith("unassigned_")) && ed.divisionNumber < 90) {
+                    anyOrganizedForClamp = true;
+                    break;
+                }
+            }
+            for (int i = 0, n = effEnemies.size(); i < n; i++) {
+                DivisionState ed = effEnemies.get(i);
+                if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
+                if (anyOrganizedForClamp && ed.id != null && ed.id.startsWith("unassigned_")) continue;
                 if (ed.archetype != null && (ed.archetype.isFrigateArchetype() || ed.archetype.isDestroyerArchetype())) continue;
                 float eTsf = getVisibleTsfPowerForSide(engine, myGroup.side, ed);
                 if (eTsf < 18f) continue;
@@ -4940,24 +4960,28 @@ public class OtcAI {
 
         // 3. CRUSHED-WING OBLIQUE (Linear Warfare under Positive Control / Command by Direction against multi-sector enemy lines)
         int organizedVisibleEnemyDivs = 0;
+        int substantialVisibleContactClusters = 0;
         if (enemyGroup != null) {
             for (int i = 0, n = enemyGroup.divisions.size(); i < n; i++) {
                 DivisionState ed = enemyGroup.divisions.get(i);
-                if (ed == null || !ed.isCombatEffective()) continue;
-                if (ed.divisionNumber >= 90
-                        || (ed.id != null && (ed.id.startsWith("unassigned_") || ed.id.startsWith("indep_")))) {
-                    continue;
-                }
-                if (isDivisionVisibleToSide(engine, myGroup.side, ed)) {
+                if (ed == null || !ed.isCombatEffective() || !isDivisionVisibleToSide(engine, myGroup.side, ed)) continue;
+                boolean isContactCluster = ed.divisionNumber >= 90
+                        || (ed.id != null && (ed.id.startsWith("unassigned_") || ed.id.startsWith("indep_")));
+                if (!isContactCluster) {
                     organizedVisibleEnemyDivs++;
+                } else if (ed.getAliveMembers().size() >= 2 || getVisibleTsfPowerForSide(engine, myGroup.side, ed) >= 16f) {
+                    substantialVisibleContactClusters++;
                 }
             }
         }
+        int effectiveEnemySectors = (organizedVisibleEnemyDivs > 0)
+                ? organizedVisibleEnemyDivs
+                : substantialVisibleContactClusters;
         boolean eligibleForObliqueCrush = myGroup.operationalAnchor == PermanentDivisionManager.OperationalAnchor.BATTLE_LINE
                 && (auth == PermanentDivisionManager.OtcAuthority.POSITIVE_CONTROL
                         || auth == PermanentDivisionManager.OtcAuthority.COMMAND_BY_DIRECTION)
                 && myGroup.mainBodyContactDeveloped
-                && organizedVisibleEnemyDivs >= 2
+                && effectiveEnemySectors >= 2
                 && ((auth == PermanentDivisionManager.OtcAuthority.POSITIVE_CONTROL && surfCount >= 3) || surfCount >= 4);
         if (eligibleForObliqueCrush) {
             DivisionModel.OtcBattleZone zPort = myGroup.battleZones[DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR.ordinal()];
@@ -7542,20 +7566,27 @@ public class OtcAI {
             }
             Vector2f visPos = getVisibleCentroidForSide(engine, myGroup.side, eDiv);
             float visFp = getVisibleTsfPowerForSide(engine, myGroup.side, eDiv);
-            float effectiveThreatFp = Math.max(5f, visFp * eDiv.combatThreatWeight);
+            boolean isServiceGroup = eDiv.archetype == DivisionArchetype.SERVICE_GROUP;
+            // Wounded enemy warships project lower live TSFC yet remain dangerous until destroyed — keep a kill-finish floor
+            // based on surviving hulls so divisions stay on battered combat targets and finish them off instead of switching!
+            float woundedFinishFloor = isServiceGroup ? 0f : eDiv.getAliveMembers().size() * 10f * eDiv.combatThreatWeight;
+            float effectiveThreatFp = Math.max(5f, Math.max(visFp * eDiv.combatThreatWeight, woundedFinishFloor));
             float rScaleOverkill = CombatPhysicsProfile.getWeaponRangeScale(engine);
             float distToCog = myGroup.hasEnemyCenterOfGravity ? DivisionUiWidgets.distance(visPos, myGroup.enemyCenterOfGravity) : 0f;
             boolean isPeripheralFlankPack = (distToCog > 2000f * rScaleOverkill && effectiveThreatFp < 26f)
                     || eDiv.combatThreatWeight <= 0.58f
-                    || eDiv.archetype == DivisionArchetype.SERVICE_GROUP;
+                    || isServiceGroup;
             if (visibleAbleEnemyCount <= 1) {
                 eDiv.overkillCapTsf = 999f;
-            } else if (isPeripheralFlankPack) {
-                // Stray flank pack or armed freighters: 1 light/medium division (~15-22 FP) is already 100% sufficient!
+            } else if (isServiceGroup) {
+                // Keep civilian/service freighter packs tightly capped so combat divisions never pile onto stray logistics ships
                 eDiv.overkillCapTsf = Math.max(14f, effectiveThreatFp * 1.35f);
+            } else if (isPeripheralFlankPack) {
+                // 50% less overkill-averse: allow decisive local concentration to finish combat peripheral packs quickly
+                eDiv.overkillCapTsf = Math.max(21f, effectiveThreatFp * 2.02f);
             } else {
-                float mult = (eDiv == myGroup.primaryThreatEnemyDivision) ? 2.15f : 1.55f;
-                eDiv.overkillCapTsf = Math.max(22f, effectiveThreatFp * mult);
+                float mult = (eDiv == myGroup.primaryThreatEnemyDivision) ? 3.22f : 2.32f;
+                eDiv.overkillCapTsf = Math.max(33f, effectiveThreatFp * mult);
             }
         }
 
@@ -7847,7 +7878,7 @@ public class OtcAI {
                 }
             }
             float overkillPrimaryPenalty = (otherUnderCapExists && nonMainCommittedFp >= eDiv.overkillCapTsf)
-                    ? -1600f
+                    ? -800f
                     : 0f;
 
             // Item D (Independent Ship Disposition Alignment):
@@ -7911,12 +7942,13 @@ public class OtcAI {
                     || (eDiv.id != null && eDiv.id.equals(myGroup.primaryThreatEnemyDivision.id)));
             boolean inGeneralChasePhase = myGroup.currentPhase == BattlePhase.GENERAL_CHASE;
             boolean eIsHeavyLine = eDiv.archetype != null && eDiv.archetype.isHeavyLineArchetype();
-            float steadyPrimaryStickiness = isUnassignedContact ? 195f : (eIsHeavyLine ? 480f : 380f);
+            boolean isTransientUnassigned = isUnassignedContact && anyOrganizedCombatEnemy;
+            float steadyPrimaryStickiness = isTransientUnassigned ? 195f : (eIsHeavyLine ? 480f : 380f);
             float incumbentBonus = (isCurrentPrimary
                     && overkillPrimaryPenalty == 0f
                     && (unablePenalty == 0f || (inGeneralChasePhase && !anyAbleVisibleEnemy))
                     && feignPenalty == 0f)
-                    ? (inGeneralChasePhase ? (isUnassignedContact ? 340f : 520f) : steadyPrimaryStickiness)
+                    ? (inGeneralChasePhase ? (isTransientUnassigned ? 340f : 520f) : steadyPrimaryStickiness)
                     : 0f;
 
             float lightSpeedThreshold = CombatPhysicsProfile.scaleVanillaSpeedThreshold(engine, 130f);

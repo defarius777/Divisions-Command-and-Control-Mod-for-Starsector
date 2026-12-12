@@ -3583,8 +3583,8 @@ public class BattlefieldFirepowerEvaluator {
         boolean inKillZoneCordon = div.crossfireCordonIndex >= 0.45f && div.localEnemyStrength >= 10f;
         boolean fixingMission = div.isDesignatedMainEffort
                 || div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX;
-        float enterReliefFlux = fixingMission ? 0.65f : 0.60f;
-        float enterReliefHardFlux = fixingMission ? 0.48f : 0.43f;
+        float enterReliefFlux = fixingMission ? 0.70f : 0.66f;
+        float enterReliefHardFlux = fixingMission ? 0.56f : 0.52f;
         float exitReliefFlux = 0.26f;
 
         int effectiveLineShips = 0;
@@ -3616,10 +3616,11 @@ public class BattlefieldFirepowerEvaluator {
             enterReliefFlux = Math.max(enterReliefFlux, 0.72f);
             enterReliefHardFlux = Math.max(enterReliefHardFlux, 0.60f);
         } else if (freshFrontCandidates >= 1 && effectiveLineShips >= 3) {
-            // Spec 01 C2-INV-30: When healthy fresh sisters are ready to cycle into the front rank, rotate fluxed or
-            // battered ships back to RELIEF_SAFE earlier rather than letting them soak 70-95% flux while fresh hulls watch!
-            enterReliefFlux = Math.max(0.50f, enterReliefFlux - 0.06f);
-            enterReliefHardFlux = Math.max(0.35f, enterReliefHardFlux - 0.06f);
+            // Spec 01 C2-INV-30: Rotate fluxed/battered ships back to RELIEF_SAFE earlier when fresh sisters wait,
+            // while keeping healthy (hull>=60%) warships above BasicShipAI's 0.45 safe-vent floor so 100%-HP cruisers
+            // aren't exiled into non-venting BACK_OFF at 37% hard flux!
+            enterReliefFlux = Math.max(0.58f, enterReliefFlux - 0.06f);
+            enterReliefHardFlux = Math.max(0.47f, enterReliefHardFlux - 0.05f);
         }
 
         float avgShipMaxAnvil = div.maxAnvilDurability > 1f
@@ -3704,11 +3705,19 @@ public class BattlefieldFirepowerEvaluator {
                         + (m.getLocation().y - div.centroid.y) * div.formationHeadingY;
             }
             if (prevState == ShipRankState.RELIEF_SAFE) {
-                boolean stillRecovering = ovlOrVent
+                boolean stuckBelowVentFloorInSafe = zone == TacticalZoneType.SAFE_ZONE
+                        && !ovlOrVent
+                        && !captainBreakingOff
+                        && !magReloading
+                        && !crippledOrExhausted
+                        && !phaseHull
+                        && effectiveStressFlux < 0.46f;
+                boolean stillRecovering = !stuckBelowVentFloorInSafe
+                        && (ovlOrVent
                         || captainBreakingOff
                         || effectiveStressFlux >= exitReliefFlux
                         || magReloading
-                        || (crippledOrExhausted && flux >= 0.18f);
+                        || (crippledOrExhausted && flux >= 0.18f));
                 if (stillRecovering) {
                     nextState = ShipRankState.RELIEF_SAFE;
                 } else {

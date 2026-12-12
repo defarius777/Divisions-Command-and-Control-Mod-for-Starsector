@@ -51,6 +51,7 @@ public class ShipCapabilityProfile {
     public final boolean isCarrier;
     public final boolean isBattlecarrier;
     public final boolean isDedicatedCarrier;
+    public final int largeMissileCount;
     public final boolean isPhase;
     public final boolean isCivilian;
     public final boolean isCombatFreighter;
@@ -465,6 +466,7 @@ public class ShipCapabilityProfile {
             this.strikeWeaponRange = Math.max(minStrikeFloor, fallbackBase * mult);
         }
 
+        this.largeMissileCount = largeMissileCount;
         boolean isHeadlessMockMissileShip = (weapons != null && weapons.size() <= 2 && strikeSum >= 3.0f);
         this.hasHeavyMissileLoadout = isHeavyMissileHullLoadout(
                 this.hullSize,
@@ -539,14 +541,24 @@ public class ShipCapabilityProfile {
                     return TacticalTag.STRIKE_CAPITAL;
                 }
                 return TacticalTag.BATTLE_LINE_CAPITAL;
-            case CRUISER:
-                if (hasHeavyMissileLoadout) {
+            case CRUISER: {
+                boolean fastAssaultCruiserGuns = baseMaxSpeed >= 78f
+                        && !hasMissileAutoforge
+                        && !isPrimaryMissileBoat
+                        && largeMissileCount == 0
+                        && mainBatteryBearingRange > 100f
+                        && mainBatteryBearingRange <= 860f;
+                boolean isStrikeCruiser = isFastStrikeCruiserHull(
+                        baseMaxSpeed, desgLower, closeBrawlWeight, longRangeWeight, hasSafetyOverrides)
+                        || fastAssaultCruiserGuns;
+                if (hasHeavyMissileLoadout && !fastAssaultCruiserGuns) {
                     return TacticalTag.MISSILE_CRUISER;
                 }
-                if (isFastStrikeCruiserHull(baseMaxSpeed, desgLower, closeBrawlWeight, longRangeWeight, hasSafetyOverrides)) {
+                if (isStrikeCruiser) {
                     return TacticalTag.STRIKE_CRUISER;
                 }
                 return TacticalTag.LINE_CRUISER;
+            }
             case DESTROYER:
                 if (hasHeavyMissileLoadout) {
                     return TacticalTag.MISSILE_DESTROYER;

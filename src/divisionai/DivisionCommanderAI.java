@@ -554,7 +554,8 @@ public class DivisionCommanderAI {
             return;
         }
 
-        // 3. 1/2 Ahead: controlled line maneuver, kiting, standoff engagement zone (bleeds momentum before overshoot!)
+        // 3. 1/2 Ahead: controlled line maneuver, kiting, standoff engagement zone (bleeds momentum right before weapon range,
+        //    WITHOUT killing Zero-Flux Speed Boost 700-1400u outside weapon reach during the opening approach!)
         if ((intent == DivisionIntentType.FORM_LINE_AND_FIX
                         && !enemyActivelyKitingAway
                         && distToEnemy <= effStandoff * 2.05f)
@@ -566,11 +567,13 @@ public class DivisionCommanderAI {
                         && div.setpieceStage == 1)
                 || (isCarrierStandoff && distToEnemy <= effStandoff * 1.60f)
                 || ((intent == DivisionIntentType.CLOSE_AND_ENGAGE
-                        || intent == DivisionIntentType.TOT_MISSILE_STRIKE
-                        || intent == DivisionIntentType.HARASSING_MISSILE_ATTACK
-                        || intent == DivisionIntentType.TOT_ALPHA_STRIKE
                         || intent == DivisionIntentType.REINFORCE_DIVISION)
-                        && distToEnemy <= effStandoff * 1.42f
+                        && distToEnemy <= effStandoff * ((div.archetype != null && div.archetype.isMissileArchetype()) ? 1.05f : 1.42f)
+                        && (!isLightFrigate || effStandoff >= 1450f))
+                || ((intent == DivisionIntentType.TOT_MISSILE_STRIKE
+                        || intent == DivisionIntentType.HARASSING_MISSILE_ATTACK
+                        || intent == DivisionIntentType.TOT_ALPHA_STRIKE)
+                        && distToEnemy <= effStandoff * 1.05f
                         && (!isLightFrigate || effStandoff >= 1450f))
                 || (intent == DivisionIntentType.WORK_FLANK
                         && !isLightFrigate
@@ -2085,7 +2088,28 @@ public class DivisionCommanderAI {
                 && div.avgFluxLevel < DivisionTuning.releaseAvgFlux[authIdx]
                 && div.maxMemberFluxLevel < DivisionTuning.releaseMaxMemberFlux[authIdx]
                 && div.localForceRatio >= DivisionTuning.releaseForceRatio[authIdx];
+        boolean fightingRetirementVent = (myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT && div.avgFluxLevel >= 0.32f);
+        // Chase-trap breakout: if HAUL_OUT_TO_VENT has been running >= 14s against equal-or-faster pursuers
+        // (nearest enemy still within 1500u) while at least one sister is fresh (< 0.50 flux) and avgFlux < 0.78,
+        // stop running off the map in stern chase and turn shields-forward to fight with double-line relief!
+        boolean pursuedChaseTrapBreakout = false;
+        if (prevIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                && !fightingRetirementVent
+                && div.lastIntentChangeTime > 0f
+                && (now - div.lastIntentChangeTime) >= 14.0f
+                && div.avgFluxLevel < 0.78f
+                && nearestEnemyDiv != null && nearestEnemyDiv.isCombatEffective()
+                && nearestEnemyDiv.centroid != null && div.centroid != null
+                && distance(div.centroid, nearestEnemyDiv.centroid) <= 1500f * CombatPhysicsProfile.getWeaponRangeScale(engine)) {
+            for (ShipAPI m : div.getAliveMembers()) {
+                if (m != null && m.isAlive() && !m.isHulk() && m.getFluxLevel() < 0.50f) {
+                    pursuedChaseTrapBreakout = true;
+                    break;
+                }
+            }
+        }
         boolean stillRotating = prevIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                && !pursuedChaseTrapBreakout
                 && (minVentDwellActive
                 || (!frontRankReadyToReengage
                 && !winningLocalRelease
@@ -2095,8 +2119,7 @@ public class DivisionCommanderAI {
                 && div.crossfireCordonIndex >= DivisionTuning.haulHoldCordonIndex)
                 || (div.crossfireCordonIndex >= DivisionTuning.haulHoldDeepCordonIndex
                 && div.avgFluxLevel >= DivisionTuning.haulHoldDeepCordonAvgFlux))));
-        boolean fightingRetirementVent = (myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT && div.avgFluxLevel >= 0.32f);
-        if (isUnderHighFluxPressure(div, myGroup) || stillRotating || fightingRetirementVent) {
+        if ((!pursuedChaseTrapBreakout && isUnderHighFluxPressure(div, myGroup)) || stillRotating || fightingRetirementVent) {
             // Low-flux overmatch guard: if the division has almost no flux (< 28% avg and < 52% max) outside a fleet-wide
             // Fighting Retirement, it has nothing to vent! Shadow/open range via TRADE_SPACE_FOR_TIME instead of oscillating
             // in and out of HAUL_OUT_TO_VENT at 6%-25% flux.
@@ -3155,6 +3178,21 @@ public class DivisionCommanderAI {
                             missionPhaseTag, div.strikeTimeAdvantageScore);
                     return commitIntent(engine, div, DivisionIntentType.TOT_ALPHA_STRIKE,
                             nearestEnemyDiv.displayName, envReason, now);
+                }
+                // Do not send fast flankers (Shrike/Sunder/Vanguard/Eradicator) solo behind an unfixed enemy fleet
+                // before our main battleline makes contact — advance with the fleet in CLOSE_AND_ENGAGE until contact develops!
+                boolean hasUnengagedMainLine = myGroup != null
+                        && !myGroup.mainBodyContactDeveloped
+                        && myGroup.divisions.size() >= 3
+                        && myGroup.mainEffortDivision != null
+                        && myGroup.mainEffortDivision != div
+                        && myGroup.mainEffortDivision.isCombatEffective()
+                        && (div.otcOrder == null || !div.otcOrder.isActive(now) || div.otcOrder.type != DivisionModel.OtcOrderType.FLANK)
+                        && div.localForceRatio < 1.35f;
+                if (hasUnengagedMainLine) {
+                    DivisionFormationNavigator.computeStandoffStation(engine, div, nearestEnemyDiv, myGroup, div.stationPoint);
+                    return commitIntent(engine, div, DivisionIntentType.CLOSE_AND_ENGAGE,
+                            nearestEnemyDiv.displayName, missionPhaseTag + "closing with main line before flanking", now);
                 }
                 DivisionFormationNavigator.computeFlankStation(engine, div, nearestEnemyDiv, div.stationPoint, myGroup);
                 if (!inFlankManeuver) {
@@ -5402,7 +5440,10 @@ public class DivisionCommanderAI {
 
     static boolean isShortRangeStrikePackDivision(DivisionState div, float wScale) {
         if (div == null || div.archetype == null || div.archetype.isCarrierArchetype()
-                || div.archetype == DivisionArchetype.SERVICE_GROUP) {
+                || div.archetype == DivisionArchetype.SERVICE_GROUP
+                || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION
+                || div.archetype == DivisionArchetype.CRUISER_DIVISION
+                || div.archetype.isBattleshipArchetype()) {
             return false;
         }
         if (div.primaryMissileLoadoutRatio >= 0.65f) return false;
@@ -6750,7 +6791,8 @@ public class DivisionCommanderAI {
                 boolean intactShieldUnderFire = ship.getShield() != null
                         && ship.getShield().getType() != com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE
                         && (ship.getFluxTracker() == null || !ship.getFluxTracker().isOverloadedOrVenting())
-                        && CombatPhysicsProfile.isInsideLiveEnemyGunEnvelope(engine, ship);
+                        && (CombatPhysicsProfile.isInsideLiveEnemyGunEnvelope(engine, ship)
+                        || hasLiveThreatWithinRange(engine, ship, 2100f));
                 if (intactShieldUnderFire) {
                     // Spec 01 C2-INV-30: Shielded warships extracting from inside live enemy weapon reach MUST keep
                     // shields forward and reverse/strafe out along the all-enemy TSFC escape vector — NEVER unset
@@ -7557,17 +7599,41 @@ public class DivisionCommanderAI {
             return false;
         }
         boolean backingOffNow = flags.hasFlag(AIFlags.BACK_OFF);
-        if (backingOffNow || (shipZone == TacticalZoneType.SAFE_ZONE && shipDistToEnemy > safeVentClearance)) {
+        boolean screenedByFriendly = isShipScreenedByFriendlyFromThreat(engine, ship);
+        if (backingOffNow
+                || screenedByFriendly
+                || (shipZone == TacticalZoneType.SAFE_ZONE && shipDistToEnemy > safeVentClearance)) {
             flags.unsetFlag(AIFlags.DO_NOT_VENT);
         } else if ((shipZone == TacticalZoneType.ENGAGEMENT_ZONE
                 || shipZone == TacticalZoneType.KILL_ZONE
                 || shipZone == TacticalZoneType.OVERMATCH_BAND
                 || shipDistToEnemy <= safeVentClearance)
                 && (div.localEnemyStrength >= 8f || shipDistToEnemy <= safeVentClearance)
-                && ship.getFluxLevel() < 0.44f) {
+                && ship.getFluxLevel() < 0.36f) {
             flags.setFlag(AIFlags.DO_NOT_VENT, FLAG_TTL);
-        } else if (ship.getFluxLevel() >= 0.44f) {
+        } else if (ship.getFluxLevel() >= 0.36f) {
             flags.unsetFlag(AIFlags.DO_NOT_VENT);
+        }
+        // Confident Engagement-Band Safe Venting: if a non-carrier warship has its line of fire blocked / screened by a
+        // healthy friendly sister between it and the nearest enemy threat (or is clear outside close gun/missile reach),
+        // let it vent accumulated flux immediately instead of holding shields to overload!
+        if (!isMartyrdomActive(div, myGroup, now)
+                && !fullAssault
+                && div.archetype != null && !div.archetype.isCarrierArchetype()
+                && ship.getNumFighterBays() == 0
+                && ship.getFluxTracker() != null
+                && !ship.getFluxTracker().isOverloadedOrVenting()
+                && (screenedByFriendly || shipDistToEnemy > Math.max(1350f, safeVentClearance))) {
+            float hardFracNow = ship.getFluxTracker().getHardFlux()
+                    / Math.max(1f, ship.getFluxTracker().getMaxFlux());
+            float minFluxToVent = screenedByFriendly ? 0.44f : 0.56f;
+            float minHardToVent = screenedByFriendly ? 0.30f : 0.40f;
+            if ((ship.getFluxLevel() >= minFluxToVent || hardFracNow >= minHardToVent)
+                    && isSafeForScreenedEngagementVent(engine, ship, screenedByFriendly, Math.max(1350f, safeVentClearance))) {
+                flags.unsetFlag(AIFlags.DO_NOT_VENT);
+                flags.unsetFlag(AIFlags.KEEP_SHIELDS_ON);
+                ship.giveCommand(com.fs.starfarer.api.combat.ShipCommand.VENT_FLUX, null, 0);
+            }
         }
         if ((fullAssault && ship.getFluxLevel() < 0.86f)
                 || (div.isAssaultObjectiveOrder()
@@ -7600,12 +7666,34 @@ public class DivisionCommanderAI {
         if (div.inDoubleLineRelief
                 && rankState == ShipRankState.RELIEF_SAFE
                 && !isMartyrdomActive(div, myGroup, now)) {
+            boolean safelyClearInRear = (shipZone == TacticalZoneType.SAFE_ZONE && shipDistToEnemy > safeVentClearance)
+                    || shipDistToEnemy > Math.max(1450f, div.avgEngageRange * 1.25f);
             flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
             flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
             flags.unsetFlag(AIFlags.PURSUING);
             flags.unsetFlag(AIFlags.MOVEMENT_DEST);
             flags.setFlag(AIFlags.DO_NOT_PURSUE, FLAG_TTL * 1.4f);
-            flags.setFlag(AIFlags.BACK_OFF, FLAG_TTL * 1.4f);
+            if (safelyClearInRear) {
+                flags.unsetFlag(AIFlags.BACK_OFF);
+                flags.unsetFlag(AIFlags.DO_NOT_VENT);
+                flags.unsetFlag(AIFlags.KEEP_SHIELDS_ON);
+                // Non-carrier warships stuck in RELIEF_SAFE with >= 30% hard flux (below BasicShipAI's 45% vent floor):
+                // vent cleanly ONLY when verified clear of enemy ships (>= 1450u), fighters/bombers (>= 2500u), and missiles (>= 2200u)!
+                if (div.archetype != null && !div.archetype.isCarrierArchetype()
+                        && ship.getNumFighterBays() == 0
+                        && ship.getFluxTracker() != null
+                        && !ship.getFluxTracker().isOverloadedOrVenting()
+                        && ship.getFluxLevel() >= 0.32f) {
+                    float hardFrac = ship.getFluxTracker().getHardFlux()
+                            / Math.max(1f, ship.getFluxTracker().getMaxFlux());
+                    if (hardFrac >= 0.30f
+                            && isSafeForRearRankReliefVent(engine, ship, Math.max(1450f, safeVentClearance))) {
+                        ship.giveCommand(com.fs.starfarer.api.combat.ShipCommand.VENT_FLUX, null, 0);
+                    }
+                }
+            } else {
+                flags.setFlag(AIFlags.BACK_OFF, FLAG_TTL * 1.4f);
+            }
             flags.setFlag(AIFlags.CAMP_LOCATION, FLAG_TTL * 1.4f, slotPos);
             if (focusEnemyShip != null
                     && ship.getFluxLevel() < 0.84f
@@ -7625,6 +7713,186 @@ public class DivisionCommanderAI {
             }
         }
         return false;
+    }
+
+    /**
+     * Returns true when any enemy ship, fighter, or incoming projectile/missile is within {@code range} units,
+     * preventing shielded warships in personal crisis from spinning 180-deg stern-first into incoming salvos.
+     */
+    private static boolean hasLiveThreatWithinRange(
+            CombatEngineAPI engine, ShipAPI ship, float range) {
+        if (engine == null || ship == null || ship.getLocation() == null) return false;
+        Vector2f pos = ship.getLocation();
+        int myOwner = ship.getOwner();
+        float rSq = range * range;
+        List<ShipAPI> ships = engine.getShips();
+        if (ships != null) {
+            for (int i = 0, n = ships.size(); i < n; i++) {
+                ShipAPI o = ships.get(i);
+                if (o == null || !o.isAlive() || o.isHulk() || o.getOwner() == myOwner || o.getLocation() == null) {
+                    continue;
+                }
+                float dx = o.getLocation().x - pos.x;
+                float dy = o.getLocation().y - pos.y;
+                if (dx * dx + dy * dy <= rSq) return true;
+            }
+        }
+        List<com.fs.starfarer.api.combat.DamagingProjectileAPI> projs = engine.getProjectiles();
+        if (projs != null) {
+            for (int i = 0, n = projs.size(); i < n; i++) {
+                com.fs.starfarer.api.combat.DamagingProjectileAPI p = projs.get(i);
+                if (p == null || p.isExpired() || p.getOwner() == myOwner || p.getLocation() == null) continue;
+                float dx = p.getLocation().x - pos.x;
+                float dy = p.getLocation().y - pos.y;
+                if (dx * dx + dy * dy <= rSq) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Strict safety verification before triggering a rear-rank RELIEF_SAFE vent on a non-carrier warship:
+     * requires clearance from enemy ships (>= minShipClearance), enemy fighters/bombers (>= 2500u so a
+     * bomber strike wave cannot cross during a 5-7s vent), and enemy missiles (>= 2200u).
+     */
+    private static boolean isSafeForRearRankReliefVent(
+            CombatEngineAPI engine, ShipAPI ship, float minShipClearance) {
+        if (engine == null || ship == null || ship.getLocation() == null) return false;
+        Vector2f pos = ship.getLocation();
+        int myOwner = ship.getOwner();
+        float shipClearSq = minShipClearance * minShipClearance;
+        float fighterClearSq = 2500f * 2500f;
+        List<ShipAPI> ships = engine.getShips();
+        if (ships != null) {
+            for (int i = 0, n = ships.size(); i < n; i++) {
+                ShipAPI o = ships.get(i);
+                if (o == null || !o.isAlive() || o.isHulk() || o.getOwner() == myOwner || o.getLocation() == null) {
+                    continue;
+                }
+                float dx = o.getLocation().x - pos.x;
+                float dy = o.getLocation().y - pos.y;
+                float dSq = dx * dx + dy * dy;
+                if (o.isFighter()) {
+                    if (dSq < fighterClearSq) return false;
+                } else {
+                    if (dSq < shipClearSq) return false;
+                }
+            }
+        }
+        float missileClearSq = 2200f * 2200f;
+        List<com.fs.starfarer.api.combat.DamagingProjectileAPI> projs = engine.getProjectiles();
+        if (projs != null) {
+            for (int i = 0, n = projs.size(); i < n; i++) {
+                com.fs.starfarer.api.combat.DamagingProjectileAPI p = projs.get(i);
+                if (p == null || p.isExpired() || p.getOwner() == myOwner || p.getLocation() == null) continue;
+                float dx = p.getLocation().x - pos.x;
+                float dy = p.getLocation().y - pos.y;
+                float dSq = dx * dx + dy * dy;
+                if (p instanceof com.fs.starfarer.api.combat.MissileAPI) {
+                    if (dSq < missileClearSq) return false;
+                } else if (dSq < 850f * 850f) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns true when a healthy friendly combat warship stands directly between {@code ship} and the nearest
+     * live enemy combat ship (blocking {@code ship}'s direct line of fire and screening it from direct gun hits).
+     */
+    private static boolean isShipScreenedByFriendlyFromThreat(CombatEngineAPI engine, ShipAPI ship) {
+        if (engine == null || ship == null || ship.getLocation() == null) return false;
+        Vector2f pos = ship.getLocation();
+        int myOwner = ship.getOwner();
+        List<ShipAPI> ships = engine.getShips();
+        if (ships == null) return false;
+        ShipAPI nearestEnemy = null;
+        float nearestEnemyDistSq = Float.MAX_VALUE;
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI o = ships.get(i);
+            if (o == null || !o.isAlive() || o.isHulk() || o.isFighter() || o.getOwner() == myOwner || o.getLocation() == null) {
+                continue;
+            }
+            float dx = o.getLocation().x - pos.x;
+            float dy = o.getLocation().y - pos.y;
+            float dSq = dx * dx + dy * dy;
+            if (dSq < nearestEnemyDistSq) {
+                nearestEnemyDistSq = dSq;
+                nearestEnemy = o;
+            }
+        }
+        if (nearestEnemy == null || nearestEnemyDistSq < 420f * 420f) return false;
+        float eDist = (float) Math.sqrt(nearestEnemyDistSq);
+        float dirX = (nearestEnemy.getLocation().x - pos.x) / Math.max(1f, eDist);
+        float dirY = (nearestEnemy.getLocation().y - pos.y) / Math.max(1f, eDist);
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI f = ships.get(i);
+            if (f == null || f == ship || !f.isAlive() || f.isHulk() || f.isFighter()
+                    || f.getOwner() != myOwner || f.getLocation() == null) {
+                continue;
+            }
+            if (f.getFluxTracker() != null && f.getFluxTracker().isOverloadedOrVenting()) continue;
+            float fx = f.getLocation().x - pos.x;
+            float fy = f.getLocation().y - pos.y;
+            float along = fx * dirX + fy * dirY;
+            if (along <= 60f || along >= eDist - 120f) continue;
+            float perp = Math.abs(fx * (-dirY) + fy * dirX);
+            float coverHalfWidth = Math.max(90f, f.getCollisionRadius() * 1.45f);
+            if (perp <= coverHalfWidth) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether it is safe to vent inside or behind the division's engagement band:
+     * requires clearance from close enemy missiles and strike fighters/bombers, plus either friendly-hull screening
+     * or direct enemy-ship clearance.
+     */
+    private static boolean isSafeForScreenedEngagementVent(
+            CombatEngineAPI engine, ShipAPI ship, boolean screenedByFriendly, float minShipClearance) {
+        if (engine == null || ship == null || ship.getLocation() == null) return false;
+        Vector2f pos = ship.getLocation();
+        int myOwner = ship.getOwner();
+        float shipClearSq = screenedByFriendly ? (650f * 650f) : (minShipClearance * minShipClearance);
+        float fighterClearSq = screenedByFriendly ? (1450f * 1450f) : (2300f * 2300f);
+        List<ShipAPI> ships = engine.getShips();
+        if (ships != null) {
+            for (int i = 0, n = ships.size(); i < n; i++) {
+                ShipAPI o = ships.get(i);
+                if (o == null || !o.isAlive() || o.isHulk() || o.getOwner() == myOwner || o.getLocation() == null) {
+                    continue;
+                }
+                float dx = o.getLocation().x - pos.x;
+                float dy = o.getLocation().y - pos.y;
+                float dSq = dx * dx + dy * dy;
+                if (o.isFighter()) {
+                    if (dSq < fighterClearSq) return false;
+                } else {
+                    if (dSq < shipClearSq) return false;
+                }
+            }
+        }
+        float missileClearSq = screenedByFriendly ? (1350f * 1350f) : (2000f * 2000f);
+        List<com.fs.starfarer.api.combat.DamagingProjectileAPI> projs = engine.getProjectiles();
+        if (projs != null) {
+            for (int i = 0, n = projs.size(); i < n; i++) {
+                com.fs.starfarer.api.combat.DamagingProjectileAPI p = projs.get(i);
+                if (p == null || p.isExpired() || p.getOwner() == myOwner || p.getLocation() == null) continue;
+                float dx = p.getLocation().x - pos.x;
+                float dy = p.getLocation().y - pos.y;
+                float dSq = dx * dx + dy * dy;
+                if (p instanceof com.fs.starfarer.api.combat.MissileAPI) {
+                    if (dSq < missileClearSq) return false;
+                } else if (!screenedByFriendly && dSq < 800f * 800f) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     static float computeReliefLaneSide(ShipAPI ship, DivisionState div, float latNx, float latNy) {
@@ -8355,7 +8623,10 @@ public class DivisionCommanderAI {
         float minFlankFloor = overmatchFlankCommit
                 ? Math.max(360f, div.standoffRange * 0.54f)
                 : Math.max(520f, div.standoffRange * 0.68f);
-        if (!targetCorneredOrWeak && contactDist < minFlankFloor && ship.getFluxLevel() >= (overmatchFlankCommit ? 0.36f : 0.22f)) {
+        float flankBackFlux = (div.archetype != null && div.archetype.isFrigateArchetype())
+                ? (overmatchFlankCommit ? 0.36f : 0.22f)
+                : (overmatchFlankCommit ? 0.56f : 0.44f);
+        if (!targetCorneredOrWeak && contactDist < minFlankFloor && ship.getFluxLevel() >= flankBackFlux) {
             // Prevent flanking ships under flux pressure from diving nose-first into the enemy battle line!
             flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
             flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
@@ -8480,11 +8751,13 @@ public class DivisionCommanderAI {
                 && (div.archetype.isDestroyerArchetype()
                 || div.archetype.isFrigateArchetype()
                 || div.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION);
+        boolean isAssaultCruiserDiv = div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION;
         boolean standoffPosture = (activeMission == DivisionMissionType.STANDOFF_ENGAGEMENT
                 || activeMission == DivisionMissionType.SCOUTING
                 || (isLightOrDestroyerDiv && div.localForceRatio < 1.15f)
-                || div.localForceRatio < 0.92f
-                || div.effectiveHpRatio < 0.68f);
+                || (!isAssaultCruiserDiv && div.localForceRatio < 0.92f)
+                || (isAssaultCruiserDiv && div.localForceRatio < 0.68f)
+                || div.effectiveHpRatio < (isAssaultCruiserDiv ? 0.52f : 0.68f));
 
         if (div.archetype == DivisionArchetype.CARRIER_GROUP
                 && div.flagship != null
@@ -9744,7 +10017,8 @@ public class DivisionCommanderAI {
                         && peerClaimedOverkillFp >= effectiveOverkillCap) {
                     myDivOverkillCapped = true;
                     float overRatio = Math.max(0f, (peerClaimedOverkillFp - effectiveOverkillCap) / Math.max(15f, effectiveOverkillCap));
-                    score -= Math.min(1200f, 520f + overRatio * 680f);
+                    // 50% less overkill-averse so divisions concentrate fire to finish wounded enemies cleanly
+                    score -= Math.min(600f, 260f + overRatio * 340f);
                 }
                 // Enemy Center of Gravity & Beleaguered Friendly Line Relief
                 if (myGroup.hasEnemyCenterOfGravity) {

@@ -607,6 +607,22 @@ public class DivisionFormationNavigator {
                 singleReliefShip = ship;
             }
         }
+        // Anchor RELIEF_SAFE slots behind the FRONT-RANK ships' centroid (never behind curCenterX/Y, which includes
+        // the retreating RELIEF_SAFE ships themselves and otherwise creates a self-chasing retreat runaway!).
+        float frontSumX = 0f;
+        float frontSumY = 0f;
+        int frontAnchorCount = 0;
+        for (int i = 0; i < n; i++) {
+            ShipAPI cand = alive.get(i);
+            if (cand == null || cand.getId() == null || cand.getLocation() == null) continue;
+            if (div.shipRankStateByShipId.get(cand.getId()) != ShipRankState.RELIEF_SAFE) {
+                frontSumX += cand.getLocation().x;
+                frontSumY += cand.getLocation().y;
+                frontAnchorCount++;
+            }
+        }
+        float reliefAnchorX = (frontAnchorCount > 0) ? (frontSumX / frontAnchorCount) : anchorX;
+        float reliefAnchorY = (frontAnchorCount > 0) ? (frontSumY / frontAnchorCount) : anchorY;
         for (int rIdx = 0; rIdx < reliefCount; rIdx++) {
             int slotK = frontCount + rIdx;
             float rLat;
@@ -617,12 +633,12 @@ public class DivisionFormationNavigator {
                 float baseLat = (rIdx - (reliefCount - 1) * 0.5f) * (effectiveSlotSpacing * 0.86f);
                 rLat = baseLat + ((frontCount % 2 == 1) ? (effectiveSlotSpacing * 0.42f) : 0f);
             }
-            float rDepth = -reliefDepth;
+            float rDepth = -Math.min(620f, reliefDepth);
             slotLx[slotK] = rLat;
             slotLy[slotK] = rDepth;
             worldSlots[slotK] = new Vector2f(
-                    curCenterX + latX * rLat + fwdX * rDepth,
-                    curCenterY + latY * rLat + fwdY * rDepth);
+                    reliefAnchorX + latX * rLat + fwdX * rDepth,
+                    reliefAnchorY + latY * rLat + fwdY * rDepth);
         }
 
         int assignedSlotIdx = 0;

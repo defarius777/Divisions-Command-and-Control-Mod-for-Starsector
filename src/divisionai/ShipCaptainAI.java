@@ -760,19 +760,25 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 }
             }
         }
+        float baseStatSpd = (stats != null && stats.getMaxSpeed() != null) ? stats.getMaxSpeed().getBaseValue() : 0f;
         if (transientFlat <= 0f) {
             com.fs.starfarer.api.combat.ShipSystemAPI td = ship.getTravelDrive();
             if (td != null && (td.isActive() || td.getEffectLevel() > 0.005f)) {
                 float eff = td.getEffectLevel() > 0.005f ? td.getEffectLevel() : 1.0f;
-                transientFlat += 600f * eff;
+                // Only apply the fallback +600 Travel Drive subtraction when `cur` actually includes a Travel Drive spike
+                // (prevents clamping real hull speed down to 20 when a mock/mod Travel Drive didn't mutate maxSpeedStat!).
+                float expectedSpikedThreshold = (baseStatSpd > 5f) ? (baseStatSpd * pctMult + 180f * eff) : 220f;
+                if (cur > expectedSpikedThreshold) {
+                    transientFlat += 600f * eff;
+                }
             }
         }
         if (transientFlat > 0f) {
-            float floorSpd = 20f;
+            float floorSpd = (baseStatSpd > 5f) ? Math.max(18f, baseStatSpd * 0.70f) : 20f;
             if (ship.getHullSpec() != null
                     && ship.getHullSpec().getEngineSpec() != null
                     && ship.getHullSpec().getEngineSpec().getMaxSpeed() > 5f) {
-                floorSpd = Math.max(18f, ship.getHullSpec().getEngineSpec().getMaxSpeed() * 0.70f);
+                floorSpd = Math.max(floorSpd, ship.getHullSpec().getEngineSpec().getMaxSpeed() * 0.70f);
             }
             cur = Math.max(floorSpd, cur - transientFlat * pctMult);
         }
@@ -1221,7 +1227,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean isBackingWithdrawal = div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                 || div.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
                 || div.currentIntent == DivisionIntentType.FEIGNED_RETREAT
-                || flags.hasFlag(AIFlags.BACK_OFF);
+                || (flags.hasFlag(AIFlags.BACK_OFF) && (flags.hasFlag(AIFlags.RUN_QUICKLY) || flags.hasFlag(AIFlags.MOVEMENT_DEST)));
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float halfShieldCov = (ship.getShield() != null)
                 ? Math.max(45f, ship.getShield().getArc() * 0.5f - 8f)
