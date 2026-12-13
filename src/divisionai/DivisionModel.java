@@ -940,6 +940,30 @@ public class DivisionModel {
         public float claimedSectorInnerRadius = 400f;
         public float claimedSectorOuterRadius = 1100f;
 
+        // Spec 01 C2-INV-35: Division-Leader Frontage Negotiation (extend the line around a shared target, never stack
+        // in depth on one bearing; a division with no frontage left seeks work elsewhere)
+        public final Vector2f claimedSectorStationPoint = new Vector2f();
+        public boolean frontageSlotActive = false;
+        /** Side of the friendly front bearing the frontage slot extends to: -1 port, +1 starboard, 0 none. */
+        public int frontageSlotSide = 0;
+        public String frontageSlotTargetId = null;
+        public float frontageSlotBearingDeg = 0f;
+        public float frontageSlotClaimTime = -100f; // last time a frontage slot was held
+        public float frontageWrapDeg = 0f;
+        public float frontageSaturatedSince = -100f;
+        public String frontageSaturationCandidateId = null;
+        public String frontageSaturatedTargetId = null;
+        public float frontageSaturatedUntil = -100f;
+        public int frontageExtensionCount = 0;
+        /** Held frontage bearing/radius in the target's frame: changed only deliberately (deadband, persistence, rate limit). */
+        public String frontageHeldTargetId = null;
+        public float frontageHeldBearingDeg = 0f;
+        public float frontageHeldRadius = 0f;
+        public float frontageHeldTime = -100f;
+        public float frontageDriftSince = -1f;
+        /** True while a peer or friendly obstacle shares this division's target (frontage is actually negotiated). */
+        public boolean frontageContested = false;
+
         // Customizable Fleet Doctrine & Division-specific settings (in-game units; Paragon length = 364u)
         public float stationSpacing = 450f;
         public float divisionInterval = 950f;
@@ -1616,6 +1640,12 @@ public class DivisionModel {
         public float fleetFirepowerUptime = 0f;
         // SDD Runtime Spec-Compliance Audit Counters (emitted in BATTLE SUMMARY)
         public int specOtcOrderVetoes = 0;
+        // Spec 01 C2-INV-35: frontage telemetry (BATTLE SUMMARY frontage=[L:D, ext, sat])
+        public int frontageExtensions = 0;
+        public int frontageSaturations = 0;
+        public float frontageLdSum = 0f;
+        public int frontageLdSamples = 0;
+        public float frontageLastSampleTime = -100f;
 
         // Item D: Awareness of Friendly Independent Ships (disposition, centroid, velocity, FP, and org ratio)
         public final List<ShipAPI> friendlyIndependentShips = new ArrayList<>();

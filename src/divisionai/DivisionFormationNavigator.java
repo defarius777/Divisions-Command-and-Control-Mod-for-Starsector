@@ -2648,12 +2648,17 @@ public class DivisionFormationNavigator {
                         : 0;
                 float baseLatVec = flankRadius * lateralMult * assignedSide;
                 float baseDepthVec = flankRadius * depthMult;
-                if (echIdx > 0 && contractFrac < 0.99f) {
+                if (echIdx > 0) {
                     // Stagger 2nd+ flankers on the same wing primarily in ANGLE (+24 deg arc step) with only a light
-                    // radial step (+6% per echelon, never inflating beyond weapon-reach ceiling into 4,000u dead space!),
-                    // collapsing smoothly inward as contractFrac rises so outer flankers always keep guns bearing!
+                    // radial step (+6% per echelon, never inflating beyond weapon-reach ceiling into 4,000u dead space!).
+                    // The radial step collapses as contractFrac rises so outer flankers keep guns bearing, but (Spec 01
+                    // C2-INV-35) the angular fan never shrinks below one division's lateral separation at the flank
+                    // radius, so contracting same-wing flankers extend the line instead of collapsing onto one bearing.
                     float echKeep = 1.0f - contractFrac;
-                    float fanDeg = echIdx * 24.0f * echKeep * assignedSide;
+                    float minLateralSep = Math.max(420f * wScale,
+                            flankerDiv.spreadRadius * 1.10f + flankerDiv.stationSpacing * 0.50f);
+                    float minFanStepDeg = Math.min(24.0f, (float) Math.toDegrees(minLateralSep / Math.max(300f, flankRadius)));
+                    float fanDeg = echIdx * Math.max(24.0f * echKeep, minFanStepDeg) * assignedSide;
                     float cosF = CombatPhysicsProfile.fastCosDeg(fanDeg);
                     float sinF = CombatPhysicsProfile.fastSinDeg(fanDeg);
                     float radScale = 1.0f + echIdx * 0.06f * echKeep;

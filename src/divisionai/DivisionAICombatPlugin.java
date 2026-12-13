@@ -1953,14 +1953,28 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (d != null) rapidFlips += d.rapidFlipAuditCount;
             }
         }
+        // Spec 01 C2-INV-35: player-side frontage (L:D around the enemy, line extensions, saturations) vs enemy L:D
+        int frontExt = 0;
+        int frontSat = 0;
+        for (int g = 0; g < 2; g++) {
+            BattleGroupState bg = (g == 0) ? playerGroup : alliedAiGroup;
+            if (bg == null) continue;
+            frontExt += bg.frontageExtensions;
+            frontSat += bg.frontageSaturations;
+        }
+        float playerLd = (playerGroup != null && playerGroup.frontageLdSamples > 0)
+                ? playerGroup.frontageLdSum / playerGroup.frontageLdSamples : 0f;
+        float enemyLd = (enemyGroup != null && enemyGroup.frontageLdSamples > 0)
+                ? enemyGroup.frontageLdSum / enemyGroup.frontageLdSamples : 0f;
         float avg60HzMs = (frame60HzCount > 0L) ? (frame60HzSumNs / (frame60HzCount * 1e6f)) : 0f;
         float maxFrameMs = frame60HzMaxNs / 1e6f;
         float peakEng = (musicController != null) ? musicController.getPeakBattleEngagementLevel() : 0f;
         boolean musicTrig = (musicController != null) && musicController.hasAnyCombatTrackTriggered();
         return String.format(
                 java.util.Locale.ROOT,
-                " | spec=[vetoes=%d, rapidFlips=%d] | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
-                vetoes, rapidFlips, avg60HzMs, maxFrameMs, peakEng, musicTrig);
+                " | spec=[vetoes=%d, rapidFlips=%d] | frontage=[L:D=%.1f, ext=%d, sat=%d, enemyL:D=%.1f]"
+                        + " | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
+                vetoes, rapidFlips, playerLd, frontExt, frontSat, enemyLd, avg60HzMs, maxFrameMs, peakEng, musicTrig);
     }
 
     public static void logBattleSummaryWithCache(

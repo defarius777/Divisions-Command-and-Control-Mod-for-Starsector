@@ -393,7 +393,8 @@ public class DivisionCombatLog {
             if (verbosity != DivisionAISettings.ChatterVerbosity.VERBOSE) {
                 if (orderText.startsWith("No division free to reinforce")
                         || orderText.startsWith("Doubling:")
-                        || orderText.startsWith("General chase:")) {
+                        || orderText.startsWith("General chase:")
+                        || orderText.startsWith("Frontage:")) {
                     return;
                 }
                 boolean isHighPriorityOrder = orderText.startsWith("Execute:")
