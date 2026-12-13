@@ -1332,6 +1332,13 @@ public class DivisionModel {
         public final Map<String, ShipRankState> shipRankStateByShipId = new HashMap<>();
         public final Map<String, TacticalZoneType> shipZoneTypeByShipId = new HashMap<>();
         public final Map<String, Integer> assignedReliefSlotByShipId = new HashMap<>();
+        /** Last combat timestamp when the once-per-division formation heading / slot / relief pre-pass ran. */
+        public float lastSlotPrePassTickTime = -999f;
+        /** Last combat timestamp when division-level TSFC EMAs / cantabrianPhase were stepped (for dt-normalized decay). */
+        public float lastTsfcEmaEvalTime = -999f;
+        /** Throttled per-division ram-target assignment cache (refreshed at ~2-4 Hz instead of 60 Hz). */
+        public final Map<String, ShipAPI> cachedRamTargetsByShipId = new HashMap<>();
+        public float lastRamTargetsEvalTime = -999f;
         /** True when this division has compressed its frontage and added a rear relief rank (defensive or offensive depth). */
         public boolean inDoubleLineRelief = false;
         public int strikeZoneShipCount = 0;
@@ -1477,6 +1484,17 @@ public class DivisionModel {
                 }
             }
             return false;
+        }
+
+        public int countAliveMembers() {
+            int count = 0;
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI s = members.get(i);
+                if (s != null && s.isAlive() && !s.isHulk() && !s.isExpired()) {
+                    count++;
+                }
+            }
+            return count;
         }
 
         public List<ShipAPI> getAliveMembers() {
@@ -1765,6 +1783,10 @@ public class DivisionModel {
         public float carrierBreakwaterRadius = 0f;
         public float carrierBreakwaterHeadingDeg = 90f;
         public final Set<String> formationSpawnHijackedShipIds = new HashSet<>();
+        /** Dedicated OTC flagship loss / retreat tracking (kept separate from formationSpawnHijackedShipIds). */
+        public boolean overallCommanderLost = false;
+        public final Set<String> recordedOtcLossShipIds = new HashSet<>();
+        public final Set<String> recordedRetreatingShipIds = new HashSet<>();
         public final Set<PermanentDivisionManager.OtcPlay> plays =
                 EnumSet.of(
                         PermanentDivisionManager.OtcPlay.LINE_AND_FIRE_DISTRIBUTION,

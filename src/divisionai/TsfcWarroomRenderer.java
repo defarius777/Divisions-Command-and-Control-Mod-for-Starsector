@@ -4018,7 +4018,7 @@ public class TsfcWarroomRenderer {
                 return;
             }
             ShipAPI manualPlayer = engine.getPlayerShip();
-            boolean playerAutopilot = engine.isUIAutopilotOn();
+            boolean playerAutopilot = !OtcAI.isPlayerManuallyPiloting(engine, manualPlayer);
             for (int dIdx = 0, dNum = group.divisions.size(); dIdx < dNum; dIdx++) {
                 DivisionState div = group.divisions.get(dIdx);
                 if (div == null || !div.isCombatEffective()) continue;

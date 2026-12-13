@@ -841,6 +841,73 @@ public class UITestHarness {
                         luddicPathCfg.isPlayEnabled(OtcPlay.MARTYRDOM),
                         luddicChurchCfg.isPlayEnabled(OtcPlay.MARTYRDOM),
                         hegemonyCfg.isPlayEnabled(OtcPlay.MARTYRDOM)));
+
+        // H. Fleet Organization (DivisionEditorDialog) Rendering Performance Gate:
+        //    - Native ship previews must be advanced each frame via advance(float) so CombatEngine.cleanUpShipsInHolo()
+        //      never destroys and rebuilds every Ship[] + GL display list every two frames.
+        //    - Division cards, ship tiles, formation badges, and OTC pennant panels must cull against ScrollPanel viewport.
+        //    - Zero GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS) driver stalls in DivisionEditorDialog.
+        boolean noPushAttribAll = !edSrc.contains("glPushAttrib");
+        boolean previewKeepAliveWired = edSrc.contains("advanceActiveShipPreviews(")
+                && edSrc.contains("advanceHandle")
+                && edSrc.contains("safeAdvance(")
+                && DivisionEditorDialog.verifyNativeShipPreviewBridgeForTests(null);
+        boolean labelAndViewportCullingWired = edSrc.contains("isRectIntersectingViewport(")
+                && edSrc.contains("setLabelsOpacity(")
+                && !edSrc.contains("getPanelPosition()");
+
+        // Exercise DivisionEditorDialog.isRectIntersectingViewport with real ScrollPanel viewport bounds
+        final float vpX = 100f, vpY = 120f, vpW = 740f, vpH = 600f;
+        com.fs.starfarer.api.ui.PositionAPI vpPos = (com.fs.starfarer.api.ui.PositionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                com.fs.starfarer.api.ui.PositionAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.PositionAPI.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getX": return vpX;
+                        case "getY": return vpY;
+                        case "getWidth": return vpW;
+                        case "getHeight": return vpH;
+                        default: return null;
+                    }
+                });
+        com.fs.starfarer.api.ui.ScrollPanelAPI mockScroller = (com.fs.starfarer.api.ui.ScrollPanelAPI) java.lang.reflect.Proxy.newProxyInstance(
+                com.fs.starfarer.api.ui.ScrollPanelAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.ScrollPanelAPI.class},
+                (proxy, method, args) -> "getPosition".equals(method.getName()) ? vpPos : null);
+        com.fs.starfarer.api.ui.TooltipMakerAPI mockCol = (com.fs.starfarer.api.ui.TooltipMakerAPI) java.lang.reflect.Proxy.newProxyInstance(
+                com.fs.starfarer.api.ui.TooltipMakerAPI.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.ui.TooltipMakerAPI.class},
+                (proxy, method, args) -> {
+                    if ("getExternalScroller".equals(method.getName())) return mockScroller;
+                    if ("getPosition".equals(method.getName())) return vpPos;
+                    return null;
+                });
+        java.util.function.BiFunction<Float, Float, com.fs.starfarer.api.ui.PositionAPI> makeTilePos = (tx, ty) ->
+                (com.fs.starfarer.api.ui.PositionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        com.fs.starfarer.api.ui.PositionAPI.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.ui.PositionAPI.class},
+                        (proxy, method, args) -> {
+                            switch (method.getName()) {
+                                case "getX": return tx;
+                                case "getY": return ty;
+                                case "getWidth": return 98f;
+                                case "getHeight": return 78f;
+                                default: return null;
+                            }
+                        });
+        boolean insideVisible = DivisionEditorDialog.isRectIntersectingViewport(makeTilePos.apply(150f, 300f), mockCol);
+        boolean edgeVisible = DivisionEditorDialog.isRectIntersectingViewport(makeTilePos.apply(150f, 60f), mockCol); // 60+78=138 > 120
+        boolean belowCulled = !DivisionEditorDialog.isRectIntersectingViewport(makeTilePos.apply(150f, 10f), mockCol); // 10+78=88 < 116
+        boolean aboveCulled = !DivisionEditorDialog.isRectIntersectingViewport(makeTilePos.apply(150f, 750f), mockCol); // 750 > 724
+        boolean rightCulled = !DivisionEditorDialog.isRectIntersectingViewport(makeTilePos.apply(900f, 300f), mockCol); // 900 > 844
+        boolean viewportCullMathOk = insideVisible && edgeVisible && belowCulled && aboveCulled && rightCulled;
+
+        res.record(
+                noPushAttribAll && previewKeepAliveWired && labelAndViewportCullingWired && viewportCullMathOk,
+                "Item H: Fleet Organization Render Optimization (Native Preview advance() Keep-Alive, Scroll Viewport + Label Culling, Zero glPushAttrib)",
+                String.format(Locale.ROOT, "noPushAttrib=%b, previewAdvanceKeepAlive=%b, cullWired=%b, cullMath=[in=%b,edge=%b,below=%b,above=%b,right=%b]",
+                        noPushAttribAll, previewKeepAliveWired, labelAndViewportCullingWired,
+                        insideVisible, edgeVisible, belowCulled, aboveCulled, rightCulled));
     }
 
     private static void auditV068IconsReinitAndFlagshipStars(UIAuditResult res) throws Exception {

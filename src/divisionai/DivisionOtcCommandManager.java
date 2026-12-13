@@ -167,6 +167,9 @@ public class DivisionOtcCommandManager {
         lastAlphaCoreCheckTime = -100f;
         lastAlphaCoreCheckShipsSize = -1;
         cachedHasAlphaCoreInPlayerFleet = false;
+        cachedReserveFlagshipEngine = null;
+        cachedReserveFlagshipCheckTime = -999f;
+        cachedHasUndeployedReserveFlagship = false;
     }
 
     public static String getAutoSelectedPlayerOtcMemberId() {
@@ -1113,6 +1116,32 @@ public class DivisionOtcCommandManager {
         }
     }
 
+    private static void recordOtcLossShip(BattleGroupState group, ShipAPI ship) {
+        if (group == null || ship == null) return;
+        if (ship.getId() != null) {
+            group.recordedOtcLossShipIds.add(ship.getId());
+        }
+        try {
+            if (ship.getFleetMember() != null && ship.getFleetMember().getId() != null) {
+                group.recordedOtcLossShipIds.add(ship.getFleetMember().getId());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void recordRetreatingShip(BattleGroupState group, ShipAPI ship) {
+        if (group == null || ship == null) return;
+        if (ship.getId() != null) {
+            group.recordedRetreatingShipIds.add(ship.getId());
+        }
+        try {
+            if (ship.getFleetMember() != null && ship.getFleetMember().getId() != null) {
+                group.recordedRetreatingShipIds.add(ship.getFleetMember().getId());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void checkGroupFlagshipLoss(
             CombatEngineAPI engine,
             BattleGroupState group,
@@ -1124,13 +1153,12 @@ public class DivisionOtcCommandManager {
         String flagshipId = flagship.getId();
         if (flagshipId == null) return;
         if (flagship.isRetreating() || flagship.isDirectRetreat()) {
-            group.formationSpawnHijackedShipIds.add("__retreating_" + flagshipId);
+            recordRetreatingShip(group, flagship);
         }
         boolean destroyed = !flagship.isAlive() || flagship.isHulk();
         if (!destroyed) return;
 
-        String lossKey = "__otc_lost_" + flagshipId;
-        if (group.formationSpawnHijackedShipIds.contains(lossKey)) {
+        if (group.recordedOtcLossShipIds.contains(flagshipId)) {
             return;
         }
 
@@ -1140,7 +1168,7 @@ public class DivisionOtcCommandManager {
                 || (group.side == 0 && !group.isAlliedAi && isAlphaCoreOtcLockedInBattle(group));
 
         if (retreated) {
-            group.formationSpawnHijackedShipIds.add(lossKey);
+            recordOtcLossShip(group, flagship);
             if (wasAlphaCoreOtc) {
                 ShipAPI nextAlpha = findBestDeployedAlphaCoreSuccessor(engine, group, flagship);
                 if (nextAlpha != null) {
@@ -1166,7 +1194,7 @@ public class DivisionOtcCommandManager {
         if (wasAlphaCoreOtc) {
             ShipAPI nextAlpha = findBestDeployedAlphaCoreSuccessor(engine, group, flagship);
             if (nextAlpha != null) {
-                group.formationSpawnHijackedShipIds.add(lossKey);
+                recordOtcLossShip(group, flagship);
                 promoteShipToGroupOtc(engine, group, nextAlpha, now, true);
                 String oldName = flagship.getName() != null ? flagship.getName() : "Convergence Flagship";
                 String newName = nextAlpha.getName() != null ? nextAlpha.getName() : "Convergence Vessel";
@@ -1189,6 +1217,8 @@ public class DivisionOtcCommandManager {
             }
             if (isNonHumanConvergenceGroup(group)
                     || Boolean.TRUE.equals(group.forceConvergenceOverride)) {
+                recordOtcLossShip(group, flagship);
+                group.activeFleetFlagship = null;
                 return;
             }
             // No other deployed Alpha Core ship remains on this side — lift Alpha Core lock and fall through
@@ -1198,13 +1228,15 @@ public class DivisionOtcCommandManager {
                 setPlayerConvergenceFlagshipOverride(null);
             }
         } else if (group.useConvergence || Boolean.TRUE.equals(group.forceConvergenceOverride)) {
+            recordOtcLossShip(group, flagship);
+            group.activeFleetFlagship = null;
             return;
         } else if ((group.side != 0 || group.isAlliedAi) && !isMessSwarmGroup(group)) {
             // If a non-Alpha flagship dies on an AI side while an Alpha Core ship is deployed (e.g. wave reinforcement),
             // promote the Alpha Core immediately into Convergence OTC without emitting a contradictory 120s blackout.
             ShipAPI alphaTakeover = findBestDeployedAlphaCoreSuccessor(engine, group, flagship);
             if (alphaTakeover != null) {
-                group.formationSpawnHijackedShipIds.add(lossKey);
+                recordOtcLossShip(group, flagship);
                 promoteShipToGroupOtc(engine, group, alphaTakeover, now, true);
                 String oldName = flagship.getName() != null ? flagship.getName() : "Flagship";
                 String newName = alphaTakeover.getName() != null ? alphaTakeover.getName() : "Convergence Vessel";
@@ -1228,7 +1260,7 @@ public class DivisionOtcCommandManager {
         }
 
         if (isOtcDisabled(group, now)) {
-            group.formationSpawnHijackedShipIds.add(lossKey);
+            recordOtcLossShip(group, flagship);
             if (group.side != 0 || group.isAlliedAi) {
                 ShipAPI successor = selectSuccessorShipByHierarchy(engine, group, flagship, false);
                 group.designatedSuccessorFlagship = successor;
@@ -1236,6 +1268,11 @@ public class DivisionOtcCommandManager {
                     promoteShipToGroupOtc(engine, group, successor, now, false);
                 } else {
                     group.activeFleetFlagship = null;
+                }
+            } else {
+                group.activeFleetFlagship = null;
+                if (group.designatedSuccessorFlagship == flagship) {
+                    group.designatedSuccessorFlagship = null;
                 }
             }
             return;
@@ -1247,8 +1284,10 @@ public class DivisionOtcCommandManager {
                 : LOWER_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS;
         group.otcDisabledUntilTime = Math.max(group.otcDisabledUntilTime, now + blackout);
         group.otcDisabledWarningActive = true;
-        group.formationSpawnHijackedShipIds.add(lossKey);
-        group.formationSpawnHijackedShipIds.add("__overall_cmdr_lost");
+        recordOtcLossShip(group, flagship);
+        if (overallCommanderAboard) {
+            group.overallCommanderLost = true;
+        }
 
         String shipName = flagship.getName() != null ? flagship.getName() : "Flagship";
         String durationStr = overallCommanderAboard ? "2 minutes (120s)" : "30 seconds";
@@ -1659,12 +1698,12 @@ public class DivisionOtcCommandManager {
             ShipAPI f = div.flagship;
             if (f.getId() == null) continue;
             if (f.isRetreating() || f.isDirectRetreat()) {
-                group.formationSpawnHijackedShipIds.add("__retreating_" + f.getId());
+                recordRetreatingShip(group, f);
             }
             String divFlagKey = "__div_flag_lost_" + f.getId();
             if (!f.isAlive() || f.isHulk()) {
                 boolean alreadyRecorded = !group.formationSpawnHijackedShipIds.add(divFlagKey);
-                boolean alsoOtcLoss = group.formationSpawnHijackedShipIds.contains("__otc_lost_" + f.getId());
+                boolean alsoOtcLoss = group.recordedOtcLossShipIds.contains(f.getId());
                 boolean retreated = isShipRetreatedFromBattle(engine, group, f);
                 // Feature D: Promote division flagship successor by hierarchy
                 ShipAPI succ = resolveBestDivisionFlagshipSuccessor(div);
@@ -1723,8 +1762,10 @@ public class DivisionOtcCommandManager {
         if (ship.isRetreating() || ship.isDirectRetreat()) {
             return true;
         }
-        if (group != null && ship.getId() != null
-                && group.formationSpawnHijackedShipIds.contains("__retreating_" + ship.getId())) {
+        if (group != null
+                && ((ship.getId() != null && group.recordedRetreatingShipIds.contains(ship.getId()))
+                || (ship.getFleetMember() != null && ship.getFleetMember().getId() != null
+                && group.recordedRetreatingShipIds.contains(ship.getFleetMember().getId())))) {
             return true;
         }
         // Fast path: a ship that is currently alive on the battlefield and not marked retreating has not despawned
@@ -1790,7 +1831,7 @@ public class DivisionOtcCommandManager {
             BattleGroupState group,
             ShipAPI flagship) {
         if (flagship == null) return false;
-        if (group != null && group.formationSpawnHijackedShipIds.contains("__overall_cmdr_lost")) {
+        if (group != null && group.overallCommanderLost) {
             return false;
         }
         if (group != null && group.otcManuallyAssigned) {
@@ -1819,14 +1860,17 @@ public class DivisionOtcCommandManager {
         try {
             if (engine != null && group != null && engine.getFleetManager(group.side) != null) {
                 CombatFleetManagerAPI fm = engine.getFleetManager(group.side);
-                PersonAPI fleetCmdr = (group.side == 0) ? fm.getFleetCommanderPreferPlayer() : fm.getFleetCommander();
-                if (fleetCmdr != null && !fleetCmdr.isDefault() && cap == fleetCmdr) {
+                PersonAPI fleetCmdr = (group.side == 0 && !group.isAlliedAi)
+                        ? fm.getFleetCommanderPreferPlayer()
+                        : fm.getFleetCommander();
+                if (fleetCmdr != null && !fleetCmdr.isDefault() && cap != null
+                        && (cap == fleetCmdr || (cap.getId() != null && cap.getId().equals(fleetCmdr.getId())))) {
                     return true;
                 }
             }
         } catch (Throwable ignored) {
         }
-        return hasNonDefaultCaptain;
+        return false;
     }
 
     private static void notifyPlayer(CombatEngineAPI engine, String text, boolean positive) {
@@ -1912,6 +1956,9 @@ public class DivisionOtcCommandManager {
         lastAlphaCoreCheckTime = -100f;
         lastAlphaCoreCheckShipsSize = -1;
         cachedHasAlphaCoreInPlayerFleet = false;
+        cachedReserveFlagshipEngine = null;
+        cachedReserveFlagshipCheckTime = -999f;
+        cachedHasUndeployedReserveFlagship = false;
     }
 
     private static final String[] CONVERGENCE_CARGO_CORE_IDS = new String[]{
@@ -2323,8 +2370,8 @@ public class DivisionOtcCommandManager {
                             }
                         }
                         if (isExplicitPlayerOtcChoiceMade(group)
-                                && !group.formationSpawnHijackedShipIds.contains("__otc_lost_" + prefId)
-                                && !group.formationSpawnHijackedShipIds.contains("__retreating_" + prefId)
+                                && !group.recordedOtcLossShipIds.contains(prefId)
+                                && !group.recordedRetreatingShipIds.contains(prefId)
                                 && engine.getFleetManager(0).getDeployedCopy() != null) {
                             Set<String> disabledIds = new HashSet<>();
                             if (engine.getFleetManager(0).getDisabledCopy() != null) {
@@ -2408,7 +2455,7 @@ public class DivisionOtcCommandManager {
                     if (s != null && s.getId() != null
                             && s.getOwner() == group.side && s.isAlly() == group.isAlliedAi
                             && (s.isRetreating() || s.isDirectRetreat())) {
-                        group.formationSpawnHijackedShipIds.add("__retreating_" + s.getId());
+                        recordRetreatingShip(group, s);
                     }
                 }
             }
@@ -2548,7 +2595,7 @@ public class DivisionOtcCommandManager {
             if (alive.isEmpty()) continue;
             ShipAPI f = (div.flagship != null && alive.contains(div.flagship)) ? div.flagship : alive.get(0);
             if (f != null && f.getId() != null && (f.isRetreating() || f.isDirectRetreat())) {
-                group.formationSpawnHijackedShipIds.add("__retreating_" + f.getId());
+                recordRetreatingShip(group, f);
             }
             float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(f);
             if (f != null && (f.isRetreating() || f.isDirectRetreat())) {

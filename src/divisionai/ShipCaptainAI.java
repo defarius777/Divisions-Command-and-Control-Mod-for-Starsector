@@ -72,10 +72,6 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     // restore `installedOuterWrapper` directly via `Ship.setShipAI(AI)` with zero per-frame object allocations!
     private static final WeakHashMap<ShipAPI, ShipCaptainAI> INSTALLED_CAPTAINS = new WeakHashMap<>();
 
-    // Tracks last elapsed combat timestamp at which Captain's Conn ran on a ship so EveryFrame fallback
-    // (for unwrapped ships or headless SimArena steps) never double-applies in the same frame.
-    private static final WeakHashMap<ShipAPI, Float> LAST_CONN_FRAME_BY_SHIP = new WeakHashMap<>();
-
     // Tracks the last MutableShipStats maxSpeed multiplier applied by the Engine Order Telegraph per ship.
     public static final String TELEGRAPH_STAT_ID = "divisionai_engine_telegraph";
     private static final WeakHashMap<ShipAPI, float[]> TELEGRAPH_APPLIED_MULT = new WeakHashMap<>();
@@ -102,6 +98,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private boolean probingDelegation = false;
     private boolean probeReachedSelf = false;
     private float preAdvanceGovernedCap = -1f;
+    private float lastConnFrameTime = -999f;
     private boolean orderStateInitialized = false;
     private Object lastObservedOrderTarget = null;
     private com.fs.starfarer.api.combat.CombatAssignmentType lastObservedOrderType = null;
@@ -135,6 +132,39 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (ship == null) return false;
         ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
         return cap != null && cap.lastVentVetoAt >= 0f && (now - cap.lastVentVetoAt) <= windowSec;
+    }
+
+    /**
+     * Safely refreshes a {@link ShipwideAIFlags} flag with an exact duration and custom payload (Spec 01 C2-INV-34).
+     *
+     * <p>In vanilla Starsector's {@code ShipwideAIFlags.setFlag(AIFlags, float, Object)}, refreshing a flag that is
+     * already present resets {@code elapsed = 0f} and updates {@code custom}, but <b>never updates
+     * {@code durationOverride}</b> — freezing the TTL at whichever duration first inserted the flag. Unsetting first
+     * forces fresh {@code FlagData} creation with exact {@code durationOverride}, {@code elapsed = 0f}, and
+     * {@code custom}.
+     */
+    public static void setFlagSafe(ShipwideAIFlags flags, AIFlags flag, float duration, Object custom) {
+        if (flags == null || flag == null) return;
+        if (flags.hasFlag(flag)) {
+            flags.unsetFlag(flag);
+        }
+        flags.setFlag(flag, duration, custom);
+    }
+
+    public static void setFlagSafe(ShipwideAIFlags flags, AIFlags flag, float duration) {
+        setFlagSafe(flags, flag, duration, null);
+    }
+
+    private static void clearTargetOverrideForEscape(ShipAPI ship) {
+        if (ship == null) return;
+        DivisionCommanderAI.clearBasicShipAiTargetOverride(ship);
+        ShipAIPlugin ai = ship.getShipAI();
+        if (ai != null) {
+            try {
+                ai.setTargetOverride(null);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public ShipCaptainAI(ShipAPI ship, ShipAIPlugin delegate) {
@@ -206,9 +236,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         activeAlliedGroup = null;
         activeEnemyGroup = null;
         INSTALLED_CAPTAINS.clear();
-        LAST_CONN_FRAME_BY_SHIP.clear();
         TELEGRAPH_APPLIED_MULT.clear();
         ORIG_BACKING_OFF_ALLOWED.clear();
+        SURVIVAL_STATE.clear();
         ISOLATED_STATE.clear();
     }
 
@@ -372,7 +402,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             // 3. Post-AI Captain's Conn (runs immediately BEFORE Ship.advance drains ship.commands!)
             if (engine != null && div != null && dt > 0f) {
                 float now = engine.getTotalElapsedTime(false);
-                LAST_CONN_FRAME_BY_SHIP.put(ship, Float.valueOf(now));
+                this.lastConnFrameTime = now;
                 applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
             }
         } finally {
@@ -519,8 +549,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     // =========================================================================
 
     static boolean didCaptainConnRunThisFrame(ShipAPI ship, float now) {
-        Float stamp = LAST_CONN_FRAME_BY_SHIP.get(ship);
-        return stamp != null && now > 0f && Math.abs(stamp.floatValue() - now) < 1e-4f;
+        if (ship == null || now <= 0f) return false;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        return cap != null && cap.lastConnFrameTime > 0f && Math.abs(cap.lastConnFrameTime - now) < 1e-4f;
     }
 
     /**
@@ -1210,7 +1241,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                         float optRel = CombatPhysicsProfile.computeShipOptimalTargetRelBearingDeg(ship, curTargetRel, ship.getFluxLevel());
                         float desiredFacing = (expectedFrontDeg - optRel) % 360f;
                         if (desiredFacing < 0f) desiredFacing += 360f;
-                        flags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
+                        setFlagSafe(flags, AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
                                 Math.max(0.75f, DivisionCommanderAI.FLAG_TTL), Float.valueOf(desiredFacing));
                         return;
                     }
@@ -1246,13 +1277,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float desiredFacing = (threatWorldDeg - optRel) % 360f;
         if (desiredFacing < 0f) desiredFacing += 360f;
 
-        flags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
+        setFlagSafe(flags, AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS,
                 Math.max(0.75f, DivisionCommanderAI.FLAG_TTL), Float.valueOf(desiredFacing));
         if (unshieldedSternThreatResolved && !shipAdrift && threatDist <= 960f * Math.max(1.0f, wScale)) {
             // Collapse forward drift so the FRONT-shield cruiser rotates its shield onto the stern blinker in formation
             flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
-            flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.45f);
-            flags.setFlag(AIFlags.BACK_OFF, 0.45f);
+            setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.45f);
+            setFlagSafe(flags, AIFlags.BACK_OFF, 0.45f);
         }
         if (wScale > 1.25f && hasCamp && flags.hasFlag(AIFlags.MOVEMENT_DEST) && !flags.hasFlag(AIFlags.RUN_QUICKLY)) {
             Object campObj = flags.getCustom(AIFlags.CAMP_LOCATION);
@@ -1486,6 +1517,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (div.currentIntent != DivisionIntentType.TAKE_AND_HOLD) {
             return false;
         }
+        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship)) {
+            return false;
+        }
         BattleObjectiveAPI obj = div.targetObjective;
         if (obj == null || obj.getLocation() == null || obj.getOwner() == div.side) {
             return false;
@@ -1508,7 +1542,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
         if (distToObj > 240f) {
             ShipAPI blockingFriendly = ShipSystemCoordinator.findImminentFriendlyInForwardPath(
-                    engine, ship, div.getAliveMembers(), resolveFriendlyBattleGroup(ship), 360f);
+                    engine, ship, div.members, resolveFriendlyBattleGroup(ship), 360f);
             if (blockingFriendly != null) {
                 return false;
             }
@@ -1522,11 +1556,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (flags != null) {
             flags.unsetFlag(AIFlags.BACK_OFF);
             if (div.isAssaultObjectiveOrder() || ship.getFluxLevel() < 0.56f) {
-                flags.setFlag(AIFlags.DO_NOT_BACK_OFF, 0.50f);
+                setFlagSafe(flags, AIFlags.DO_NOT_BACK_OFF, 0.50f);
             }
-            flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.50f);
-            flags.setFlag(AIFlags.CAMP_LOCATION, 0.50f, helmGoal);
-            flags.setFlag(AIFlags.MOVEMENT_DEST, 0.50f, helmGoal);
+            setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.50f);
+            setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.50f, helmGoal);
+            setFlagSafe(flags, AIFlags.MOVEMENT_DEST, 0.50f, helmGoal);
         }
         steerShipHelmOntoObjectivePoint(ship, helmGoal, distToGoal, distToObj);
         return true;
@@ -1545,6 +1579,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             float distToGoal,
             float distToObj) {
         if (ship == null || helmGoal == null || ship.getLocation() == null) {
+            return;
+        }
+        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship)) {
             return;
         }
         if (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
@@ -2028,7 +2065,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         List<ShipAPI> allShips = engine.getShips();
         if (allShips == null) return;
         int myOwner = ship.getOwner();
-        int divAliveCount = Math.max(1, div.getAliveMembers() != null ? div.getAliveMembers().size() : 1);
+        int divAliveCount = Math.max(1, div.countAliveMembers());
         float sharedTargetFactor = Math.max(0.38f, Math.min(1.0f, 1.0f / (float) Math.sqrt((float) divAliveCount)));
 
         int threatCount = 0;
@@ -2177,8 +2214,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
         flags.unsetFlag(AIFlags.PURSUING);
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
-        flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.45f);
-        flags.setFlag(AIFlags.BACK_OFF, 0.45f);
+        setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.45f);
+        setFlagSafe(flags, AIFlags.BACK_OFF, 0.45f);
 
         float facing = ship.getFacing();
         float fx = CombatPhysicsProfile.fastCosDeg(facing);
@@ -2245,8 +2282,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // Begin backing out under shields at 65% flux (while 35% shield buffer remains) rather than waiting
         // until 80%+ flux when compressed cruiser/frigate speeds make disengagement impossible.
         if (!allOutCharge && flux >= 0.65f && flags != null) {
-            flags.setFlag(AIFlags.BACK_OFF, 0.35f);
-            flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.35f);
+            setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
+            setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
             flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         }
     }
@@ -2272,6 +2309,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float lastHardFlux;
         float lastStructureHp;
         float lastArmorPool;
+        float lastFacingArmorIntegrity = 1.0f;
+        float lastArmorRelBearingDeg;
+        boolean hasLastArmorRelBearing;
         float emaNetFluxRise;
         float emaHardFluxRise;
         float emaDirectLoss;
@@ -2285,6 +2325,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float awayX;
         float awayY;
         boolean hasAwayVector;
+        final Vector2f campScratch = new Vector2f();
 
         void reset() {
             lastSampleAt = -1f;
@@ -2292,6 +2333,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             lastHardFlux = 0f;
             lastStructureHp = 0f;
             lastArmorPool = 0f;
+            lastFacingArmorIntegrity = 1.0f;
+            lastArmorRelBearingDeg = 0f;
+            hasLastArmorRelBearing = false;
             emaNetFluxRise = 0f;
             emaHardFluxRise = 0f;
             emaDirectLoss = 0f;
@@ -2354,29 +2398,37 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
         flags.unsetFlag(AIFlags.PURSUING);
-        flags.setFlag(AIFlags.BACK_OFF, 0.35f);
-        flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.35f);
+        setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
+        setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
+        // Spec 01 C2-INV-34: Clear stale BasicShipAI target overrides while breaking off so the hull is never yanked back into enemy fire.
+        clearTargetOverrideForEscape(ship);
         if (st.lastDepth <= 0f) {
             flags.unsetFlag(AIFlags.DO_NOT_VENT);
+            if (ship != null && ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
+                flags.unsetFlag(AIFlags.STAY_PHASED);
+            }
         } else if (ship != null && hasActiveIntactShield(ship)) {
             // Spec 01 C2-INV-30: Shielded warships inside live enemy gun envelopes must NEVER spin 180 deg
             // exposing unshielded engines under RUN_QUICKLY + MOVEMENT_DEST; keep shields forward while backing out!
             flags.unsetFlag(AIFlags.RUN_QUICKLY);
             flags.unsetFlag(AIFlags.MOVEMENT_DEST);
             if (ship.getFluxLevel() < 0.70f) {
-                flags.setFlag(AIFlags.KEEP_SHIELDS_ON, 0.35f);
+                setFlagSafe(flags, AIFlags.KEEP_SHIELDS_ON, 0.35f);
             }
             if (st.hasAwayVector) {
                 float threatDeg = CombatPhysicsProfile.fastAtan2Deg(-st.awayY, -st.awayX);
-                flags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS, 0.35f, Float.valueOf(threatDeg));
+                setFlagSafe(flags, AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS, 0.35f, Float.valueOf(threatDeg));
             }
         }
     }
 
     private static boolean hasActiveIntactShield(ShipAPI ship) {
         if (ship == null) return false;
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) return false;
         ShieldAPI sh = ship.getShield();
-        if (sh == null || sh.getType() == ShieldAPI.ShieldType.NONE) return false;
+        if (sh == null || sh.getType() == ShieldAPI.ShieldType.NONE || sh.getType() == ShieldAPI.ShieldType.PHASE) {
+            return false;
+        }
         com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
         return ft == null || !ft.isOverloadedOrVenting();
     }
@@ -2408,10 +2460,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (st.lastSampleAt >= 0f && now < st.lastSampleAt - 0.5f) {
             st.reset(); // battle clock restarted
         }
-        // Keep the intake EMAs warm even while exempt, so a lifted exemption evaluates on real data. Exemptions are
-        // re-evaluated on the 4 Hz sample only: the martyrdom test walks the division and lowercases hull names.
-        boolean sampled = sampleSurvivalIntake(ship, st, now);
+        // Keep the intake EMAs warm even while exempt, so a lifted exemption evaluates on real data. Exemptions and
+        // live enemy gun-envelope depth/threat bearing are evaluated on the 4 Hz sample before sampling facing armor.
+        boolean sampled = st.lastSampleAt < 0f || (now - st.lastSampleAt) >= SURVIVAL_SAMPLE_SEC;
         if (sampled) {
+            float depth = CombatPhysicsProfile.computeDepthInsideLiveEnemyGunEnvelope(engine, ship, SURVIVAL_AWAY_SCRATCH);
+            st.lastDepth = depth;
+            float awayLenSq = SURVIVAL_AWAY_SCRATCH[0] * SURVIVAL_AWAY_SCRATCH[0]
+                    + SURVIVAL_AWAY_SCRATCH[1] * SURVIVAL_AWAY_SCRATCH[1];
+            if (depth > 0f && awayLenSq > 0.01f) {
+                st.awayX = SURVIVAL_AWAY_SCRATCH[0];
+                st.awayY = SURVIVAL_AWAY_SCRATCH[1];
+                st.hasAwayVector = true;
+            } else if (depth <= 0f) {
+                st.hasAwayVector = false;
+            }
+            sampleSurvivalIntake(ship, st, now);
             st.exempt = isExemptFromSurvivalBreakOff(engine, ship, div, skillProf, ramMode, now);
         }
         if (st.exempt || ship.isRetreating()) {
@@ -2449,7 +2513,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         return false;
     }
 
-    /** Samples flux, hard flux and hull + facing armor every {@link #SURVIVAL_SAMPLE_SEC}; returns true on a new sample. */
+    /** Samples flux, hard flux and hull + facing-quadrant armor every {@link #SURVIVAL_SAMPLE_SEC}; returns true on a new sample. */
     private static boolean sampleSurvivalIntake(ShipAPI ship, SurvivalHorizonState st, float now) {
         if (st.lastSampleAt >= 0f && now - st.lastSampleAt < SURVIVAL_SAMPLE_SEC) {
             return false;
@@ -2457,11 +2521,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
         float flux = (ft != null) ? ft.getCurrFlux() : 0f;
         float hard = (ft != null) ? ft.getHardFlux() : 0f;
-        float armorPool = estimateFacingArmorPool(ship);
+        float threatWorldDeg = resolvePrimaryThreatBearingDeg(ship, st);
+        float relBearingDeg = shortestAngleDiffDeg(ship.getFacing(), threatWorldDeg);
+        float facingIntegrity = resolveFacingQuadrantArmorIntegrity(ship, threatWorldDeg);
+        float armorPool = SURVIVAL_ARMOR_ABSORB_MULT * resolveShipArmorRating(ship) * facingIntegrity;
         float structure = resolveCurrentHullHp(ship) + armorPool;
         if (st.lastSampleAt >= 0f) {
+            // If the incoming threat quadrant rotated significantly (> 40 deg relative to ship facing),
+            // re-baseline previous structure HP to the new quadrant's armor pool so rotating sides never
+            // injects a synthetic direct-loss spike into emaDirectLoss.
+            if (st.hasLastArmorRelBearing && Math.abs(shortestAngleDiffDeg(st.lastArmorRelBearingDeg, relBearingDeg)) > 40f) {
+                st.lastStructureHp += (armorPool - st.lastArmorPool);
+            }
             float dt = Math.max(1e-3f, now - st.lastSampleAt);
-            float alpha = 1f - (float) Math.exp(-dt / SURVIVAL_EMA_TAU_SEC);
+            float x = dt / SURVIVAL_EMA_TAU_SEC;
+            float expDenom = 1f + x * (1f + x * (0.5f + x * (0.16666667f + x * 0.04166667f)));
+            float alpha = 1f - (1f / expDenom);
             if (ft != null && !ft.isOverloadedOrVenting()) {
                 st.emaNetFluxRise += ((flux - st.lastFlux) / dt - st.emaNetFluxRise) * alpha;
                 st.emaHardFluxRise += ((hard - st.lastHardFlux) / dt - st.emaHardFluxRise) * alpha;
@@ -2477,6 +2552,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         st.lastHardFlux = hard;
         st.lastStructureHp = structure;
         st.lastArmorPool = armorPool;
+        st.lastFacingArmorIntegrity = facingIntegrity;
+        st.lastArmorRelBearingDeg = relBearingDeg;
+        st.hasLastArmorRelBearing = true;
         return true;
     }
 
@@ -2486,17 +2564,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             DivisionState div,
             SurvivalHorizonState st,
             float now) {
-        float depth = CombatPhysicsProfile.computeDepthInsideLiveEnemyGunEnvelope(engine, ship, SURVIVAL_AWAY_SCRATCH);
-        st.lastDepth = depth;
-        float awayLenSq = SURVIVAL_AWAY_SCRATCH[0] * SURVIVAL_AWAY_SCRATCH[0]
-                + SURVIVAL_AWAY_SCRATCH[1] * SURVIVAL_AWAY_SCRATCH[1];
-        if (depth > 0f && awayLenSq > 0.01f) {
-            st.awayX = SURVIVAL_AWAY_SCRATCH[0];
-            st.awayY = SURVIVAL_AWAY_SCRATCH[1];
-            st.hasAwayVector = true;
-        } else if (depth <= 0f) {
-            st.hasAwayVector = false;
-        }
+        float depth = st.lastDepth;
         PermanentDivisionManager.DivisionMissionType activeM = DivisionCommanderAI.resolveActiveMission(div, now);
         boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
                 || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
@@ -2579,7 +2647,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float tDeath = steadyIntactLowFluxShield
                 ? SURVIVAL_UNBOUNDED_SEC
                 : computeSurvivalTimeToDeath(ship, st, hullRisk, effectiveArmorMult);
-        float tEscape = computeSurvivalTimeToEscape(ship, depth, SURVIVAL_AWAY_SCRATCH[0], SURVIVAL_AWAY_SCRATCH[1]);
+        float tEscape = computeSurvivalTimeToEscape(
+                ship, depth, st.hasAwayVector ? st.awayX : 0f, st.hasAwayVector ? st.awayY : 0f);
         // Cap effective disengage horizon at 14s so slow 25-45 speed capitals (Invictus, Onslaught, Legion, Astral)
         // don't compute 30-50s theoretical escape times and latch permanent BACK_OFF on minor chip damage!
         float effTEscape = Math.min(tEscape, 14.0f);
@@ -2588,12 +2657,18 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 && (ship.getHullSize() == ShipAPI.HullSize.CAPITAL_SHIP
                         || ship.getHullSize() == ShipAPI.HullSize.CRUISER)
                 && ship.getMaxSpeed() < 60f;
+        // Spec 01 C2-INV-34: When a slow armored / shieldless capital's threat-facing quadrant armor is breached
+        // (< 35% intact), unlock Survival Horizon break-off well before catastrophic 35% hull collapse!
+        boolean facingArmorBreached = st.lastFacingArmorIntegrity < 0.35f;
         st.lastTimeToDeath = tDeath;
         st.lastTimeToEscape = tEscape;
         st.lastHorizonMult = horizonMult;
 
         if (!st.breakingOff) {
-            boolean allowTrigger = !slowShieldlessCapital || hullLevel < 0.35f || tEscape <= 8.0f;
+            boolean allowTrigger = !slowShieldlessCapital
+                    || hullLevel < 0.38f
+                    || (facingArmorBreached && hullLevel < 0.72f)
+                    || tEscape <= 8.0f;
             if (allowTrigger && depth > 0f && tDeath < horizonMult * effTEscape) {
                 st.breakingOff = true;
                 st.breakOffSince = now;
@@ -2617,16 +2692,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean cooledReadyToReengage = fluxLevel < 0.38f && hardFrac < 0.24f
                 && st.emaDirectLoss < SURVIVAL_MIN_INTAKE_PER_SEC
                 && ship.getHullLevel() >= 0.45f;
-        boolean slowArmorDreadnoughtHold = slowShieldlessCapital && ship.getHullLevel() >= 0.38f;
+        boolean slowArmorDreadnoughtHold = slowShieldlessCapital && ship.getHullLevel() >= 0.42f && !facingArmorBreached;
         if (clearAndCooling || recovered || cooledReadyToReengage || slowArmorDreadnoughtHold) {
             st.breakingOff = false;
         }
     }
 
     /**
-     * Seconds until {@code ship} loses its facing armor plus the {@code hullRisk} share of its hull at the measured
-     * intake: while the shield holds and flux climbs, time to overload, then the fire the shield was absorbing lands
-     * on armor and hull together with any direct loss.
+     * Seconds until {@code ship} loses its facing-quadrant armor plus the {@code hullRisk} share of its hull at the
+     * measured intake:
+     * <ul>
+     *   <li>Phase hulls ({@code getPhaseCloak() != null}): models cloak-collapse forced-uncloak ceiling above 78% flux
+     *       and post-uncloak unshielded vulnerability (Spec 01 C2-INV-34).</li>
+     *   <li>Shielded hulls: time to overload, then incoming fire lands on facing-quadrant armor and hull.</li>
+     *   <li>Shieldless / shield-down / high-flux hulls: evaluates realistic facing-quadrant armor protection toward
+     *       the incoming threat bearing instead of optimistic whole-hull armor × 3.0.</li>
+     * </ul>
      */
     static float computeSurvivalTimeToDeath(ShipAPI ship, SurvivalHorizonState st, float hullRisk) {
         return computeSurvivalTimeToDeath(ship, st, hullRisk, 1.0f);
@@ -2634,30 +2715,76 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
     static float computeSurvivalTimeToDeath(ShipAPI ship, SurvivalHorizonState st, float hullRisk, float armorWeight) {
         com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+        float directLoss = Math.max(0f, st.emaDirectLoss);
+        float maxFlux = (ft != null) ? ft.getMaxFlux() : 0f;
+        float currFlux = (ft != null) ? ft.getCurrFlux() : 0f;
+        float fluxFrac = (maxFlux > 1f) ? (currFlux / maxFlux) : 0f;
+
+        // 1. Phase-cloak survival model (Spec 01 C2-INV-34): phase ships have no physical shield once forced out of
+        // phase; above 78% flux remaining cloak buffer before forced uncloak/overload compresses sharply.
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
+            boolean cloakUsable = ft != null && !ft.isOverloadedOrVenting() && maxFlux > 1f;
+            float hardRise = Math.max(0f, st.emaHardFluxRise);
+            float netRise = Math.max(0f, st.emaNetFluxRise);
+            float effectiveRate = Math.max(hardRise, netRise);
+            if (cloakUsable && fluxFrac >= 0.78f && st.lastDepth > 0f) {
+                float satNorm = Math.max(0f, Math.min(1f, (fluxFrac - 0.78f) / 0.16f));
+                float minCollapseRate = maxFlux * (0.045f + 0.14f * satNorm);
+                if (effectiveRate < minCollapseRate) {
+                    effectiveRate = minCollapseRate;
+                }
+            }
+            if (directLoss + effectiveRate < SURVIVAL_MIN_INTAKE_PER_SEC) {
+                return SURVIVAL_UNBOUNDED_SEC;
+            }
+            float buffer = resolveEffectiveArmorBuffer(ship, st, armorWeight, true)
+                    + hullRisk * resolveCurrentHullHp(ship);
+            if (cloakUsable && effectiveRate > 1f) {
+                float effectiveCapFrac = (fluxFrac >= 0.78f)
+                        ? Math.max(fluxFrac + 0.02f, 0.90f - 0.10f * Math.min(1f, (fluxFrac - 0.78f) / 0.14f))
+                        : 0.94f;
+                float usableHeadroom = Math.max(0f, effectiveCapFrac * maxFlux - currFlux);
+                float tUncloak = usableHeadroom / effectiveRate;
+                float lostBeforeUncloak = directLoss * tUncloak;
+                if (lostBeforeUncloak >= buffer && directLoss > 1f) {
+                    return buffer / directLoss;
+                }
+                float postUncloakRate = Math.max(directLoss, effectiveRate * 0.85f);
+                float postUncloakSurv = (buffer - lostBeforeUncloak) / Math.max(1f, postUncloakRate);
+                float uncloakVulnScale = (fluxFrac >= 0.78f)
+                        ? Math.max(0.28f, 0.75f - 2.60f * (fluxFrac - 0.78f))
+                        : 0.85f;
+                return Math.min(SURVIVAL_UNBOUNDED_SEC, tUncloak + postUncloakSurv * uncloakVulnScale);
+            }
+            return (directLoss > 1f) ? Math.min(SURVIVAL_UNBOUNDED_SEC, buffer / directLoss) : SURVIVAL_UNBOUNDED_SEC;
+        }
+
+        // 2. Standard shielded and shieldless armored warships
         ShieldAPI sh = ship.getShield();
         boolean shieldCapable = sh != null
                 && sh.getType() != ShieldAPI.ShieldType.NONE
+                && sh.getType() != ShieldAPI.ShieldType.PHASE
                 && ft != null
                 && !ft.isOverloadedOrVenting()
-                && ft.getMaxFlux() > 1f;
-        float directLoss = Math.max(0f, st.emaDirectLoss);
+                && maxFlux > 1f;
         float fluxPerDamage = (sh != null) ? Math.max(0.35f, sh.getFluxPerPointOfDamage()) : 1f;
         float shieldDamage = shieldCapable ? Math.max(0f, st.emaHardFluxRise) / fluxPerDamage : 0f;
         if (directLoss + shieldDamage < SURVIVAL_MIN_INTAKE_PER_SEC) {
             return SURVIVAL_UNBOUNDED_SEC;
         }
-        float buffer = st.lastArmorPool * Math.max(0.25f, armorWeight) + hullRisk * resolveCurrentHullHp(ship);
+        boolean unshieldedOrHighFlux = !shieldCapable || fluxFrac >= 0.70f || directLoss >= SURVIVAL_MIN_INTAKE_PER_SEC;
+        float buffer = resolveEffectiveArmorBuffer(ship, st, armorWeight, unshieldedOrHighFlux)
+                + hullRisk * resolveCurrentHullHp(ship);
         // Only hostile shield hard-flux rise threatens overload at moderate flux — a ship firing its own weapons
         // generates soft flux that halts the moment it eases off the trigger. Above 70% flux (or under direct
         // armor/hull damage), include total net rise so imminent self-overload under fire still breaks off.
         float hardRise = Math.max(0f, st.emaHardFluxRise);
         float rawNetRise = Math.max(0f, st.emaNetFluxRise);
-        float fluxFrac = (ft != null && ft.getMaxFlux() > 1f) ? (ft.getCurrFlux() / ft.getMaxFlux()) : 0f;
         float effectiveShieldRise = (fluxFrac >= 0.70f || directLoss >= SURVIVAL_MIN_INTAKE_PER_SEC)
                 ? Math.max(hardRise, rawNetRise)
                 : Math.min(rawNetRise, hardRise * 1.15f);
         if (shieldCapable && effectiveShieldRise > 1f) {
-            float headroom = Math.max(0f, ft.getMaxFlux() - ft.getCurrFlux());
+            float headroom = Math.max(0f, maxFlux - currFlux);
             float tOverload = headroom / effectiveShieldRise;
             float lostBeforeOverload = directLoss * tOverload;
             if (lostBeforeOverload >= buffer) {
@@ -2781,10 +2908,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             float halfW = (engine.getMapWidth() > 2000f) ? (engine.getMapWidth() * 0.5f) : 9000f;
             float halfH = (engine.getMapHeight() > 2000f) ? (engine.getMapHeight() * 0.5f) : 9000f;
             float pullDist = Math.max(680f, Math.min(1100f, st.lastDepth + 340f));
-            Vector2f campPt = new Vector2f(
+            st.campScratch.set(
                     clampCoordinate(sLoc.x + escX * pullDist, -halfW + 650f, halfW - 650f),
                     clampCoordinate(sLoc.y + escY * pullDist, -halfH + 650f, halfH - 650f));
-            flags.setFlag(AIFlags.CAMP_LOCATION, 0.35f, campPt);
+            setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.35f, st.campScratch);
         }
 
         float facing = ship.getFacing();
@@ -2886,17 +3013,79 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         return closest;
     }
 
-    /** Seconds to stop closing on the threats and clear the deepest enemy gun envelope at 80% ungoverned speed. */
+    /**
+     * Seconds to stop closing on the threats and clear the deepest enemy gun envelope (Spec 01 C2-INV-34).
+     *
+     * <p>Models phase-cloak hard-flux speed collapse above 58% flux (toward Starsector's ~0.33x phase slowdown floor)
+     * and slow armored/shieldless capital reverse-gear vs turn-away escape kinematics.
+     */
     static float computeSurvivalTimeToEscape(ShipAPI ship, float depth, float awayX, float awayY) {
-        float maxSpd = Math.max(35f, resolveUngovernedMaxSpeed(ship));
-        float decel = Math.max(12f, ship.getDeceleration());
+        float baseMaxSpd = resolveUngovernedMaxSpeed(ship);
+        float maxSpd = Math.max(15f, baseMaxSpd);
+        float decel = Math.max(10f, ship.getDeceleration());
         float closing = 0f;
         Vector2f vel = ship.getVelocity();
         if (depth > 0f && vel != null) {
             closing = Math.max(0f, -(vel.x * awayX + vel.y * awayY));
         }
         float brakingDist = closing * closing / (2f * decel);
-        return closing / decel + (depth + brakingDist) / (0.80f * maxSpd) + 1.0f;
+        float escapeDist = Math.max(0f, depth) + brakingDist;
+        float effEscapeSpeed = 0.80f * maxSpd;
+
+        // 1. Phase-ship cloak-collapse speed degradation (Spec 01 C2-INV-34):
+        // Starsector slows phase ships down toward ~33% top speed as hard flux climbs past soft thresholds.
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
+            com.fs.starfarer.api.combat.FluxTrackerAPI ft = ship.getFluxTracker();
+            float fluxFrac = (ft != null && ft.getMaxFlux() > 1f) ? (ft.getCurrFlux() / ft.getMaxFlux()) : ship.getFluxLevel();
+            float hardFrac = (ft != null && ft.getMaxFlux() > 1f) ? (ft.getHardFlux() / ft.getMaxFlux()) : fluxFrac;
+            float phaseLoad = Math.max(fluxFrac, hardFrac * 1.15f);
+            if (phaseLoad >= 0.58f) {
+                float collapseNorm = Math.max(0f, Math.min(1f, (phaseLoad - 0.58f) / 0.34f));
+                float phaseSpeedMult = 1.0f - 0.65f * collapseNorm; // 1.00 -> 0.35
+                // Avoid double-penalizing if live PhaseCloakStats already depressed ship.getMaxSpeed() below base hull speed
+                float hullBaseSpd = (ship.getHullSpec() != null && ship.getHullSpec().getEngineSpec() != null)
+                        ? ship.getHullSpec().getEngineSpec().getMaxSpeed()
+                        : 0f;
+                float alreadyApplied = (hullBaseSpd > 10f && maxSpd < hullBaseSpd * 0.95f)
+                        ? Math.max(0.35f, maxSpd / hullBaseSpd)
+                        : 1.0f;
+                if (phaseSpeedMult < alreadyApplied) {
+                    effEscapeSpeed *= (phaseSpeedMult / alreadyApplied);
+                }
+            }
+            return closing / decel + escapeDist / Math.max(10f, effEscapeSpeed) + 1.0f;
+        }
+
+        // 2. Slow armored / shieldless capitals & heavy cruisers: model actual reverse-gear vs turn-away kinematics
+        // instead of assuming instantaneous 80% forward sprint speed out of the gun envelope.
+        boolean slowHeavyHull = (ship.getHullSize() == ShipAPI.HullSize.CAPITAL_SHIP
+                || ship.getHullSize() == ShipAPI.HullSize.CRUISER)
+                && maxSpd < 70f
+                && (BattlefieldFirepowerEvaluator.isShieldlessArmorTank(ship)
+                        || !hasActiveIntactShield(ship)
+                        || ship.getFluxLevel() >= 0.65f);
+        if (slowHeavyHull && depth > 0f && (awayX * awayX + awayY * awayY) > 0.01f) {
+            float facing = ship.getFacing();
+            float fx = CombatPhysicsProfile.fastCosDeg(facing);
+            float fy = CombatPhysicsProfile.fastSinDeg(facing);
+            float bowDotAway = fx * awayX + fy * awayY; // -1 = bow toward enemy, +1 = bow already toward escape
+            if (bowDotAway < 0.70f) {
+                float align01 = Math.max(0f, Math.min(1f, (bowDotAway + 1f) * 0.5f));
+                // Reverse-gear backing speed is ~54% of maxSpeed when pointed nose-on to threat, rising to 80% aligned
+                float reverseEffSpeed = Math.max(10f, maxSpd * (0.54f + 0.26f * align01));
+                float tReverse = closing / decel + escapeDist / reverseEffSpeed + 1.0f;
+                // Alternative: turn bow onto escape vector at maxTurnRate then sprint at 78% maxSpeed
+                float maxTurnRate = Math.max(6f, ship.getMaxTurnRate());
+                float turnDeg = 90f * Math.max(0f, 1f - bowDotAway); // exact linear approx: 180 deg at -1, 90 deg at 0
+                float tTurnAndSprint = turnDeg / maxTurnRate
+                        + closing / decel
+                        + escapeDist / Math.max(10f, 0.78f * maxSpd)
+                        + 1.0f;
+                return Math.min(tReverse, tTurnAndSprint);
+            }
+        }
+
+        return closing / decel + escapeDist / Math.max(12f, effEscapeSpeed) + 1.0f;
     }
 
     private static float resolveCurrentHullHp(ShipAPI ship) {
@@ -2905,8 +3094,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         return Math.max(0f, ship.getHullLevel()) * Math.max(1f, ship.getMaxHitpoints());
     }
 
-    /** Armor standing between the fire and the hull: {@code 3 x armor rating x bow armor integrity}. */
-    private static float estimateFacingArmorPool(ShipAPI ship) {
+    private static float resolveShipArmorRating(ShipAPI ship) {
         float rating = 0f;
         com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
         if (grid != null) {
@@ -2918,7 +3106,110 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (rating <= 0f) {
             rating = ship.isCapital() ? 1500f : (ship.isCruiser() ? 1000f : (ship.isDestroyer() ? 550f : 300f));
         }
-        float integrity = BattlefieldFirepowerEvaluator.computeShipArmorIntegrityRatio(ship);
+        return rating;
+    }
+
+    private static float resolvePrimaryThreatBearingDeg(ShipAPI ship, SurvivalHorizonState st) {
+        if (st != null && st.hasAwayVector) {
+            return CombatPhysicsProfile.fastAtan2Deg(-st.awayY, -st.awayX);
+        }
+        return (ship != null) ? ship.getFacing() : 0f;
+    }
+
+    /**
+     * Evaluates armor integrity [0..1] on the ±45 deg quadrant facing {@code threatWorldDeg} via {@link com.fs.starfarer.api.combat.ArmorGridAPI}
+     * (zero allocations, zero transcendental Math calls, safe null fallback for headless {@code SimArena} proxies).
+     */
+    static float resolveFacingQuadrantArmorIntegrity(ShipAPI ship, float threatWorldDeg) {
+        if (ship == null) return 1.0f;
+        try {
+            com.fs.starfarer.api.combat.ArmorGridAPI grid = ship.getArmorGrid();
+            if (grid != null) {
+                float[][] cells = grid.getGrid();
+                if (cells != null && cells.length > 0 && cells[0] != null && cells[0].length > 0) {
+                    int gw = cells.length;
+                    int gh = cells[0].length;
+                    int leftOf = grid.getLeftOf();
+                    int below = grid.getBelow();
+                    float cx = (leftOf > 0 && leftOf < gw) ? leftOf : (gw - 1) * 0.5f;
+                    float cy = (below > 0 && below < gh) ? below : (gh - 1) * 0.5f;
+                    float relDeg = shortestAngleDiffDeg(ship.getFacing(), threatWorldDeg);
+                    // Starsector armor grid local axes: +Y = bow (relDeg 0), -X = port (+90), +X = starboard (-90), -Y = stern (180)
+                    float dirX = -CombatPhysicsProfile.fastSinDeg(relDeg);
+                    float dirY = CombatPhysicsProfile.fastCosDeg(relDeg);
+                    float maxCell = grid.getMaxArmorInCell();
+                    float sum = 0f;
+                    int count = 0;
+                    for (int ix = 0; ix < gw; ix++) {
+                        float dx = ix - cx;
+                        float[] col = cells[ix];
+                        if (col == null) continue;
+                        int colLen = Math.min(gh, col.length);
+                        for (int iy = 0; iy < colLen; iy++) {
+                            float dy = iy - cy;
+                            float dSq = dx * dx + dy * dy;
+                            if (dSq < 0.25f) continue;
+                            float dot = dx * dirX + dy * dirY;
+                            if (dot <= 0f || dot * dot < 0.50f * dSq) continue; // ±45 deg facing quadrant
+                            float frac = (maxCell > 0f) ? (col[iy] / maxCell) : grid.getArmorFraction(ix, iy);
+                            if (Float.isNaN(frac)) continue;
+                            if (frac < 0f) frac = 0f;
+                            else if (frac > 1f) frac = 1f;
+                            sum += frac;
+                            count++;
+                        }
+                    }
+                    if (count > 0) {
+                        return Math.max(0f, Math.min(1f, sum / count));
+                    }
+                }
+            }
+            float rating = resolveShipArmorRating(ship);
+            if (rating > 1f) {
+                float sliceAvg = ship.getAverageArmorInSlice(threatWorldDeg, 90f);
+                if (sliceAvg > 0f && !Float.isNaN(sliceAvg)) {
+                    return Math.max(0f, Math.min(1f, sliceAvg / rating));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.max(0f, Math.min(1f, BattlefieldFirepowerEvaluator.computeShipArmorIntegrityRatio(ship)));
+    }
+
+    /**
+     * Effective armor absorption buffer for Survival Horizon TTD.
+     * When shields are absent, down, or high-flux, evaluates realistic single-quadrant facing armor protection
+     * (~1.55x facing integrity, quadratically tapered once breached below 45%) instead of optimistic 3.0x whole-hull armor.
+     */
+    private static float resolveEffectiveArmorBuffer(
+            ShipAPI ship,
+            SurvivalHorizonState st,
+            float armorWeight,
+            boolean unshieldedOrHighFlux) {
+        float w = Math.max(0.25f, armorWeight);
+        if (!unshieldedOrHighFlux) {
+            return st.lastArmorPool * w;
+        }
+        float integrity = Math.max(0f, Math.min(1f, st.lastFacingArmorIntegrity));
+        // Thin breached Starsector armor loses quadratic damage-reduction efficiency below 45% integrity
+        float effIntegrity = (integrity < 0.45f)
+                ? (integrity * (0.55f + integrity))
+                : integrity;
+        float rating = resolveShipArmorRating(ship);
+        // When a real ArmorGrid (or shieldless tank hull) is exposed directly to fire, cap facing-quadrant
+        // armor absorption to 1.55x rating * effIntegrity rather than optimistic whole-hull 3.0x rating.
+        boolean hasConcreteGridOrShieldless = (ship.getArmorGrid() != null)
+                || BattlefieldFirepowerEvaluator.isShieldlessArmorTank(ship)
+                || ShipCapabilityProfile.hasTruePhaseCloak(ship);
+        float mult = hasConcreteGridOrShieldless ? 1.55f : SURVIVAL_ARMOR_ABSORB_MULT;
+        float quadrantPool = mult * rating * effIntegrity;
+        return Math.min(st.lastArmorPool, quadrantPool) * w;
+    }
+
+    /** Armor standing between the fire and the hull: {@code 3 x armor rating x bow armor integrity}. */
+    private static float estimateFacingArmorPool(ShipAPI ship) {
+        float rating = resolveShipArmorRating(ship);
+        float integrity = resolveFacingQuadrantArmorIntegrity(ship, ship != null ? ship.getFacing() : 0f);
         return SURVIVAL_ARMOR_ABSORB_MULT * rating * Math.max(0f, Math.min(1f, integrity));
     }
 
@@ -3082,6 +3373,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         final Vector2f sanctuaryAnchor = new Vector2f();
         final Vector2f activeWaypoint = new Vector2f();
         final Vector2f steerPoint = new Vector2f();
+        final Vector2f flagMoveDestScratch = new Vector2f();
+        final Vector2f flagCampLocScratch = new Vector2f();
         float lastSteerBearingDeg = 0f;
         boolean hasSteerPoint = false;
         float transitSkirtSide = 0f;
@@ -3109,6 +3402,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (ship == null) return false;
         IsolatedCaptainState st = ISOLATED_STATE.get(ship);
         return st != null && st.active;
+    }
+
+    /** O(1) query alias for {@link #isShipIsolatedUnderCaptainRescue(ShipAPI)} (Spec 01 C2-INV-34). */
+    public static boolean isIsolatedCaptainRescueActive(ShipAPI ship) {
+        return isShipIsolatedUnderCaptainRescue(ship);
     }
 
     /** Returns the active rescue phase ({@code SEEK_SANCTUARY} or {@code TRANSIT_REAR_TO_PARENT}) or null. */
@@ -3154,10 +3452,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         flags.unsetFlag(AIFlags.BACK_OFF);
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
-        flags.setFlag(AIFlags.DO_NOT_PURSUE, 0.75f);
-        flags.setFlag(AIFlags.RUN_QUICKLY, 0.75f);
-        flags.setFlag(AIFlags.MOVEMENT_DEST, 0.75f, new Vector2f(st.steerPoint));
-        flags.setFlag(AIFlags.CAMP_LOCATION, 0.75f, new Vector2f(st.steerPoint));
+        setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.75f);
+        setFlagSafe(flags, AIFlags.RUN_QUICKLY, 0.75f);
+        st.flagMoveDestScratch.set(st.steerPoint);
+        st.flagCampLocScratch.set(st.steerPoint);
+        setFlagSafe(flags, AIFlags.MOVEMENT_DEST, 0.75f, st.flagMoveDestScratch);
+        setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.75f, st.flagCampLocScratch);
+        // Spec 01 C2-INV-34: Clear stale BasicShipAI target overrides throughout SEEK_SANCTUARY and
+        // TRANSIT_REAR_TO_PARENT so the cut-off hull is never pulled back into enemy guns mid-escape.
+        clearTargetOverrideForEscape(ship);
     }
 
     /**
@@ -3181,19 +3484,23 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             return false;
         }
         String shipId = ship.getId();
+        IsolatedCaptainState st = ISOLATED_STATE.get(ship);
         boolean directOrder = shipId != null && div.directOrderShipIds != null && div.directOrderShipIds.contains(shipId);
-        List<ShipAPI> alive = div.getAliveMembers();
-        if (directOrder
+        // Hard aborts always cancel rescue (explicit player/OTC override, full assault, retreat, or gauntlet breakout).
+        boolean hardAbort = directOrder
                 || ship.isRetreating()
                 || OtcAI.isPlayerManuallyPiloting(engine, ship)
                 || OtcAI.isFullAssaultActive(engine, myGroup)
                 || div.isEliminateEnemyOrder()
                 || div.isAssaultObjectiveOrder()
-                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
-                || div.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE
+                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET;
+        // Spec 01 C2-INV-34: Aggressive division-wide intents block NEW rescue entry, but MUST NOT prematurely
+        // abort an ALREADY-ACTIVE isolated rescue mid-escape simply because the distant parent division shifted to
+        // CLOSE_UP / PRESS_HOME / GIVE_GENERAL_CHASE while the straggler is still crossing enemy space!
+        boolean entryBlockedByIntent = div.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE
                 || div.currentIntent == DivisionIntentType.PRESS_HOME
-                || div.currentIntent == DivisionIntentType.CLOSE_UP
-                || alive == null || alive.size() < 2) {
+                || div.currentIntent == DivisionIntentType.CLOSE_UP;
+        if (hardAbort || ((st == null || !st.active) && entryBlockedByIntent)) {
             clearIsolatedCaptainRescue(ship, div);
             return false;
         }
@@ -3201,7 +3508,6 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         Vector2f sLoc = ship.getLocation();
         if (sLoc == null) return false;
         float now = engine.getTotalElapsedTime(false);
-        IsolatedCaptainState st = ISOLATED_STATE.get(ship);
 
         // O(1) zero-allocation 60 Hz fast path: if not currently isolated and not flagged as a detached straggler
         // by OtcAI telemetry, only inspect ships separated by extreme distance (>= 2400u * wScale) from parent.
@@ -3219,6 +3525,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             if ((qdx * qdx + qdy * qdy) < extremeThresh * extremeThresh) {
                 return false;
             }
+        }
+
+        if (div.countAliveMembers() < 2) {
+            clearIsolatedCaptainRescue(ship, div);
+            return false;
         }
 
         if (st == null) {
@@ -3256,13 +3567,16 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // Measure distance to the nearest non-isolated sister in the same division so ships fighting together in a
         // coherent sub-group are NEVER falsely marked isolated simply because the flagship moved off!
         float nearestSisterDist = Float.MAX_VALUE;
-        for (int i = 0, n = alive.size(); i < n; i++) {
-            ShipAPI m = alive.get(i);
-            if (m == null || m == ship || m.getLocation() == null) continue;
-            String mid = m.getId();
-            if (mid != null && div.isolatedShipIds.contains(mid)) continue;
-            float dm = DivisionCommanderAI.distance(sLoc, m.getLocation());
-            if (dm < nearestSisterDist) nearestSisterDist = dm;
+        List<ShipAPI> members = div.members;
+        if (members != null) {
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI m = members.get(i);
+                if (m == null || m == ship || !m.isAlive() || m.isHulk() || m.isExpired() || m.getLocation() == null) continue;
+                String mid = m.getId();
+                if (mid != null && div.isolatedShipIds.contains(mid)) continue;
+                float dm = DivisionCommanderAI.distance(sLoc, m.getLocation());
+                if (dm < nearestSisterDist) nearestSisterDist = dm;
+            }
         }
 
         if (!st.active && (nearestSisterDist < detachDistFloor
@@ -3337,7 +3651,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean dwellElapsed = (now - st.enteredAt) >= ISOLATED_MIN_DWELL_SEC;
         boolean closeToParentOrSister = (distToParent <= reattachDistCeil)
                 || (nearestSisterDist <= sisterReattachCeil);
-        if (dwellElapsed && closeToParentOrSister && !directCorridorInterdicted) {
+        boolean tightlyRejoined = (distToParent <= 850f * wScale) || (nearestSisterDist <= 850f * wScale);
+        boolean localWaterSafe = tightlyRejoined
+                || evaluatePointHostileTsfDps(engine, mySide, sLoc.x, sLoc.y, 120f) <= safeDpsCeiling * 0.75f;
+        if (dwellElapsed && closeToParentOrSister && !directCorridorInterdicted && localWaterSafe) {
             st.active = false;
             st.hasSteerPoint = false;
             if (shipId != null) {
@@ -3369,11 +3686,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
         float sx = 0f, sy = 0f;
         int cnt = 0;
-        List<ShipAPI> alive = div.getAliveMembers();
-        if (alive != null) {
-            for (int i = 0, n = alive.size(); i < n; i++) {
-                ShipAPI m = alive.get(i);
-                if (m == null || m == isolatedShip || m.getLocation() == null) continue;
+        List<ShipAPI> members = div.members;
+        if (members != null) {
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI m = members.get(i);
+                if (m == null || m == isolatedShip || !m.isAlive() || m.isHulk() || m.isExpired() || m.getLocation() == null) continue;
                 String id = m.getId();
                 if (id != null && (div.detachedStragglerIds.contains(id) || div.isolatedShipIds.contains(id))) continue;
                 sx += m.getLocation().x;
@@ -3922,7 +4239,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         // Avoid ramming an adjacent friendly hull directly in front
         if (ShipSystemCoordinator.findImminentFriendlyInForwardPath(
-                engine, ship, div != null ? div.getAliveMembers() : null, myGroup, 260f) != null) {
+                engine, ship, div != null ? div.members : null, myGroup, 260f) != null) {
             return;
         }
 

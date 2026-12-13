@@ -1109,119 +1109,41 @@ public class DivisionAutoFormer {
                 || div.archetype == DivisionArchetype.MISSILE_DESTROYER_DIVISION);
 
         // Customizable Fleet Doctrine division-type modifiers (intra-spacing, inter-spacing, standoff, leash, opening & main missions, preferred space)
+        // Spec 01 C2-INV-34: Player and AI faction divisions apply FleetDoctrineConfig symmetrically (including standoff,
+        // strike range, carrier standoff, and doctrinalEngineTelegraph -> activeEngineTelegraph inheritance).
         PermanentDivisionManager.DoctrineDivisionType docType =
                 PermanentDivisionManager.DoctrineDivisionType.forArchetype(div.archetype);
         boolean isPlayerOwnedDiv = (div.side == 0) && (div.flagship == null || !div.flagship.isAlly());
         if (isPlayerOwnedDiv) {
             PermanentDivisionManager.FleetDoctrineConfig docCfg = PermanentDivisionManager.getFleetDoctrine();
-            div.stationSpacing = docCfg.getStationSpacing(docType);
-            div.divisionInterval = docCfg.getDivisionInterval(docType);
-            div.openingPhaseDurationSeconds = docCfg.getOpeningDurationSeconds();
-            div.openingMission = docCfg.getOpeningMission(docType);
-            div.mainMission = docCfg.getMainMission(docType);
-            float cfgStandoff = docCfg.isStandoffMatchGuns(docType)
-                    ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, docCfg)
-                    : docCfg.getStandoffRange(docType);
-            div.hasExplicitCustomStandoff = !docCfg.isStandoffMatchGuns(docType);
-            div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                    div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
-            div.hasExplicitCustomStrikeRange = !docCfg.isStrikeMatchWeapons(docType);
-            if (div.hasExplicitCustomStrikeRange) {
-                div.strikeRange = Math.max(PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS,
-                        Math.min(div.standoffRange, docCfg.getStrikeRange(docType)));
-            }
-            div.carrierStandoffMatchFighterRange = docCfg.isCarrierStandoffMatchFighterRange(docType);
-            div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
-            div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
-                    ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, docCfg)
-                    : docCfg.getCarrierStandoffRange(docType);
-            div.stationKeepingMult = docCfg.getStationKeepingMult(docType);
-            div.doctrinalMovementStickiness = docCfg.getMovementStickiness(docType);
-            div.activeMovementStickiness = div.doctrinalMovementStickiness;
-            div.speedGovernorEnabled = docCfg.isSpeedGovernorEnabled();
-            div.doctrinalEngineTelegraph = docCfg.getEngineTelegraph(docType);
-            if (!div.speedGovernorEnabled) {
-                div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
-            } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
-                div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
-            }
-            div.strikeCraftOpeningMission = docCfg.getStrikeCraftOpeningMission(docType);
-            div.strikeCraftMainMission = docCfg.getStrikeCraftMainMission(docType);
-            div.strikeCraftCapReserve = docCfg.getStrikeCraftCapReserve(docType);
-            div.voidstrikeTargetingBias = docCfg.getVoidstrikeTargetingBias(docType);
-            div.voidstrikeFocusCarriers = docCfg.isVoidstrikeFocusCarriers(docType);
-            div.voidstrikeObservance = docCfg.getVoidstrikeObservance(docType);
-            div.voidstrikeCoordination = docCfg.getVoidstrikeCoordination(docType);
-            div.voidstrikeAttackGeometry = docCfg.getVoidstrikeAttackGeometry(docType);
-            div.voidstrikeSplitMode = docCfg.getVoidstrikeSplitMode(docType);
-            div.voidstrikeGunneryMode = docCfg.getVoidstrikeGunneryMode(docType);
-            div.voidstrikeAoaCorrection = docCfg.getVoidstrikeAoaCorrection(docType);
-            div.fighterFormation = docCfg.getFighterFormation(docType);
-            div.fighterVoidstrikeFormation = docCfg.getFighterVoidstrikeFormation(docType);
-            div.bomberFormation = docCfg.getBomberFormation(docType);
-            div.bomberVoidstrikeFormation = docCfg.getBomberVoidstrikeFormation(docType);
-            div.voidstrikeSquadronDepth = docCfg.getVoidstrikeSquadronDepth(docType);
-            div.voidstrikeSquadronWidth = docCfg.getVoidstrikeSquadronWidth(docType);
-            div.lineStation = docCfg.getLineStation(docType);
-            div.doctrinalFormation = docCfg.getFormation(docType);
+            applyFleetDoctrineConfigToDivision(div, docType, docCfg);
         } else {
             String aiFactionId = resolveAiDivisionFactionId(div);
             PermanentDivisionManager.FleetDoctrineConfig aiDocCfg = (aiFactionId != null && !aiFactionId.isEmpty())
                     ? FactionFleetDoctrines.getDoctrineForFactionId(aiFactionId, null)
                     : null;
             if (aiDocCfg != null) {
-                div.stationSpacing = aiDocCfg.getStationSpacing(docType);
-                div.divisionInterval = aiDocCfg.getDivisionInterval(docType);
-                float cfgStandoff = aiDocCfg.isStandoffMatchGuns(docType)
-                        ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, aiDocCfg)
-                        : aiDocCfg.getStandoffRange(docType);
-                div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                        div, docType, cfgStandoff, false);
-                div.carrierStandoffMatchFighterRange = aiDocCfg.isCarrierStandoffMatchFighterRange(docType);
-                div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
-                div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
-                        ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, aiDocCfg)
-                        : aiDocCfg.getCarrierStandoffRange(docType);
-                div.stationKeepingMult = aiDocCfg.getStationKeepingMult(docType);
-                div.doctrinalMovementStickiness = aiDocCfg.getMovementStickiness(docType);
-                div.activeMovementStickiness = div.doctrinalMovementStickiness;
-                div.speedGovernorEnabled = aiDocCfg.isSpeedGovernorEnabled();
-                div.doctrinalEngineTelegraph = aiDocCfg.getEngineTelegraph(docType);
-                if (!div.speedGovernorEnabled) {
-                    div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
-                }
-                div.openingPhaseDurationSeconds = aiDocCfg.getOpeningDurationSeconds();
-                div.openingMission = aiDocCfg.getOpeningMission(docType);
-                div.mainMission = aiDocCfg.getMainMission(docType);
-                div.strikeCraftOpeningMission = aiDocCfg.getStrikeCraftOpeningMission(docType);
-                div.strikeCraftMainMission = aiDocCfg.getStrikeCraftMainMission(docType);
-                div.strikeCraftCapReserve = aiDocCfg.getStrikeCraftCapReserve(docType);
-                div.voidstrikeTargetingBias = aiDocCfg.getVoidstrikeTargetingBias(docType);
-                div.voidstrikeFocusCarriers = aiDocCfg.isVoidstrikeFocusCarriers(docType);
-                div.voidstrikeObservance = aiDocCfg.getVoidstrikeObservance(docType);
-                div.voidstrikeCoordination = aiDocCfg.getVoidstrikeCoordination(docType);
-                div.voidstrikeAttackGeometry = aiDocCfg.getVoidstrikeAttackGeometry(docType);
-                div.voidstrikeSplitMode = aiDocCfg.getVoidstrikeSplitMode(docType);
-                div.voidstrikeGunneryMode = aiDocCfg.getVoidstrikeGunneryMode(docType);
-                div.voidstrikeAoaCorrection = aiDocCfg.getVoidstrikeAoaCorrection(docType);
-                div.fighterFormation = aiDocCfg.getFighterFormation(docType);
-                div.fighterVoidstrikeFormation = aiDocCfg.getFighterVoidstrikeFormation(docType);
-                div.bomberFormation = aiDocCfg.getBomberFormation(docType);
-                div.bomberVoidstrikeFormation = aiDocCfg.getBomberVoidstrikeFormation(docType);
-                div.voidstrikeSquadronDepth = aiDocCfg.getVoidstrikeSquadronDepth(docType);
-                div.voidstrikeSquadronWidth = aiDocCfg.getVoidstrikeSquadronWidth(docType);
-                div.lineStation = aiDocCfg.getLineStation(docType);
-                div.doctrinalFormation = aiDocCfg.getFormation(docType);
+                applyFleetDoctrineConfigToDivision(div, docType, aiDocCfg);
             } else {
                 div.stationSpacing = PermanentDivisionManager.getEffectiveDefaultStationSpacingUnits(docType);
                 div.divisionInterval = PermanentDivisionManager.getEffectiveDefaultDivisionIntervalUnits(docType);
+                float defaultMatchedStandoff = PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(
+                        div, docType, null);
+                div.hasExplicitCustomStandoff = false;
                 div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                        div, docType, PermanentDivisionManager.getEffectiveDefaultStandoffRangeUnits(docType), false);
+                        div, docType, defaultMatchedStandoff, false);
+                div.hasExplicitCustomStrikeRange = false;
+                div.carrierStandoffMatchFighterRange = true;
+                div.hasExplicitCustomCarrierStandoff = false;
+                div.carrierStandoffRange = PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(
+                        null, div, docType, null);
                 div.stationKeepingMult = docType.defaultStationKeepingMult;
                 div.speedGovernorEnabled = CombatPhysicsProfile.isSpeedGoverningEnvironment();
                 div.doctrinalEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.AUTO;
                 if (!div.speedGovernorEnabled) {
                     div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+                } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
+                    div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
                 }
                 div.openingPhaseDurationSeconds = 45f;
                 div.openingMission = docType.defaultOpeningMission;
@@ -1270,8 +1192,10 @@ public class DivisionAutoFormer {
         if (!div.hasExplicitCustomStrikeRange) {
             div.strikeRange = PermanentDivisionManager.clampDivisionStrikeRangeToStandoff(div);
         } else {
-            div.strikeRange = Math.max(PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS,
-                    Math.min(div.standoffRange, div.strikeRange));
+            float wScaleStrike = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+            float minStrikeFloor = PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS * wScaleStrike;
+            float maxStrikeCeil = Math.max(minStrikeFloor, div.standoffRange);
+            div.strikeRange = Math.max(minStrikeFloor, Math.min(maxStrikeCeil, div.strikeRange));
         }
 
         // Desired cohesion radius scales by archetype, ideal intra-division spacing, and commander strictness
@@ -1308,6 +1232,70 @@ public class DivisionAutoFormer {
                 resolvePhysicsAwareStationSpacing(div),
                 div.stationKeepingMult,
                 div.commander.stationKeepingStrictness);
+    }
+
+    /**
+     * Spec 01 C2-INV-34: Single unified doctrinal capability initializer shared by Player and AI faction divisions
+     * so standoff, strike range, carrier standoff, and engine telegraph inheritance are 100% symmetric.
+     */
+    private static void applyFleetDoctrineConfigToDivision(
+            DivisionState div,
+            PermanentDivisionManager.DoctrineDivisionType docType,
+            PermanentDivisionManager.FleetDoctrineConfig cfg) {
+        if (div == null || docType == null || cfg == null) return;
+        div.stationSpacing = cfg.getStationSpacing(docType);
+        div.divisionInterval = cfg.getDivisionInterval(docType);
+        div.openingPhaseDurationSeconds = cfg.getOpeningDurationSeconds();
+        div.openingMission = cfg.getOpeningMission(docType);
+        div.mainMission = cfg.getMainMission(docType);
+        float cfgStandoff = cfg.isStandoffMatchGuns(docType)
+                ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, cfg)
+                : cfg.getStandoffRange(docType);
+        div.hasExplicitCustomStandoff = !cfg.isStandoffMatchGuns(docType);
+        div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
+                div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
+        div.hasExplicitCustomStrikeRange = !cfg.isStrikeMatchWeapons(docType);
+        if (div.hasExplicitCustomStrikeRange) {
+            float wScaleStrike = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+            float minStrikeFloor = PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS * wScaleStrike;
+            float maxStrikeCeil = Math.max(minStrikeFloor, div.standoffRange);
+            div.strikeRange = Math.max(minStrikeFloor,
+                    Math.min(maxStrikeCeil, cfg.getStrikeRange(docType)));
+        }
+        div.carrierStandoffMatchFighterRange = cfg.isCarrierStandoffMatchFighterRange(docType);
+        div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
+        div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
+                ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, cfg)
+                : cfg.getCarrierStandoffRange(docType);
+        div.stationKeepingMult = cfg.getStationKeepingMult(docType);
+        div.doctrinalMovementStickiness = cfg.getMovementStickiness(docType);
+        div.activeMovementStickiness = div.doctrinalMovementStickiness;
+        div.speedGovernorEnabled = cfg.isSpeedGovernorEnabled();
+        div.doctrinalEngineTelegraph = cfg.getEngineTelegraph(docType);
+        if (!div.speedGovernorEnabled) {
+            div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+        } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
+            div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
+        }
+        div.strikeCraftOpeningMission = cfg.getStrikeCraftOpeningMission(docType);
+        div.strikeCraftMainMission = cfg.getStrikeCraftMainMission(docType);
+        div.strikeCraftCapReserve = cfg.getStrikeCraftCapReserve(docType);
+        div.voidstrikeTargetingBias = cfg.getVoidstrikeTargetingBias(docType);
+        div.voidstrikeFocusCarriers = cfg.isVoidstrikeFocusCarriers(docType);
+        div.voidstrikeObservance = cfg.getVoidstrikeObservance(docType);
+        div.voidstrikeCoordination = cfg.getVoidstrikeCoordination(docType);
+        div.voidstrikeAttackGeometry = cfg.getVoidstrikeAttackGeometry(docType);
+        div.voidstrikeSplitMode = cfg.getVoidstrikeSplitMode(docType);
+        div.voidstrikeGunneryMode = cfg.getVoidstrikeGunneryMode(docType);
+        div.voidstrikeAoaCorrection = cfg.getVoidstrikeAoaCorrection(docType);
+        div.fighterFormation = cfg.getFighterFormation(docType);
+        div.fighterVoidstrikeFormation = cfg.getFighterVoidstrikeFormation(docType);
+        div.bomberFormation = cfg.getBomberFormation(docType);
+        div.bomberVoidstrikeFormation = cfg.getBomberVoidstrikeFormation(docType);
+        div.voidstrikeSquadronDepth = cfg.getVoidstrikeSquadronDepth(docType);
+        div.voidstrikeSquadronWidth = cfg.getVoidstrikeSquadronWidth(docType);
+        div.lineStation = cfg.getLineStation(docType);
+        div.doctrinalFormation = cfg.getFormation(docType);
     }
 
     private static String resolveAiDivisionFactionId(DivisionState div) {

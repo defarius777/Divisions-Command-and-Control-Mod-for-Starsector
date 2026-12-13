@@ -85,7 +85,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     private long c2PerfVoidSumNs = 0L;
     // 4-frame staggered C2 pipeline state (active in live combat to split ~10ms C2 ticks into <=3.5ms sub-frames)
     private int c2StaggerStage = 0;
-    private float c2StaggerCycleNow = 0f;
+    private float c2StaggerCycleNow = -1f;
     private boolean c2StaggerRunOtc = false;
     private List<ShipAPI> c2StaggerPlayerHulls = Collections.emptyList();
     private List<ShipAPI> c2StaggerEnemyHulls = Collections.emptyList();
@@ -168,7 +168,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         this.c2PerfDivSumNs = 0L;
         this.c2PerfVoidSumNs = 0L;
         this.c2StaggerStage = 0;
-        this.c2StaggerCycleNow = 0f;
+        this.c2StaggerCycleNow = -1f;
         this.c2StaggerRunOtc = false;
         this.c2StaggerPlayerHulls = Collections.emptyList();
         this.c2StaggerEnemyHulls = Collections.emptyList();
@@ -203,6 +203,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         VoidstrikeCoordinator.resetForNewBattle();
         DivisionDeploymentPlanner.resetForNewBattle();
         ShipCaptainAI.resetForNewBattle();
+        ShipSystemCoordinator.resetForNewBattle();
         DivisionAutoFormer.setActiveCombatEngine(engine);
         if (engine != null && engine.getCustomData() != null) {
             engine.getCustomData().put(ENGINE_CUSTOM_DATA_KEY, this);
@@ -898,8 +899,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private void runStaggeredC2Stage2(float now) {
         long t0 = System.nanoTime();
+        // Reuse the Stage-0 cycle timestamp so captureOrBinDivisionKeyframeBeforeUpdate does not
+        // re-snapshot 0.033s after Stage 0 and collapse the Warroom TSFC interpolation window to 2 frames.
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
-                engine, now, playerGroup, alliedAiGroup, enemyGroup, side1OpposingView, side0OpposingView);
+                engine, cycleNow, playerGroup, alliedAiGroup, enemyGroup, side1OpposingView, side0OpposingView);
         long tEnd = System.nanoTime();
         this.c2StageViewNs += (tEnd - t0);
         this.c2StageOtcNs = 0L;
@@ -915,13 +919,14 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private void runStaggeredC2Stage3PlayerOtc(float now) {
         long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         boolean playerHasDivisions = !playerGroup.divisions.isEmpty();
         boolean alliedAiHasDivisions = !alliedAiGroup.divisions.isEmpty();
         if (playerHasDivisions && side1OpposingView != null) {
-            OtcAI.evaluateOtcStrategy(engine, playerGroup, side1OpposingView, now);
+            OtcAI.evaluateOtcStrategy(engine, playerGroup, side1OpposingView, cycleNow);
         }
         if (alliedAiHasDivisions && side1OpposingView != null) {
-            OtcAI.evaluateOtcStrategy(engine, alliedAiGroup, side1OpposingView, now);
+            OtcAI.evaluateOtcStrategy(engine, alliedAiGroup, side1OpposingView, cycleNow);
         }
         long tEnd = System.nanoTime();
         long frameNs = tEnd - t0;
@@ -937,8 +942,9 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private void runStaggeredC2Stage4EnemyOtc(float now) {
         long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         if (!enemyGroup.divisions.isEmpty() && !enemyGroup.isPassiveOpposingView && side0OpposingView != null) {
-            OtcAI.evaluateOtcStrategy(engine, enemyGroup, side0OpposingView, now);
+            OtcAI.evaluateOtcStrategy(engine, enemyGroup, side0OpposingView, cycleNow);
         }
         long tEnd = System.nanoTime();
         long frameNs = tEnd - t0;
@@ -968,12 +974,13 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private void runStaggeredC2Stage6EnemyDivisionsAndVoidstrikes(float now) {
         long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         boolean enemyHasDivisions = !enemyGroup.divisions.isEmpty();
         if (enemyHasDivisions && side0OpposingView != null && !side0OpposingView.divisions.isEmpty()) {
             DivisionCommanderAI.evaluateAndExecuteDivisions(engine, enemyGroup, side0OpposingView, now);
         }
         BattlefieldFirepowerEvaluator.refreshConvergenceTargetsAndWatermarksAfterC2(
-                engine, now, playerGroup, alliedAiGroup, enemyGroup);
+                engine, cycleNow, playerGroup, alliedAiGroup, enemyGroup);
         long tDiv = System.nanoTime();
         VoidstrikeCoordinator.updateVoidstrikes(engine, playerGroup, alliedAiGroup, enemyGroup, now);
         long tEnd = System.nanoTime();
@@ -985,10 +992,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             this.c2StageMaxFrameNs = frameNs;
         }
         this.c2StaggerStage = 0;
+        this.c2StaggerCycleNow = -1f;
         this.c2StaggerPlayerHulls = Collections.emptyList();
         this.c2StaggerEnemyHulls = Collections.emptyList();
         recordC2TickPerformanceDurations(
-                c2StaggerCycleNow > 0f ? c2StaggerCycleNow : now,
+                cycleNow,
                 c2StageSyncNs,
                 c2StageTelNs,
                 c2StageViewNs,
@@ -1466,6 +1474,9 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         BattlefieldFirepowerEvaluator.setActiveOpposingViews(s1View, s0View);
         BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
                 engine, now, playerGroup, alliedAiGroup, enemyGroup, s1View, s0View);
+        if (this.c2StaggerStage > 0 && now > this.c2StaggerCycleNow) {
+            this.c2StaggerCycleNow = now;
+        }
         lastInterceptWaveHullFingerprint = computeLiveCombatHullFingerprint(engine);
     }
 

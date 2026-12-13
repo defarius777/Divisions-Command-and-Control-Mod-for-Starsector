@@ -179,10 +179,16 @@ public class OtcBattlePlanner {
         // space-centroid offsets (Trade Space for Time) and 2-stage Feigned Retreat alpha-strike traps
         // before committing to a standard frontal strike plan. Never feign retreat or trade space away from
         // a fleeing enemy in INTERCEPTION or endgame mop-up!
+        // Spec 01 C2-INV-34: COMMAND_BY_NEGATION (!auth.isBinding()) must not issue binding TACTICAL_RETREAT
+        // orders (Trade Space / Vanguard Delay), while voluntary Feigned Retreat remains allowed.
         if (!fullAssault && !endgameMopUp && !isPursuitInterception && auth.allowsPositioning()) {
             evaluateAndAssignFleetFeignedRetreat(engine, myGroup, active, visibleEnemies, now, expires, tasked);
-            evaluateAndAssignFleetTradeSpaceForTime(engine, myGroup, active, visibleEnemies, now, expires, tasked);
-            evaluateAndAssignVanguardOutgunnedDelay(engine, myGroup, active, now, expires, tasked);
+            if (!myGroup.fleetFeignedRetreatActive && auth.isBinding()) {
+                evaluateAndAssignFleetTradeSpaceForTime(engine, myGroup, active, visibleEnemies, now, expires, tasked);
+                evaluateAndAssignVanguardOutgunnedDelay(engine, myGroup, active, now, expires, tasked);
+            } else if (!auth.isBinding()) {
+                myGroup.fleetTradeSpaceActive = false;
+            }
         }
 
         // 1b. Timed strikes (claims its participants from remaining untasked divisions; skipped under Fire Distribution Only
@@ -401,8 +407,10 @@ public class OtcBattlePlanner {
             float expires,
             Set<DivisionState> tasked) {
         if (myGroup == null || active == null || active.isEmpty()) return;
+        boolean policyAllowsCap = myGroup.objectiveCapturePolicy
+                != PermanentDivisionManager.ObjectiveCapturePolicy.DIRECT_ORDERS_ONLY;
         boolean hasUncapturedObj = false;
-        if (engine != null && engine.getObjectives() != null) {
+        if (policyAllowsCap && engine != null && engine.getObjectives() != null) {
             for (com.fs.starfarer.api.combat.BattleObjectiveAPI obj : engine.getObjectives()) {
                 if (obj != null && obj.getOwner() != myGroup.side) {
                     hasUncapturedObj = true;
@@ -425,10 +433,15 @@ public class OtcBattlePlanner {
             boolean isLightCapper = (d.archetype.isFrigateArchetype()
                     || d.archetype.isPhaseArchetype()
                     || d.archetype.isDestroyerArchetype());
+            boolean activeContestCruiser = (myGroup.objectiveCapturePolicy
+                    == PermanentDivisionManager.ObjectiveCapturePolicy.ACTIVE_CONTEST)
+                    && d.archetype.isCruiserArchetype()
+                    && d.isFastFlanker;
             if (activeMis == DivisionMissionType.SCOUTING && (isLightCapper || !hasUncapturedObj)) {
                 continue;
             }
-            if (hasUncapturedObj && isLightCapper
+            if (hasUncapturedObj && policyAllowsCap
+                    && (isLightCapper || activeContestCruiser)
                     && !OtcAI.isOrchestratedAdvanceActive(engine, myGroup, null)) {
                 continue;
             }
@@ -725,10 +738,17 @@ public class OtcBattlePlanner {
                     // Graceful Setpiece Downgrade: if a multi-division surface setpiece loses its fixing partner with no
                     // replacement Anvil available, convert the lone surviving hammer cleanly into FLANK/SKIRMISH rather
                     // than stranding it on a solo head-on charge or nulling its order!
+                    // Spec 01 C2-INV-34: Under COMMAND_BY_NEGATION (!isBinding()), downgrade to advisory ENGAGE_ASSIGNED
+                    // rather than issuing a binding TACTICAL_RETREAT or FLANK order.
                     DivisionState loneHammer = plan.participants.get(0);
-                    OtcOrderType fallbackOrder = (loneHammer.localForceRatio < 0.72f)
-                            ? OtcOrderType.TACTICAL_RETREAT
-                            : OtcOrderType.FLANK;
+                    OtcOrderType fallbackOrder;
+                    if (myGroup.authority != null && !myGroup.authority.isBinding()) {
+                        fallbackOrder = OtcOrderType.ENGAGE_ASSIGNED;
+                    } else {
+                        fallbackOrder = (loneHammer.localForceRatio < 0.72f)
+                                ? OtcOrderType.TACTICAL_RETREAT
+                                : OtcOrderType.FLANK;
+                    }
                     loneHammer.otcOrder.set(fallbackOrder, plan.target, null, 0f, expires,
                             "OTC: setpiece partner withdrew, transition to " + fallbackOrder.name().toLowerCase() + " on \"" + plan.target.displayName + "\"");
                     loneHammer.otcOrder.orderedSetpieceAttack = DivisionSetpieceAttack.NONE;
@@ -986,8 +1006,10 @@ public class OtcBattlePlanner {
         boolean targetSoftenedForGunSetpiece = target.avgFluxLevel >= 0.48f
                 || target.avgHullLevel < 0.72f
                 || (now >= 55f && target.isWeakPoint && target.crossfireCordonIndex < 0.24f);
+        // Spec 01 C2-INV-34: Allow Convergence OTC (AUTO_DOCTRINAL) to trigger CONVERGENCE_KILL_BOX / doctrinal
+        // gun setpieces once main-body contact has developed and the target is softened, still governed by all
+        // C2-INV-12 overmatch, corridor, and large-fleet safety gates below.
         boolean autoManeuverSetpieceEligible = docSp == MultiDivisionSetpiece.AUTO_DOCTRINAL
-                && !myGroup.useConvergence
                 && myGroup.mainBodyContactDeveloped
                 && targetSoftenedForGunSetpiece;
         if (strikers.size() < 2
@@ -2554,7 +2576,8 @@ public class OtcBattlePlanner {
         float maxAnvilReach = Math.max(4800f * rScale, main.standoffRange * 2.5f);
 
         // 1. Incumbent Anvil stickiness: keep fixing our current heavy/cruiser target unless primary is far stronger
-        DivisionState currentTarget = (main.otcOrder != null && main.otcOrder.type == OtcOrderType.FORM_LINE)
+        DivisionState currentTarget = (main.otcOrder != null
+                && (main.otcOrder.type == OtcOrderType.FORM_LINE || main.otcOrder.type == OtcOrderType.ENGAGE_ASSIGNED))
                 ? main.otcOrder.targetEnemy
                 : null;
         if (currentTarget != null
@@ -2710,7 +2733,10 @@ public class OtcBattlePlanner {
                 && (activeSp == MultiDivisionSetpiece.ECHELONED_WAVE_BREACH || enemyBreakingUnderStrike);
 
         boolean fireDistOnly = (myGroup.authority == OtcAuthority.FIRE_DISTRIBUTION_ONLY);
-        OtcOrderType mainOrderType = (fireDistOnly || primaryFleeing || flotillaSkirmishNoStaticLine)
+        // Spec 01 C2-INV-34: COMMAND_BY_NEGATION (!isBinding()) must not issue binding FORM_LINE orders
+        // or override the Main Effort's station point — issue advisory ENGAGE_ASSIGNED with hasStation = false.
+        boolean nonBindingAuth = (myGroup.authority != null && !myGroup.authority.isBinding());
+        OtcOrderType mainOrderType = (nonBindingAuth || primaryFleeing || flotillaSkirmishNoStaticLine)
                 ? OtcOrderType.ENGAGE_ASSIGNED
                 : (mainPressesHomeWithStrike ? OtcOrderType.EXECUTE_STRIKE : OtcOrderType.FORM_LINE);
         boolean newOrder = !(main.otcOrder.type == mainOrderType && main.otcOrder.targetEnemy == primary);
@@ -2727,9 +2753,11 @@ public class OtcBattlePlanner {
                         ? ("OTC: Main Effort, intercept and pin \"" + primary.displayName + "\"")
                         : (flotillaSkirmishNoStaticLine
                         ? mainFlotillaReason
+                        : (nonBindingAuth
+                        ? ("OTC: Main Effort advisory target \"" + primary.displayName + "\"")
                         : (mainPressesHomeWithStrike
                         ? ("OTC: Main Effort, press home on \"" + primary.displayName + "\"")
-                        : ("OTC: Main Effort, form the line on \"" + primary.displayName + "\"")))));
+                        : ("OTC: Main Effort, form the line on \"" + primary.displayName + "\""))))));
 
         if (wedgeOrOblique && myGroup.authority != OtcAuthority.COMMAND_BY_NEGATION
                 && myGroup.authority.allowsPositioning()) {
@@ -2740,7 +2768,10 @@ public class OtcBattlePlanner {
             main.otcOrder.orderedFormation = DivisionFormation.LINE_ABREAST;
         }
 
-        if (myGroup.authority.allowsPositioning() && !primaryFleeing && !flotillaSkirmishNoStaticLine) {
+        if (myGroup.authority.allowsPositioning()
+                && !nonBindingAuth
+                && !primaryFleeing
+                && !flotillaSkirmishNoStaticLine) {
             computeMainEffortFixingStation(
                     engine, myGroup, main, primary, primaryPos, carrierAnchor,
                     wedgeOrOblique, carrierScreenAnchor, isPursuitInterception, isRearguardEscape,
@@ -3593,11 +3624,22 @@ public class OtcBattlePlanner {
             float expires,
             Set<DivisionState> tasked) {
         if (myGroup == null || visibleEnemies.isEmpty() || active.size() < 2) return;
+        if (myGroup.authority != null && !myGroup.authority.isBinding()) {
+            myGroup.fleetTradeSpaceActive = false;
+            return;
+        }
         boolean highOrg = myGroup.organizationRatio >= 0.75f || myGroup.useConvergence;
         if (!highOrg) return;
 
         DivisionState primary = myGroup.primaryThreatEnemyDivision;
         if (primary == null || !primary.isCombatEffective()) return;
+
+        boolean skirmishDiscipline = myGroup.engagementDiscipline
+                == PermanentDivisionManager.EngagementDiscipline.SKIRMISH_WITHDRAW;
+        float pressureFluxFloor = skirmishDiscipline ? 0.46f : 0.52f;
+        float pressureFluxSoloFloor = skirmishDiscipline ? 0.50f : 0.56f;
+        float outtradeRatioReq = skirmishDiscipline ? 1.10f : 1.18f;
+        float healthySkipFlux = skirmishDiscipline ? 0.44f : 0.48f;
 
         int pressuredCount = 0;
         float pressuredFp = 0f;
@@ -3618,8 +3660,8 @@ public class OtcBattlePlanner {
                 sumInRangeIn += d.incomingInRangeFirepower;
                 boolean reliefHolding = d.inDoubleLineRelief && d.avgFluxLevel < 0.60f && d.crossfireCordonIndex < 0.36f;
                 if (!reliefHolding
-                        && ((d.avgFluxLevel >= 0.52f && d.firepowerExchangeRatio < 0.78f && d.localForceRatio < 0.82f)
-                        || (d.avgFluxLevel >= 0.56f && d.localForceRatio < 0.78f)
+                        && ((d.avgFluxLevel >= pressureFluxFloor && d.firepowerExchangeRatio < 0.78f && d.localForceRatio < 0.82f)
+                        || (d.avgFluxLevel >= pressureFluxSoloFloor && d.localForceRatio < 0.78f)
                         || (d.crossfireCordonIndex >= 0.38f && d.avgFluxLevel >= 0.44f))) {
                     pressuredCount++;
                     pressuredFp += d.getLiveTsfPower();
@@ -3637,7 +3679,7 @@ public class OtcBattlePlanner {
                 && (weightedFluxSum / candidateFpSum) >= 0.42f;
         boolean triggerFleetTradeSpace = pressuredCount >= 2
                 && enoughPressuredMass
-                && sumInRangeIn > sumInRangeOut * 1.18f
+                && sumInRangeIn > sumInRangeOut * outtradeRatioReq
                 && (now - myGroup.fleetTradeSpaceUntil) >= 10.0f;
 
         if (!stayInTradeSpace && !triggerFleetTradeSpace) {
@@ -3659,7 +3701,7 @@ public class OtcBattlePlanner {
         for (DivisionState d : candidates) {
             // Healthy divisions (or divisions whose front rank is still holding via Double-Line Rank Relief)
             // stay on the line to cover the pressured divisions rather than retreating alongside them!
-            if (d.avgFluxLevel < 0.48f || (d.inDoubleLineRelief && d.avgFluxLevel < 0.58f && d.crossfireCordonIndex < 0.36f)) {
+            if (d.avgFluxLevel < healthySkipFlux || (d.inDoubleLineRelief && d.avgFluxLevel < 0.58f && d.crossfireCordonIndex < 0.36f)) {
                 continue;
             }
             // Never pull back in Trade Space if doing so leaves a friendly division stranded/exposed ahead of us
@@ -3702,6 +3744,7 @@ public class OtcBattlePlanner {
             float expires,
             Set<DivisionState> tasked) {
         if (myGroup == null || myGroup.activeEngagementZoneCount <= 0 || myGroup.fleetFeignedRetreatActive) return;
+        if (myGroup.authority != null && !myGroup.authority.isBinding()) return;
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
 
         for (int zi = 0; zi < myGroup.activeEngagementZoneCount; zi++) {

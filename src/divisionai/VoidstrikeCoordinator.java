@@ -211,6 +211,7 @@ public class VoidstrikeCoordinator {
     private static PlayerFighterControlMode playerFighterMode = PlayerFighterControlMode.REGROUP;
     private static boolean visitedOppositeManualMode = false;
     private static boolean expectedPlayerPullBack = true;
+    private static final float RAD_TO_DEG = 57.2957795f;
     private static final java.util.WeakHashMap<ShipAPI, CarrierBayComposition> CARRIER_BAY_COMP_CACHE =
             new java.util.WeakHashMap<>();
 
@@ -221,6 +222,16 @@ public class VoidstrikeCoordinator {
         flankingGateClearedTargetByFighter.clear();
         latchedFlankSignByTarget.clear();
         CARRIER_BAY_COMP_CACHE.clear();
+        cachedVisibleEnemiesForSide0.clear();
+        cachedVisibleEnemiesForSide1.clear();
+        cachedVisibleEnemiesEngine0 = null;
+        cachedVisibleEnemiesEngine1 = null;
+        cachedVisibleEnemiesTime0 = -999f;
+        cachedVisibleEnemiesTime1 = -999f;
+        cachedVisibleEnemiesRawCount0 = -1;
+        cachedVisibleEnemiesRawCount1 = -1;
+        frameCachedCombatShipsSide0 = null;
+        frameCachedCombatShipsSide1 = null;
         nextVoidstrikeNumberBySide[0] = 1;
         nextVoidstrikeNumberBySide[1] = 1;
         nextVoidstrikeNumberBySide[2] = 1;
@@ -531,7 +542,7 @@ public class VoidstrikeCoordinator {
         boolean focusVisible = focusEnemyShip != null
                 && focusEnemyShip.isAlive()
                 && !focusEnemyShip.isHulk()
-                && (wingsCommittedDownrange > 0 || OtcAI.isShipVisibleToSide(stagingEngine, div.side, focusEnemyShip));
+                && OtcAI.isShipVisibleToSide(stagingEngine, div.side, focusEnemyShip);
         if (!hasWings || !focusVisible) {
             div.voidstrikeStage = 0;
             div.voidstrikeLastTargetKey = null;
@@ -884,24 +895,24 @@ public class VoidstrikeCoordinator {
                 }
                 break;
             case CIRCLE: {
-                double ang = (2.0 * Math.PI * idx) / n;
-                float rad = Math.max(sp * 0.65f, (n * sp) / (float) (2.0 * Math.PI));
-                localFwd = (float) Math.cos(ang) * rad;
-                localRight = (float) Math.sin(ang) * rad;
+                float angDeg = (360f * idx) / n;
+                float rad = Math.max(sp * 0.65f, (n * sp) / 6.2831853f);
+                localFwd = CombatPhysicsProfile.fastCosDeg(angDeg) * rad;
+                localRight = CombatPhysicsProfile.fastSinDeg(angDeg) * rad;
                 break;
             }
             case SEMICIRCLE: {
-                double t = (n <= 1) ? 0.0 : (idx / (double) (n - 1)) * Math.PI - (0.5 * Math.PI);
+                float tDeg = (n <= 1) ? 0f : ((idx / (float) (n - 1)) * 180f - 90f);
                 float rad = Math.max(sp * 0.75f, n * sp * 0.34f);
-                localFwd = (float) Math.cos(t) * rad * 0.65f;
-                localRight = (float) Math.sin(t) * rad;
+                localFwd = CombatPhysicsProfile.fastCosDeg(tDeg) * rad * 0.65f;
+                localRight = CombatPhysicsProfile.fastSinDeg(tDeg) * rad;
                 break;
             }
             case REVERSE_SEMICIRCLE: {
-                double t = (n <= 1) ? 0.0 : (idx / (double) (n - 1)) * Math.PI - (0.5 * Math.PI);
+                float tDeg = (n <= 1) ? 0f : ((idx / (float) (n - 1)) * 180f - 90f);
                 float rad = Math.max(sp * 0.75f, n * sp * 0.34f);
-                localFwd = -(float) Math.cos(t) * rad * 0.65f;
-                localRight = (float) Math.sin(t) * rad;
+                localFwd = -CombatPhysicsProfile.fastCosDeg(tDeg) * rad * 0.65f;
+                localRight = CombatPhysicsProfile.fastSinDeg(tDeg) * rad;
                 break;
             }
         }
@@ -1178,13 +1189,7 @@ public class VoidstrikeCoordinator {
                 ? lastVoidstrikeUpdateEngine
                 : Global.getCombatEngine();
         int side = (div != null) ? div.side : (carrier.getOwner() == 0 ? 0 : 1);
-        List<ShipAPI> visibleEnemies = new ArrayList<>();
-        for (ShipAPI es : collectEnemyCombatShipsForOwner(carrier.getOwner())) {
-            if (es != null && es.isAlive() && !es.isHulk() && es.getLocation() != null
-                    && OtcAI.isShipVisibleToSide(engine, side, es)) {
-                visibleEnemies.add(es);
-            }
-        }
+        List<ShipAPI> visibleEnemies = collectVisibleEnemyCombatShipsForSide(engine, side);
         List<ShipAPI> visibleEnemyFighters = new ArrayList<>();
         for (ShipAPI ef : cachedAliveFighters) {
             if (ef != null && ef.isAlive() && !ef.isHulk() && ef.getOwner() != carrier.getOwner()
@@ -1330,9 +1335,10 @@ public class VoidstrikeCoordinator {
         float shipAlertDist = isCapMission
                 ? Math.max(2400f, Math.min(4200f * fScale, effWingRange + 600f * fScale))
                 : Math.max(3200f, effWingRange + 1100f);
-        for (ShipAPI es : collectEnemyCombatShipsForOwner(carrier.getOwner())) {
-            if (es == null || !es.isAlive() || es.isHulk() || es.getLocation() == null) continue;
-            if (!OtcAI.isShipVisibleToSide(engine, side, es)) continue;
+        List<ShipAPI> visibleAlertEnemies = collectVisibleEnemyCombatShipsForSide(engine, side);
+        for (int i = 0, n = visibleAlertEnemies.size(); i < n; i++) {
+            ShipAPI es = visibleAlertEnemies.get(i);
+            if (es == null || es.getLocation() == null) continue;
             if (DivisionUiWidgets.distance(carrier.getLocation(), es.getLocation()) <= shipAlertDist
                     || DivisionUiWidgets.distance(anchor.getLocation(), es.getLocation()) <= shipAlertDist) {
                 return true;
@@ -1401,14 +1407,14 @@ public class VoidstrikeCoordinator {
             return;
         }
 
-        // Filter out Fog-of-War unspotted targets unless armed strike craft are already committed downrange
+        // Filter out Fog-of-War unspotted targets (SC-INV-02)
         CombatEngineAPI activeEngineForVis = (lastVoidstrikeUpdateEngine != null)
                 ? lastVoidstrikeUpdateEngine
                 : Global.getCombatEngine();
         if (focusEnemyShip != null
                 && (!focusEnemyShip.isAlive()
                 || focusEnemyShip.isHulk()
-                || (!armedCommittedDownrange && !OtcAI.isShipVisibleToSide(activeEngineForVis, div.side, focusEnemyShip)))) {
+                || !OtcAI.isShipVisibleToSide(activeEngineForVis, div.side, focusEnemyShip))) {
             focusEnemyShip = null;
         }
 
@@ -1702,7 +1708,9 @@ public class VoidstrikeCoordinator {
         int localBastionHulls = 0;
         int localHeavyBastionHulls = 0;
         if (inVoidstrike && focusEnemyShip != null && focusEnemyShip.getLocation() != null) {
-            for (ShipAPI es : collectEnemyCombatShipsForOwner(carrier.getOwner())) {
+            List<ShipAPI> visibleBastionEnemies = collectVisibleEnemyCombatShipsForSide(activeEngineForVis, carrier.getOwner());
+            for (int eIdx = 0, eLen = visibleBastionEnemies.size(); eIdx < eLen; eIdx++) {
+                ShipAPI es = visibleBastionEnemies.get(eIdx);
                 if (es == null || es.getLocation() == null) continue;
                 if (DivisionUiWidgets.distance(es.getLocation(), focusEnemyShip.getLocation()) <= 1150f) {
                     localBastionHulls++;
@@ -1826,9 +1834,8 @@ public class VoidstrikeCoordinator {
                             attackGeometry, splitMode, globalSqdnIdx, Math.max(1, totalDivWings),
                             isBomberWing, wingTargetShip, wingFwdX, wingFwdY)
                     : 0f;
-            double legRad = Math.toRadians(legAngleOffsetDeg);
-            float cosLeg = (float) Math.cos(legRad);
-            float sinLeg = (float) Math.sin(legRad);
+            float cosLeg = CombatPhysicsProfile.fastCosDeg(legAngleOffsetDeg);
+            float sinLeg = CombatPhysicsProfile.fastSinDeg(legAngleOffsetDeg);
             float legFwdX = wingFwdX * cosLeg - wingFwdY * sinLeg;
             float legFwdY = wingFwdX * sinLeg + wingFwdY * cosLeg;
             float legRightX = legFwdY;
@@ -2152,13 +2159,7 @@ public class VoidstrikeCoordinator {
         float umbrellaReach = Math.max(1800f, maxCapRange * 0.88f);
         float airThreatRadius = 2500f * Math.max(1f, CombatPhysicsProfile.getWeaponRangeScale(engine));
 
-        List<ShipAPI> visibleEnemyShips = new ArrayList<>();
-        for (ShipAPI es : collectEnemyCombatShipsForOwner(carrier.getOwner())) {
-            if (es != null && es.isAlive() && !es.isHulk() && es.getLocation() != null
-                    && OtcAI.isShipVisibleToSide(engine, div.side, es)) {
-                visibleEnemyShips.add(es);
-            }
-        }
+        List<ShipAPI> visibleEnemyShips = collectVisibleEnemyCombatShipsForSide(engine, div.side);
         List<ShipAPI> visibleEnemyFighters = new ArrayList<>();
         for (ShipAPI ef : cachedAliveFighters) {
             if (ef != null && ef.isAlive() && !ef.isHulk() && ef.getOwner() != carrier.getOwner()
@@ -2256,30 +2257,35 @@ public class VoidstrikeCoordinator {
                 Math.max(CombatPhysicsProfile.getWeaponRangeScale(engine), CombatPhysicsProfile.getFighterRangeScale(engine)));
         float fighterSpotRadius = 1750f * sensorScale;
         List<ShipAPI> friendlyAir = new ArrayList<>();
-        for (ShipAPI m : div.getAliveMembers()) {
-            if (m == null || m.getAllWings() == null) continue;
-            for (FighterWingAPI w : m.getAllWings()) {
-                if (w == null || w.getWingMembers() == null) continue;
-                for (ShipAPI f : w.getWingMembers()) {
-                    if (f != null && f.isAlive() && !f.isHulk() && f.getLocation() != null) {
-                        friendlyAir.add(f);
+        List<ShipAPI> divMembers = div.members;
+        if (divMembers != null) {
+            for (int mIdx = 0, mLen = divMembers.size(); mIdx < mLen; mIdx++) {
+                ShipAPI m = divMembers.get(mIdx);
+                if (m == null || !m.isAlive() || m.isHulk() || m.isExpired() || m.getAllWings() == null) continue;
+                for (FighterWingAPI w : m.getAllWings()) {
+                    if (w == null || w.getWingMembers() == null) continue;
+                    for (ShipAPI f : w.getWingMembers()) {
+                        if (f != null && f.isAlive() && !f.isHulk() && f.getLocation() != null) {
+                            friendlyAir.add(f);
+                        }
                     }
                 }
             }
         }
         ShipAPI bestTarget = null;
         float bestScore = -Float.MAX_VALUE;
-        for (ShipAPI es : collectEnemyCombatShipsForOwner(carrier.getOwner())) {
+        List<ShipAPI> visibleEnemies = collectVisibleEnemyCombatShipsForSide(engine, div.side);
+        for (int eIdx = 0, eLen = visibleEnemies.size(); eIdx < eLen; eIdx++) {
+            ShipAPI es = visibleEnemies.get(eIdx);
             if (es == null || !es.isAlive() || es.isHulk() || es.isFighter() || es.getLocation() == null) {
                 continue;
             }
-            boolean spotted = OtcAI.isShipVisibleToSide(engine, div.side, es);
             float minAirDist = Float.MAX_VALUE;
             for (int i = 0; i < friendlyAir.size(); i++) {
                 float d = DivisionUiWidgets.distance(friendlyAir.get(i).getLocation(), es.getLocation());
                 if (d < minAirDist) minAirDist = d;
             }
-            if (!spotted && (engine != null || minAirDist > 1750f)) continue;
+            if (engine == null && minAirDist > fighterSpotRadius) continue;
 
             float score = 0f;
             if (es.getHullSize() != null) {
@@ -2529,22 +2535,25 @@ public class VoidstrikeCoordinator {
             return;
         }
         if (holdCapPatrolOverFriendly && !holdFightersInFormation) {
-            double baseAng = (totalDivWings > 1)
-                    ? (((globalSqdnIdx / (double) Math.max(1, totalDivWings - 1)) - 0.5) * (Math.PI * 0.75))
-                    : 0.0;
-            double patrolSweep = Math.sin(now * 0.55 + globalSqdnIdx * 1.15) * 0.35;
-            double capAng = baseAng + patrolSweep;
+            float baseAngDeg = (totalDivWings > 1)
+                    ? (((globalSqdnIdx / (float) Math.max(1, totalDivWings - 1)) - 0.5f) * 135f)
+                    : 0f;
+            float sweepPhaseDeg = (now * 0.55f + globalSqdnIdx * 1.15f) * RAD_TO_DEG;
+            float patrolSweepDeg = CombatPhysicsProfile.fastSinDeg(sweepPhaseDeg) * (0.35f * RAD_TO_DEG);
+            float capAngDeg = baseAngDeg + patrolSweepDeg;
             float capRad = Math.max(260f, CombatPhysicsProfile.resolvePhysicalHullRadius(escortAnchor) + 195f);
-            float localCapFwd = (float) Math.cos(capAng) * capRad;
-            float localCapRight = (float) Math.sin(capAng) * capRad;
+            float cosCap = CombatPhysicsProfile.fastCosDeg(capAngDeg);
+            float sinCap = CombatPhysicsProfile.fastSinDeg(capAngDeg);
+            float localCapFwd = cosCap * capRad;
+            float localCapRight = sinCap * capRad;
             float capArcOffsetX = fwdX * localCapFwd + rightX * localCapRight;
             float capArcOffsetY = fwdY * localCapFwd + rightY * localCapRight;
             Vector2f patrolSlot = new Vector2f(
                     escortAnchor.getLocation().x + capArcOffsetX + squadronSlotOffset.x,
                     escortAnchor.getLocation().y + capArcOffsetY + squadronSlotOffset.y);
-            double sweepDirSign = Math.cos(now * 0.55 + globalSqdnIdx * 1.15) >= 0.0 ? 1.0 : -1.0;
-            float tangLocalFwd = -(float) Math.sin(capAng) * (float) sweepDirSign;
-            float tangLocalRight = (float) Math.cos(capAng) * (float) sweepDirSign;
+            float sweepDirSign = CombatPhysicsProfile.fastCosDeg(sweepPhaseDeg) >= 0f ? 1f : -1f;
+            float tangLocalFwd = -sinCap * sweepDirSign;
+            float tangLocalRight = cosCap * sweepDirSign;
             float tangWorldX = fwdX * tangLocalFwd + rightX * tangLocalRight;
             float tangWorldY = fwdY * tangLocalFwd + rightY * tangLocalRight;
             Vector2f patrolCarrot = projectFlyThroughCarrot(
@@ -2584,13 +2593,15 @@ public class VoidstrikeCoordinator {
             return;
         }
         if (div.voidstrikeStage == 0) {
-            double orbitAng = (now * 1.25) + (wIdx * 1.57);
+            float orbitAngDeg = ((now * 1.25f) + (wIdx * 1.57f)) * RAD_TO_DEG;
+            float orbitCos = CombatPhysicsProfile.fastCosDeg(orbitAngDeg);
+            float orbitSin = CombatPhysicsProfile.fastSinDeg(orbitAngDeg);
             float orbitRad = Math.max(210f, CombatPhysicsProfile.resolvePhysicalHullRadius(carrier) + 135f);
             Vector2f orbitPt = new Vector2f(
-                    carrier.getLocation().x + (float) Math.cos(orbitAng) * orbitRad,
-                    carrier.getLocation().y + (float) Math.sin(orbitAng) * orbitRad);
-            float tangX = -(float) Math.sin(orbitAng);
-            float tangY = (float) Math.cos(orbitAng);
+                    carrier.getLocation().x + orbitCos * orbitRad,
+                    carrier.getLocation().y + orbitSin * orbitRad);
+            float tangX = -orbitSin;
+            float tangY = orbitCos;
             Vector2f orbitCarrot = projectFlyThroughCarrot(fighter.getLocation(), orbitPt, tangX, tangY, 480f);
             fFlags.setFlag(AIFlags.ESCORT_OTHER_SHIP, DivisionCommanderAI.FLAG_TTL, carrier);
             fFlags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, orbitPt);
@@ -2599,13 +2610,15 @@ public class VoidstrikeCoordinator {
             return;
         }
         // Stage 1 Marshal Circuit: smooth banking racetrack around marshalSlot (ZERO DECELERATE clamps!)
-        double circuitAng = (now * 1.45) + (wIdx * 1.05);
+        float circuitAngDeg = ((now * 1.45f) + (wIdx * 1.05f)) * RAD_TO_DEG;
+        float circuitCos = CombatPhysicsProfile.fastCosDeg(circuitAngDeg);
+        float circuitSin = CombatPhysicsProfile.fastSinDeg(circuitAngDeg);
         float circuitRad = 95f;
         Vector2f marshalOrbitPt = new Vector2f(
-                div.voidstrikeMarshalPoint.x + squadronSlotOffset.x + (float) Math.cos(circuitAng) * circuitRad,
-                div.voidstrikeMarshalPoint.y + squadronSlotOffset.y + (float) Math.sin(circuitAng) * circuitRad);
-        float tangX = -(float) Math.sin(circuitAng);
-        float tangY = (float) Math.cos(circuitAng);
+                div.voidstrikeMarshalPoint.x + squadronSlotOffset.x + circuitCos * circuitRad,
+                div.voidstrikeMarshalPoint.y + squadronSlotOffset.y + circuitSin * circuitRad);
+        float tangX = -circuitSin;
+        float tangY = circuitCos;
         Vector2f marshalCarrot = projectFlyThroughCarrot(fighter.getLocation(), marshalOrbitPt, tangX, tangY, 480f);
         fFlags.unsetFlag(AIFlags.ESCORT_OTHER_SHIP);
         fFlags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, marshalOrbitPt);
@@ -2767,10 +2780,11 @@ public class VoidstrikeCoordinator {
             float minInnerFloor = Math.max((rawTgtRad > 1f ? rawTgtRad : 60f) + 95f, 235f);
             if (!onFlankingDogleg && isWingLeader && !isStandoffGunship && dEnemy > minInnerFloor
                     && !fFlags.hasFlag(AIFlags.POST_ATTACK_RUN)) {
-                double nRad = Math.toRadians(fighter.getFacing());
+                float fFacing = fighter.getFacing();
                 float toX = attackTarget.getLocation().x - fighter.getLocation().x;
                 float toY = attackTarget.getLocation().y - fighter.getLocation().y;
-                float noseDot = ((float) Math.cos(nRad) * toX + (float) Math.sin(nRad) * toY) / Math.max(1f, dEnemy);
+                float noseDot = (CombatPhysicsProfile.fastCosDeg(fFacing) * toX
+                        + CombatPhysicsProfile.fastSinDeg(fFacing) * toY) / Math.max(1f, dEnemy);
                 if (noseDot > 0.15f) {
                     fighter.giveCommand(ShipCommand.ACCELERATE, null, 0);
                     fighter.blockCommandForOneFrame(ShipCommand.DECELERATE);
@@ -3043,7 +3057,7 @@ public class VoidstrikeCoordinator {
             float bToTgtDist = (float) Math.sqrt(bToTgtX * bToTgtX + bToTgtY * bToTgtY);
             float fToTgtDist = dLeaderEnemy;
             if (bToTgtDist - fToTgtDist > 360f && bToTgtDist > 1f) {
-                float sweepLat = (float) Math.sin(now * 1.10 + globalSqdnIdx * 1.57) * 280f + laneLateralOffset;
+                float sweepLat = CombatPhysicsProfile.fastSinDeg((now * 1.10f + globalSqdnIdx * 1.57f) * RAD_TO_DEG) * 280f + laneLateralOffset;
                 rawCorridorAim = new Vector2f(
                         outboundBomberCentroid.x + legFwdX * 320f + legRightX * sweepLat,
                         outboundBomberCentroid.y + legFwdY * 320f + legRightY * sweepLat);
@@ -3176,9 +3190,10 @@ public class VoidstrikeCoordinator {
         }
         ShipAPI bestCloseShip = null;
         float bestCloseDist = Float.MAX_VALUE;
-        for (ShipAPI es : collectEnemyCombatShipsForOwner(myOwner)) {
-            if (es == null || !es.isAlive() || es.isHulk() || es.isFighter() || es.getLocation() == null) continue;
-            if (!OtcAI.isShipVisibleToSide(activeEngine, observerSide, es)) continue;
+        List<ShipAPI> visibleCapEnemies = collectVisibleEnemyCombatShipsForSide(activeEngine, observerSide);
+        for (int i = 0, n = visibleCapEnemies.size(); i < n; i++) {
+            ShipAPI es = visibleCapEnemies.get(i);
+            if (es == null || es.getLocation() == null) continue;
             float dProt = DivisionUiWidgets.distance(es.getLocation(), escortAnchor.getLocation());
             float dCar = DivisionUiWidgets.distance(es.getLocation(), carrier.getLocation());
             if (dProt <= capRadiusAroundProtected || dCar <= capRadiusAroundCarrier) {
@@ -3763,15 +3778,19 @@ public class VoidstrikeCoordinator {
                 || totalSquadrons <= 1) {
             return focusEnemyShip;
         }
-        List<ShipAPI> enemyAlive = scTargetEnemyDiv.getAliveMembers();
+        CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null) ? lastVoidstrikeUpdateEngine : Global.getCombatEngine();
         List<ShipAPI> eligible = new ArrayList<>();
-        if (focusEnemyShip.isAlive() && !focusEnemyShip.isHulk() && !focusEnemyShip.isFighter()) {
+        if (focusEnemyShip.isAlive() && !focusEnemyShip.isHulk() && !focusEnemyShip.isFighter()
+                && OtcAI.isShipVisibleToSide(visEng, div.side, focusEnemyShip)) {
             eligible.add(focusEnemyShip);
         }
         List<ShipAPI> others = new ArrayList<>();
-        if (enemyAlive != null) {
-            for (ShipAPI em : enemyAlive) {
-                if (em == null || em == focusEnemyShip || !em.isAlive() || em.isHulk() || em.isFighter()) continue;
+        List<ShipAPI> enemyMembers = scTargetEnemyDiv.members;
+        if (enemyMembers != null) {
+            for (int i = 0, n = enemyMembers.size(); i < n; i++) {
+                ShipAPI em = enemyMembers.get(i);
+                if (em == null || em == focusEnemyShip || !em.isAlive() || em.isHulk() || em.isExpired() || em.isFighter()) continue;
+                if (!OtcAI.isShipVisibleToSide(visEng, div.side, em)) continue;
                 if (em.getLocation() != null && focusEnemyShip.getLocation() != null
                         && DivisionUiWidgets.distance(em.getLocation(), focusEnemyShip.getLocation()) <= 1800f) {
                     others.add(em);
@@ -3781,12 +3800,13 @@ public class VoidstrikeCoordinator {
         // Spec 01 C2-INV-14: When SPLIT_TARGETS faces small/single-ship divisions or independent contact clusters,
         // expand squadron target distribution across nearby visible enemy ships from other divisions within 2,200u!
         if (1 + others.size() < Math.min(totalSquadrons, 4) && focusEnemyShip.getLocation() != null) {
-            CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null) ? lastVoidstrikeUpdateEngine : Global.getCombatEngine();
-            for (ShipAPI es : collectEnemyCombatShipsForOwner(div.side)) {
+            List<ShipAPI> visibleEnemies = collectVisibleEnemyCombatShipsForSide(visEng, div.side);
+            for (int i = 0, n = visibleEnemies.size(); i < n; i++) {
+                ShipAPI es = visibleEnemies.get(i);
                 if (es == null || es == focusEnemyShip || others.contains(es) || !es.isAlive() || es.isHulk() || es.isFighter()) {
                     continue;
                 }
-                if (es.getLocation() == null || !OtcAI.isShipVisibleToSide(visEng, div.side, es)) continue;
+                if (es.getLocation() == null) continue;
                 if (DivisionUiWidgets.distance(es.getLocation(), focusEnemyShip.getLocation()) <= 2600f) {
                     others.add(es);
                 }
@@ -3886,6 +3906,61 @@ public class VoidstrikeCoordinator {
 
     private static List<ShipAPI> frameCachedCombatShipsSide0 = null;
     private static List<ShipAPI> frameCachedCombatShipsSide1 = null;
+    private static final List<ShipAPI> cachedVisibleEnemiesForSide0 = new ArrayList<>();
+    private static final List<ShipAPI> cachedVisibleEnemiesForSide1 = new ArrayList<>();
+    private static CombatEngineAPI cachedVisibleEnemiesEngine0 = null;
+    private static CombatEngineAPI cachedVisibleEnemiesEngine1 = null;
+    private static float cachedVisibleEnemiesTime0 = -999f;
+    private static float cachedVisibleEnemiesTime1 = -999f;
+    private static int cachedVisibleEnemiesRawCount0 = -1;
+    private static int cachedVisibleEnemiesRawCount1 = -1;
+
+    /**
+     * Spec 02 SC-INV-02: Collects all live non-fighter enemy combat ships opposing {@code observerSide}
+     * that are strictly visible to {@code observerSide} under Fog of War ({@link OtcAI#isShipVisibleToSide}).
+     * Cached per {@code (engine, now, rawShipCount, observerSide)} in pre-allocated lists so 60 Hz calls allocate zero lists.
+     */
+    public static List<ShipAPI> collectVisibleEnemyCombatShipsForSide(CombatEngineAPI engine, int observerSide) {
+        CombatEngineAPI effEngine = (engine != null)
+                ? engine
+                : ((lastVoidstrikeUpdateEngine != null) ? lastVoidstrikeUpdateEngine : Global.getCombatEngine());
+        int side = (observerSide == 1) ? 1 : 0;
+        float now = (effEngine != null) ? effEngine.getTotalElapsedTime(false) : -1f;
+        int rawShipCount = (effEngine != null && effEngine.getShips() != null) ? effEngine.getShips().size() : -1;
+        List<ShipAPI> cache = (side == 0) ? cachedVisibleEnemiesForSide0 : cachedVisibleEnemiesForSide1;
+        boolean cacheHit = effEngine != null
+                && now > 0f
+                && ((side == 0)
+                        ? (cachedVisibleEnemiesEngine0 == effEngine
+                                && cachedVisibleEnemiesTime0 == now
+                                && cachedVisibleEnemiesRawCount0 == rawShipCount)
+                        : (cachedVisibleEnemiesEngine1 == effEngine
+                                && cachedVisibleEnemiesTime1 == now
+                                && cachedVisibleEnemiesRawCount1 == rawShipCount));
+        if (cacheHit) {
+            return cache;
+        }
+        cache.clear();
+        List<ShipAPI> rawEnemies = (engine != null && engine != lastVoidstrikeUpdateEngine)
+                ? buildLiveCombatShipsForOwner(side == 0 ? 1 : 0, effEngine)
+                : collectEnemyCombatShipsForOwner(side);
+        for (int i = 0, n = rawEnemies.size(); i < n; i++) {
+            ShipAPI es = rawEnemies.get(i);
+            if (es == null || !es.isAlive() || es.isHulk() || es.isFighter() || es.getLocation() == null) continue;
+            if (effEngine != null && !OtcAI.isShipVisibleToSide(effEngine, side, es)) continue;
+            cache.add(es);
+        }
+        if (side == 0) {
+            cachedVisibleEnemiesEngine0 = effEngine;
+            cachedVisibleEnemiesTime0 = now;
+            cachedVisibleEnemiesRawCount0 = rawShipCount;
+        } else {
+            cachedVisibleEnemiesEngine1 = effEngine;
+            cachedVisibleEnemiesTime1 = now;
+            cachedVisibleEnemiesRawCount1 = rawShipCount;
+        }
+        return cache;
+    }
 
     /**
      * Collects all live non-fighter enemy combat ships opposing {@code mySideOwner}.
@@ -3914,19 +3989,27 @@ public class VoidstrikeCoordinator {
     }
 
     private static List<ShipAPI> buildLiveCombatShipsForOwner(int targetOwner) {
-        List<ShipAPI> out = new ArrayList<>();
-        Set<String> seenIds = new HashSet<>();
-        if (targetOwner == 0) {
-            appendGroupNonFighterCombatShips(lastVoidstrikePlayerGroup, 0, seenIds, out);
-            appendGroupNonFighterCombatShips(lastVoidstrikeAlliedGroup, 0, seenIds, out);
-        } else {
-            appendGroupNonFighterCombatShips(lastVoidstrikeEnemyGroup, 1, seenIds, out);
-        }
         CombatEngineAPI engine = (lastVoidstrikeUpdateEngine != null)
                 ? lastVoidstrikeUpdateEngine
                 : Global.getCombatEngine();
+        return buildLiveCombatShipsForOwner(targetOwner, engine);
+    }
+
+    private static List<ShipAPI> buildLiveCombatShipsForOwner(int targetOwner, CombatEngineAPI engine) {
+        List<ShipAPI> out = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        if (engine == null || engine == lastVoidstrikeUpdateEngine) {
+            if (targetOwner == 0) {
+                appendGroupNonFighterCombatShips(lastVoidstrikePlayerGroup, 0, seenIds, out);
+                appendGroupNonFighterCombatShips(lastVoidstrikeAlliedGroup, 0, seenIds, out);
+            } else {
+                appendGroupNonFighterCombatShips(lastVoidstrikeEnemyGroup, 1, seenIds, out);
+            }
+        }
         if (engine != null && engine.getShips() != null) {
-            for (ShipAPI s : engine.getShips()) {
+            List<ShipAPI> ships = engine.getShips();
+            for (int i = 0, n = ships.size(); i < n; i++) {
+                ShipAPI s = ships.get(i);
                 if (s == null || !s.isAlive() || s.isHulk() || s.isFighter() || s.getOwner() != targetOwner) continue;
                 if (s.getLocation() == null) continue;
                 if (s.getId() == null || seenIds.add(s.getId())) {
@@ -4013,10 +4096,14 @@ public class VoidstrikeCoordinator {
         boolean focusCarriers = (div != null && div.voidstrikeFocusCarriers);
         int assignedBiasRank = computeShipVoidstrikeBiasRank(assignedTarget, vsBias, focusCarriers);
 
-        List<ShipAPI> candidates = collectEnemyCombatShipsForOwner(carrier.getOwner());
+        CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null)
+                ? lastVoidstrikeUpdateEngine
+                : Global.getCombatEngine();
+        List<ShipAPI> candidates = collectVisibleEnemyCombatShipsForSide(visEng, carrier.getOwner());
         ShipAPI bestAlt = null;
         float bestAltScore = -Float.MAX_VALUE;
-        for (ShipAPI cand : candidates) {
+        for (int cIdx = 0, cLen = candidates.size(); cIdx < cLen; cIdx++) {
+            ShipAPI cand = candidates.get(cIdx);
             if (cand == null || cand == assignedTarget || !cand.isAlive() || cand.isHulk() || cand.isFighter()) {
                 continue;
             }
@@ -4104,8 +4191,12 @@ public class VoidstrikeCoordinator {
         float avoidOffsetY = 0f;
         float minDistToNonTargetEnemy = Float.MAX_VALUE;
 
-        List<ShipAPI> enemies = collectEnemyCombatShipsForOwner(fighter.getOwner());
-        for (ShipAPI eShip : enemies) {
+        CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null)
+                ? lastVoidstrikeUpdateEngine
+                : Global.getCombatEngine();
+        List<ShipAPI> enemies = collectVisibleEnemyCombatShipsForSide(visEng, fighter.getOwner());
+        for (int eIdx = 0, eLen = enemies.size(); eIdx < eLen; eIdx++) {
+            ShipAPI eShip = enemies.get(eIdx);
             if (eShip == null || !eShip.isAlive() || eShip.isHulk() || eShip.isFighter() || eShip.getLocation() == null) {
                 continue;
             }
@@ -4135,7 +4226,7 @@ public class VoidstrikeCoordinator {
                     keepOutRadius = 460f + collR;
                 } else {
                     float bearToFighter = BattlefieldFirepowerEvaluator.normalizeAngle360(
-                            (float) Math.toDegrees(Math.atan2(fLoc.y - eShip.getLocation().y, fLoc.x - eShip.getLocation().x)));
+                            CombatPhysicsProfile.fastAtan2Deg(fLoc.y - eShip.getLocation().y, fLoc.x - eShip.getLocation().x));
                     float relAng = BattlefieldFirepowerEvaluator.normalizeAngle360(bearToFighter - eRose.smoothedFacingDeg);
                     float dirPdReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(eRose.pdRange, relAng);
                     float dirHybReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(eRose.hybridRange, relAng);
@@ -4286,7 +4377,7 @@ public class VoidstrikeCoordinator {
         if (shield != null && shield.isOn()) {
             shieldFacing = shield.getFacing();
         }
-        float incomingBearing = (float) Math.toDegrees(Math.atan2(-primaryFwdY, -primaryFwdX));
+        float incomingBearing = CombatPhysicsProfile.fastAtan2Deg(-primaryFwdY, -primaryFwdX);
         float plusBearing = incomingBearing + 85f;
         float minusBearing = incomingBearing - 85f;
         float sepPlus = Math.abs(shortestAngleDiffDeg(shieldFacing, plusBearing));
@@ -4297,16 +4388,19 @@ public class VoidstrikeCoordinator {
         float aaPenaltyPlus = 0f;
         float aaPenaltyMinus = 0f;
         if (target.getLocation() != null) {
-            double plusRad = Math.toRadians(plusBearing);
-            double minusRad = Math.toRadians(minusBearing);
             Vector2f plusProbe = new Vector2f(
-                    target.getLocation().x + (float) Math.cos(plusRad) * 580f,
-                    target.getLocation().y + (float) Math.sin(plusRad) * 580f);
+                    target.getLocation().x + CombatPhysicsProfile.fastCosDeg(plusBearing) * 580f,
+                    target.getLocation().y + CombatPhysicsProfile.fastSinDeg(plusBearing) * 580f);
             Vector2f minusProbe = new Vector2f(
-                    target.getLocation().x + (float) Math.cos(minusRad) * 580f,
-                    target.getLocation().y + (float) Math.sin(minusRad) * 580f);
-            List<ShipAPI> sameSideShips = collectEnemyCombatShipsForOwner(target.getOwner() == 0 ? 1 : 0);
-            for (ShipAPI escort : sameSideShips) {
+                    target.getLocation().x + CombatPhysicsProfile.fastCosDeg(minusBearing) * 580f,
+                    target.getLocation().y + CombatPhysicsProfile.fastSinDeg(minusBearing) * 580f);
+            CombatEngineAPI visEng = (lastVoidstrikeUpdateEngine != null)
+                    ? lastVoidstrikeUpdateEngine
+                    : Global.getCombatEngine();
+            int observerSide = (target.getOwner() == 0) ? 1 : 0;
+            List<ShipAPI> sameSideShips = collectVisibleEnemyCombatShipsForSide(visEng, observerSide);
+            for (int eIdx = 0, eLen = sameSideShips.size(); eIdx < eLen; eIdx++) {
+                ShipAPI escort = sameSideShips.get(eIdx);
                 if (escort == null || escort == target || !escort.isAlive() || escort.isHulk() || escort.isFighter()) continue;
                 if (escort.getLocation() == null) continue;
                 float dPlus = DivisionUiWidgets.distance(escort.getLocation(), plusProbe);
@@ -4546,8 +4640,7 @@ public class VoidstrikeCoordinator {
 
         float dirX = dx / dist;
         float dirY = dy / dist;
-        float desiredFacing = (float) Math.toDegrees(Math.atan2(dirY, dirX));
-        if (desiredFacing < 0f) desiredFacing += 360f;
+        float desiredFacing = CombatPhysicsProfile.fastAtan2Deg(dirY, dirX);
 
         boolean underHeavyFire = fighter.getHullLevel() < 0.80f
                 || (fighter.getFluxTracker() != null && fighter.getFluxTracker().getFluxLevel() >= 0.22f);
@@ -4601,8 +4694,7 @@ public class VoidstrikeCoordinator {
 
         float aimDirX = dx / distAim;
         float aimDirY = dy / distAim;
-        float desiredFacing = (float) Math.toDegrees(Math.atan2(aimDirY, aimDirX));
-        if (desiredFacing < 0f) desiredFacing += 360f;
+        float desiredFacing = CombatPhysicsProfile.fastAtan2Deg(aimDirY, aimDirX);
 
         float rawTgtRad = (target != null) ? CombatPhysicsProfile.resolvePhysicalHullRadius(target) : 0f;
         float targetRad = (rawTgtRad > 1f) ? rawTgtRad : 90f;
@@ -4613,8 +4705,8 @@ public class VoidstrikeCoordinator {
         // Inbound-Only Gate: never pull a craft that has completed its pass (POST_ATTACK_RUN) or is flying outbound
         // past/away from the target ship back into the enemy hull center!
         boolean postAttackRun = (fFlags != null && fFlags.hasFlag(AIFlags.POST_ATTACK_RUN));
-        double noseRad = Math.toRadians(fighter.getFacing());
-        float noseDotAim = (float) Math.cos(noseRad) * aimDirX + (float) Math.sin(noseRad) * aimDirY;
+        float fFacing = fighter.getFacing();
+        float noseDotAim = CombatPhysicsProfile.fastCosDeg(fFacing) * aimDirX + CombatPhysicsProfile.fastSinDeg(fFacing) * aimDirY;
         Vector2f vel = fighter.getVelocity();
         float spd = (vel != null) ? (float) Math.sqrt(vel.x * vel.x + vel.y * vel.y) : 0f;
         float velDotAim = (vel != null && spd > 15f) ? ((vel.x * aimDirX + vel.y * aimDirY) / spd) : noseDotAim;
@@ -4815,9 +4907,9 @@ public class VoidstrikeCoordinator {
         float aimDirX = dx / distAim;
         float aimDirY = dy / distAim;
 
-        float boreRad = (float) Math.toRadians(fighter.getFacing());
-        float boreX = (float) Math.cos(boreRad);
-        float boreY = (float) Math.sin(boreRad);
+        float fFacing = fighter.getFacing();
+        float boreX = CombatPhysicsProfile.fastCosDeg(fFacing);
+        float boreY = CombatPhysicsProfile.fastSinDeg(fFacing);
 
         float dTargetCenter = (target != null && target.getLocation() != null)
                 ? DivisionUiWidgets.distance(p0, target.getLocation())
@@ -4938,6 +5030,8 @@ public class VoidstrikeCoordinator {
 
         frameCachedCombatShipsSide0 = buildLiveCombatShipsForOwner(0);
         frameCachedCombatShipsSide1 = buildLiveCombatShipsForOwner(1);
+        cachedVisibleEnemiesTime0 = -999f;
+        cachedVisibleEnemiesTime1 = -999f;
         try {
             advanceGroupStrikeCraftEveryFrame(playerGroup, now);
             advanceGroupStrikeCraftEveryFrame(alliedAiGroup, now);
@@ -4945,21 +5039,32 @@ public class VoidstrikeCoordinator {
         } finally {
             frameCachedCombatShipsSide0 = null;
             frameCachedCombatShipsSide1 = null;
+            cachedVisibleEnemiesTime0 = -999f;
+            cachedVisibleEnemiesTime1 = -999f;
         }
     }
 
     private static void advanceGroupStrikeCraftEveryFrame(BattleGroupState group, float now) {
         if (group == null || group.divisions == null || group.isPassiveOpposingView) return;
-        for (DivisionState div : group.divisions) {
-            if (div == null) continue;
-            ShipAPI focusEnemyShip = resolveVoidstrikeFocusShip(div);
-            List<ShipAPI> alive = div.getAliveMembers();
-            if (alive == null || alive.isEmpty()) continue;
-            for (int i = 0; i < alive.size(); i++) {
-                ShipAPI carrier = alive.get(i);
+        List<DivisionState> divs = group.divisions;
+        for (int dIdx = 0, dLen = divs.size(); dIdx < dLen; dIdx++) {
+            DivisionState div = divs.get(dIdx);
+            if (div == null || div.members == null || div.members.isEmpty()) continue;
+            ShipAPI focusEnemyShip = null;
+            boolean focusResolved = false;
+            int aliveIdx = 0;
+            List<ShipAPI> members = div.members;
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI carrier = members.get(i);
+                if (carrier == null || !carrier.isAlive() || carrier.isHulk() || carrier.isExpired()) continue;
+                int cIdx = aliveIdx++;
                 if (!isCarrierUnderDivisionFighterControl(carrier)) continue;
-                if (carrier == null || carrier.getAllWings() == null || carrier.getAllWings().isEmpty()) continue;
-                dressShipStrikeCraftInFormation(carrier, i, focusEnemyShip, div, group, now);
+                if (carrier.getAllWings() == null || carrier.getAllWings().isEmpty()) continue;
+                if (!focusResolved) {
+                    focusEnemyShip = resolveVoidstrikeFocusShip(div);
+                    focusResolved = true;
+                }
+                dressShipStrikeCraftInFormation(carrier, cIdx, focusEnemyShip, div, group, now);
             }
         }
     }
@@ -5010,7 +5115,7 @@ public class VoidstrikeCoordinator {
                     ? lastVoidstrikeUpdateEngine
                     : Global.getCombatEngine();
             if (ordered.isAlive() && !ordered.isHulk() && !ordered.isFighter()
-                    && (hasArmedStrikeCraftCommittedDownrange(div) || OtcAI.isShipVisibleToSide(eng, div.side, ordered))) {
+                    && OtcAI.isShipVisibleToSide(eng, div.side, ordered)) {
                 return ordered;
             }
         }
@@ -5019,26 +5124,26 @@ public class VoidstrikeCoordinator {
         CombatEngineAPI activeEngine = (lastVoidstrikeUpdateEngine != null)
                 ? lastVoidstrikeUpdateEngine
                 : Global.getCombatEngine();
-        boolean committedDownrange = hasArmedStrikeCraftCommittedDownrange(div);
         PermanentDivisionManager.VoidstrikeTargetingBias bias = div.voidstrikeTargetingBias != null
                 ? div.voidstrikeTargetingBias
                 : PermanentDivisionManager.VoidstrikeTargetingBias.CRUISERS_AND_CAPITALS;
         boolean focusCarriers = div.voidstrikeFocusCarriers;
         ShipAPI flag = scTargetDiv.flagship;
         boolean flagAlive = flag != null && flag.isAlive() && !flag.isHulk() && !flag.isFighter()
-                && (committedDownrange || OtcAI.isShipVisibleToSide(activeEngine, div.side, flag));
+                && OtcAI.isShipVisibleToSide(activeEngine, div.side, flag);
         if (bias == PermanentDivisionManager.VoidstrikeTargetingBias.FREE_SELECTION && !focusCarriers) {
             if (flagAlive) return flag;
         }
-        List<ShipAPI> enemyAlive = scTargetDiv.getAliveMembers();
-        if (enemyAlive == null || enemyAlive.isEmpty()) {
+        List<ShipAPI> enemyMembers = scTargetDiv.members;
+        if (enemyMembers == null || enemyMembers.isEmpty()) {
             return flagAlive ? flag : null;
         }
         ShipAPI best = null;
         int bestRank = -1;
-        for (ShipAPI s : enemyAlive) {
-            if (s == null || !s.isAlive() || s.isHulk() || s.isFighter()) continue;
-            if (!committedDownrange && !OtcAI.isShipVisibleToSide(activeEngine, div.side, s)) continue;
+        for (int i = 0, n = enemyMembers.size(); i < n; i++) {
+            ShipAPI s = enemyMembers.get(i);
+            if (s == null || !s.isAlive() || s.isHulk() || s.isExpired() || s.isFighter()) continue;
+            if (!OtcAI.isShipVisibleToSide(activeEngine, div.side, s)) continue;
             int r = computeShipVoidstrikeBiasRank(s, bias, focusCarriers);
             if (s == flag) r += 1; // Prefer flagship as tie-breaker within the same doctrinal bias tier
             if (r > bestRank) {
@@ -6744,24 +6849,31 @@ public class VoidstrikeCoordinator {
         return false;
     }
 
-    /** Counts enemy (defending) fighters near the strike package, used as the local air-superiority check. */
+    /** Counts visible enemy (defending) fighters near the strike package, used as the local air-superiority check. */
     static int countHostileFightersNear(DivisionState targetDiv, Vector2f center, float radius) {
-        if (targetDiv == null) return 0;
+        if (targetDiv == null || center == null) return 0;
+        CombatEngineAPI engine = (lastVoidstrikeUpdateEngine != null)
+                ? lastVoidstrikeUpdateEngine
+                : Global.getCombatEngine();
+        int observerSide = (targetDiv.side == 0) ? 1 : 0;
         if (!cachedAliveFighters.isEmpty()) {
             int n = 0;
             for (int i = 0, sz = cachedAliveFighters.size(); i < sz; i++) {
                 ShipAPI s = cachedAliveFighters.get(i);
-                if (s == null || s.getOwner() != targetDiv.side || !s.isAlive() || s.isHulk()) continue;
+                if (s == null || s.getOwner() != targetDiv.side || !s.isAlive() || s.isHulk() || s.getLocation() == null) continue;
+                if (engine != null && !OtcAI.isShipVisibleToSide(engine, observerSide, s)) continue;
                 if (DivisionUiWidgets.distance(s.getLocation(), center) <= radius) n++;
             }
             return n;
         }
-        CombatEngineAPI engine = lastVoidstrikeUpdateEngine;
         if (engine == null || engine.getShips() == null) return 0;
         int n = 0;
-        for (ShipAPI s : engine.getShips()) {
-            if (s == null || !s.isFighter() || !s.isAlive() || s.isHulk()) continue;
+        List<ShipAPI> allShips = engine.getShips();
+        for (int i = 0, sz = allShips.size(); i < sz; i++) {
+            ShipAPI s = allShips.get(i);
+            if (s == null || !s.isFighter() || !s.isAlive() || s.isHulk() || s.getLocation() == null) continue;
             if (s.getOwner() != targetDiv.side) continue;
+            if (!OtcAI.isShipVisibleToSide(engine, observerSide, s)) continue;
             if (DivisionUiWidgets.distance(s.getLocation(), center) <= radius) n++;
         }
         return n;

@@ -65,7 +65,7 @@ def find_method_line(sources: dict[str, list[str]], filename: str, method_name: 
     lines = sources.get(filename, [])
     pat = re.compile(
         rf"^\s*(?:(?:public|private|protected|static|final|synchronized)\s+)*"
-        rf"(?!(?:return|throw|else|case|new|if|for|while|switch|catch)\b)[\w<>\[\],\.\?]+\s+{re.escape(method_name)}\s*\("
+        rf"(?!(?:return|throw|else|case|new|if|for|while|switch|catch)\b)[\w\.\?]+(?:<[\w<>\[\],\.\?\s]+>)?(?:\[\])*\s+{re.escape(method_name)}\s*\("
     )
     for idx, line in enumerate(lines, 1):
         s = line.strip()
@@ -803,7 +803,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                         ("DivisionFormationNavigator.java", "computeStandoffStation"),
                         ("DivisionFormationNavigator.java", "computeFlankStation"),
                         ("DivisionFormationNavigator.java", "computeOutOfContactRoutePoint"),
-                        ("DivisionFormationNavigator.java", "assignDoubleLineReliefSlots"),
+                        ("DivisionFormationNavigator.java", "resolveDoubleLineReliefSlots"),
                     ]),
                     "desc": "Pre-samples evaluatePoint + computeEnemyScreeningPocketDepth at standoff stations to clamp onto the outer lip of concave L/U pockets (C2-INV-16), contracts zero-uptime flank stations inward toward 0.80x weapon reach and live TSFC seam peaks when unengagedFlankDwellSec > 2.5s (C2-INV-19), interposes screens on rear-blink / adrift threats (C2-INV-17), and assigns Double-Line Rank Relief slots.",
                     "code": "computeStandoffStation(): pre-samples cordonIndex & pocketDepth to clamp outside concave salients\ncomputeFlankStation(): contracts flankRadius -> 0.80x weaponReach + clamps spawn-gate pushout as unengagedFlankDwellSec rises\nassignDoubleLineReliefSlots(): front engagementZoneShipCount vs rear safeZoneShipCount relief rank",

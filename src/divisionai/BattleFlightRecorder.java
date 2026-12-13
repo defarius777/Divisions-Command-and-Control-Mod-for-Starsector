@@ -527,7 +527,7 @@ public final class BattleFlightRecorder {
 
         List<ShipAPI> liveShips = engine.getShips();
         ShipAPI playerManualShip = engine.getPlayerShip();
-        boolean playerAutopilot = engine.isUIAutopilotOn();
+        boolean playerAutopilot = !OtcAI.isPlayerManuallyPiloting(engine, playerManualShip);
         if (liveShips != null) {
             for (int i = 0, n = liveShips.size(); i < n; i++) {
                 ShipAPI s = liveShips.get(i);

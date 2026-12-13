@@ -18,7 +18,7 @@
 | Offensive Strike (`DECKLOAD`, `ALPHA`, `CYCLIC`, `S&D`) | **Yes** (Spotted) | Any | **`false`** | Commit Voidstrike pass | Escort / Split-Axis Voidstrike pass | **Full Map Span** |
 
 ## 2. Fog-of-War Honesty (`SC-INV-02`)
-- `findLocalEnemyAcquiredByAirGroup` MUST check `OtcAI.isShipVisibleToSide(engine, div.side, enemyShip)` whenever `engine != null` so air groups acquire hidden hulls strictly upon entering true sensor/fighter line-of-sight, never via `5.0x` `fighterRangeScale` inflation.
+- `findLocalEnemyAcquiredByAirGroup` and all enemy-scanning helpers inside `VoidstrikeCoordinator` (including AA evasion skirting, exposed-flank selection, survivable target re-selection, bastion density collapse, hostile fighter counting, and wing target resolution) MUST filter enemy entities strictly through `OtcAI.isShipVisibleToSide(engine, observerSide, enemyShip)` via a shared per-frame cached `collectVisibleEnemyCombatShipsForSide` helper whenever `engine != null`, so air groups never acquire, evade, or flank around hidden hulls in Fog of War. Downrange commitment of one wing MUST NOT bypass FoW visibility checks on other unspotted ships in the target division.
 
 ## 3. Multi-Carrier Wave Cohesion (`SC-INV-03`)
 - Squadrons from allied/sibling carrier divisions committed against the same target division (or within `3200u * rScale`) MUST merge into the active `Voidstrike` wave rather than spawning orphan 2–3 squadron sub-waves.

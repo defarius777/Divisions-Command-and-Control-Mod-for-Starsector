@@ -387,14 +387,20 @@ public final class DivisionDeploymentPlanner {
         Map<String, Integer> committedByDivId = new HashMap<>();
         int mobileActiveShips = 0;
         float stationDp = 0f;
+        float ownMobileDeployedDp = 0f;
+        float otherMobileDeployedDp = 0f;
         if (currentlyDeployed != null) {
             for (int i = 0, n = currentlyDeployed.size(); i < n; i++) {
                 FleetMemberAPI d = currentlyDeployed.get(i);
                 if (d == null) continue;
+                float dDp = d.getDeploymentPointsCost();
                 if (d.isStation()) {
-                    stationDp += d.getDeploymentPointsCost();
+                    stationDp += dDp;
                 } else if (d.isAlly() == allyOnlyMode) {
                     mobileActiveShips++;
+                    ownMobileDeployedDp += dDp;
+                } else {
+                    otherMobileDeployedDp += dDp;
                 }
                 if (d.isAlly() != allyOnlyMode || d.getId() == null) continue;
                 PermanentDivisionSpec spec = divisionByMemberId.get(d.getId());
@@ -407,10 +413,14 @@ public final class DivisionDeploymentPlanner {
             for (int i = 0, n = deployingSoFar.size(); i < n; i++) {
                 FleetMemberAPI q = deployingSoFar.get(i);
                 if (q == null) continue;
+                float qDp = q.getDeploymentPointsCost();
                 if (q.isStation()) {
-                    stationDp += q.getDeploymentPointsCost();
+                    stationDp += qDp;
                 } else if (q.isAlly() == allyOnlyMode) {
                     mobileActiveShips++;
+                    ownMobileDeployedDp += qDp;
+                } else {
+                    otherMobileDeployedDp += qDp;
                 }
                 if (q.isAlly() != allyOnlyMode || q.getId() == null) continue;
                 PermanentDivisionSpec spec = divisionByMemberId.get(q.getId());
@@ -423,10 +433,11 @@ public final class DivisionDeploymentPlanner {
         PermanentDivisionSpec candSpec = (candidate.getId() != null) ? divisionByMemberId.get(candidate.getId()) : null;
         String candDivId = (candSpec != null) ? candSpec.id : "__UNASSIGNED__";
 
-        // Mid-Battle Trickle-Reinforcement Batching Guard (station-aware & deployability-aware!):
+        // Mid-Battle Trickle-Reinforcement Batching Guard (station-aware, ally-share-aware & deployability-aware! — C2-INV-33):
         // Runs BEFORE `eligiblePeers.size() <= 1` so mixed-DP or mixed-bucket Cruiser/Capital pairs
         // (e.g. Eagle+Dominator or Onslaught+Legion) wait for 2 hulls to fit at >= 72% mobile field strength,
-        // while NEVER starving orbital-station battles or divisions whose 2nd member cannot deploy mid-battle.
+        // while NEVER starving orbital-station battles, Allied AI sharing Side-0 DP with the player, or divisions
+        // whose 2nd member cannot deploy mid-battle.
         if (candSpec != null
                 && committedByDivId.getOrDefault(candDivId, 0) == 0
                 && candSpec.memberIds != null
@@ -435,8 +446,21 @@ public final class DivisionDeploymentPlanner {
                 || bucket == VanillaWheelBucket.CAPITAL_COMBAT
                 || bucket == VanillaWheelBucket.CAPITAL_CARRIER
                 || bucket == VanillaWheelBucket.OTHER_CARRIER)) {
-            float mobileMaxDp = Math.max(0f, fleetManager.getMaxStrength() - stationDp);
-            float mobileCurDp = Math.max(0f, (fleetManager.getCurrStrength() + dpQueued) - stationDp);
+            float mobileMaxDp;
+            float mobileCurDp;
+            float maxAchievablePairDp;
+            if (allyOnlyMode) {
+                // In allyOnlyMode, fleetManager.getMaxStrength()/getCurrStrength() are combined Side-0 totals shared with
+                // the human player. Exclude the player's currently deployed DP (which Ally cannot free) and bound the
+                // achievable pair cap by Ally's own reserve share so Player holding >= 72% DP never deadlocks Allied AI!
+                mobileMaxDp = Math.max(0f, fleetManager.getMaxStrength() - stationDp - otherMobileDeployedDp);
+                mobileCurDp = ownMobileDeployedDp;
+                maxAchievablePairDp = computeAllyMaxAchievablePairDp(mobileMaxDp, rawReserves);
+            } else {
+                mobileMaxDp = Math.max(0f, fleetManager.getMaxStrength() - stationDp);
+                mobileCurDp = Math.max(0f, (fleetManager.getCurrStrength() + dpQueued) - stationDp);
+                maxAchievablePairDp = mobileMaxDp;
+            }
             if (mobileActiveShips >= 4 && mobileMaxDp > 0f && mobileCurDp >= mobileMaxDp * 0.72f) {
                 List<Float> deployableDivCosts = collectDeployableReserveDivCosts(
                         candDivId,
@@ -454,8 +478,10 @@ public final class DivisionDeploymentPlanner {
                         upstreamDelegate);
                 if (deployableDivCosts.size() >= 2) {
                     float cheapestPairDp = deployableDivCosts.get(0).floatValue() + deployableDivCosts.get(1).floatValue();
-                    // Only hold for a 2-ship batch if 2 ships CAN actually fit into mobileMaxDp once mobile hulls fall!
-                    if (cheapestPairDp <= mobileMaxDp + 0.01f) {
+                    // Only hold for a 2-ship batch if 2 ships CAN actually fit once mobile hulls fall (and in allyOnlyMode,
+                    // only when Ally itself fields at least one pair's worth of mobile DP rather than a tiny detachment).
+                    boolean allyHasOwnMassToFree = !allyOnlyMode || (ownMobileDeployedDp >= cheapestPairDp - 0.01f);
+                    if (allyHasOwnMassToFree && cheapestPairDp <= maxAchievablePairDp + 0.01f) {
                         int fitInRemaining = countFittingSortedCosts(deployableDivCosts, remainingDp);
                         if (fitInRemaining < 2) {
                             return CohesiveDecision.HOLD_FOR_PAIR_AT_HIGH_DP;
@@ -946,6 +972,50 @@ public final class DivisionDeploymentPlanner {
                 rawAvail - playerFlagshipDp));
     }
 
+    private static float computeAllyMaxAchievablePairDp(
+            float allyMobileMaxDp,
+            List<FleetMemberAPI> reserves) {
+        if (allyMobileMaxDp <= 0f) {
+            return 0f;
+        }
+        if (reserves == null || reserves.isEmpty()) {
+            return allyMobileMaxDp;
+        }
+        float totalCombatDp = 0f;
+        float playerCombatDp = 0f;
+        float playerFlagshipDp = 0f;
+        for (int i = 0, n = reserves.size(); i < n; i++) {
+            FleetMemberAPI m = reserves.get(i);
+            if (m == null || m.isCivilian()) continue;
+            float dp = m.getDeploymentPointsCost();
+            totalCombatDp += dp;
+            if (!m.isAlly()) {
+                playerCombatDp += dp;
+                if (m.isFlagship()) {
+                    playerFlagshipDp = dp;
+                }
+            }
+        }
+        if (totalCombatDp <= 0f) {
+            return allyMobileMaxDp;
+        }
+        float proportionalCap = allyMobileMaxDp * (totalCombatDp - playerCombatDp) / totalCombatDp;
+        float flagshipReservedCap = Math.max(0f, allyMobileMaxDp - playerFlagshipDp);
+        return Math.max(0f, Math.min(proportionalCap, flagshipReservedCap));
+    }
+
+    private static int countMatchingSideMembers(List<FleetMemberAPI> members, boolean allyOnlyMode) {
+        if (members == null || members.isEmpty()) return 0;
+        int count = 0;
+        for (int i = 0, n = members.size(); i < n; i++) {
+            FleetMemberAPI m = members.get(i);
+            if (m != null && m.isAlly() == allyOnlyMode) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * Builds the complete {@code memberId -> PermanentDivisionSpec} roster across all deployed + reserve
      * ships of a side, using campaign NPC divisions when available and falling back to deterministic
@@ -1115,7 +1185,7 @@ public final class DivisionDeploymentPlanner {
 
                 // 2. Reset circuit-breaker state whenever field deployment or deployingSoFar progresses
                 List<FleetMemberAPI> dep = fleetManager.getDeployedCopy();
-                int depCount = (dep != null) ? dep.size() : 0;
+                int depCount = countMatchingSideMembers(dep, allyOnlyMode);
                 int qSize = (deployingSoFar != null) ? deployingSoFar.size() : 0;
                 if (depCount != lastDeployedCount || qSize != lastQueueSize) {
                     lastDeployedCount = depCount;
@@ -1148,18 +1218,20 @@ public final class DivisionDeploymentPlanner {
                     consecutivePeerVetoes = 0;
                     return true;
                 }
-                if (decision == CohesiveDecision.VETO_FOR_BETTER_PEER) {
+                if (decision == CohesiveDecision.VETO_FOR_BETTER_PEER
+                        || decision == CohesiveDecision.HOLD_FOR_PAIR_AT_HIGH_DP) {
                     consecutivePeerVetoes++;
                     List<FleetMemberAPI> res = fleetManager.getReservesCopy();
-                    int resCount = (res != null) ? res.size() : 1;
+                    int resCount = Math.max(1, countMatchingSideMembers(res, allyOnlyMode));
                     int tripThreshold = Math.max(16, resCount * 3);
                     if (consecutivePeerVetoes >= tripThreshold) {
                         circuitBreakerOpen = true;
                         if (!loggedCircuitBreakerWarning) {
                             loggedCircuitBreakerWarning = true;
                             LOG.warn(String.format(
-                                    "[DivisionAI] Deployment planner circuit-breaker tripped after %d consecutive peer vetoes (%s, reserves=%d, queued=%d) — failing open so deployment cannot stall.",
+                                    "[DivisionAI] Deployment planner circuit-breaker tripped after %d consecutive %s (%s, reserves=%d, queued=%d) — failing open so deployment cannot stall.",
                                     consecutivePeerVetoes,
+                                    decision == CohesiveDecision.HOLD_FOR_PAIR_AT_HIGH_DP ? "pair-hold vetoes" : "peer vetoes",
                                     allyOnlyMode ? "Allied AI" : "Enemy AI",
                                     resCount,
                                     qSize));
