@@ -736,7 +736,8 @@ public class DivisionCombatLog {
                 || before.contains("on ")
                 || before.contains("into ")
                 || before.contains("target ")
-                || before.contains("fix ");
+                || before.contains("fix ")
+                || before.contains("of ");
         int actorSide = actorGroup != null ? actorGroup.side : 0;
         DivisionState sameSideMatch = null;
         DivisionState oppSideMatch = null;

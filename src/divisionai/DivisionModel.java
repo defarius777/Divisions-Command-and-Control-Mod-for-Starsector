@@ -961,6 +961,14 @@ public class DivisionModel {
         public float frontageHeldRadius = 0f;
         public float frontageHeldTime = -100f;
         public float frontageDriftSince = -1f;
+        /** Spec 01 C2-INV-37: Minimum side-switch dwell, arc-walk direction persistence, and flicker tolerance. */
+        public float frontageLastSideSwitchTime = -100f;
+        public int frontageWalkDirSign = 0;
+        public float frontageLastContestedTime = -100f;
+        /** Spec 01 C2-INV-37: Preferred Convergence bearing hint published by BFE into frontage negotiation. */
+        public String preferredConvergenceBearingTargetId = null;
+        public float preferredConvergenceBearingDeg = 0f;
+        public float preferredConvergenceBearingTime = -100f;
         // Spec 01 C2-INV-36: TSFC marginal exchange. On an enemy division (as seen by its opponents): friendly TSF in
         // contact with it, cached per evaluation tick.
         public float fixTsfEvalTime = -100f;

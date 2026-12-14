@@ -95,6 +95,8 @@ public final class BattleFlightRecorder {
     public static final int SHIP_FLAG_PLAYER_DIRECT_ORDER = 1 << 17;
     // Spec 01 C2-INV-16: the captain holds a survival break-off (time to death vs time to get clear)
     public static final int SHIP_FLAG_CAPTAIN_BREAK_OFF = 1 << 18;
+    // Spec 01 C2-INV-36/37: the captain holds outside a ruinous enemy warship's direct-fire bearing reach
+    public static final int SHIP_FLAG_BEARING_HOLD = 1 << 19;
 
     // Per-division status bitmask flags (v2)
     public static final int DIV_FLAG_PLAYER_ORDER = 1;
@@ -668,6 +670,9 @@ public final class BattleFlightRecorder {
                     }
                     if (ShipCaptainAI.isSurvivalBreakOffActive(s)) {
                         flags |= SHIP_FLAG_CAPTAIN_BREAK_OFF;
+                    }
+                    if (ShipCaptainAI.isBearingHoldActive(s)) {
+                        flags |= SHIP_FLAG_BEARING_HOLD;
                     }
                     if (scratchShipDirectPlayerOrder[si] || (s == playerManualShip && !playerAutopilot)) {
                         flags |= SHIP_FLAG_PLAYER_DIRECT_ORDER;

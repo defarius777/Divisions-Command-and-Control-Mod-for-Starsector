@@ -18,6 +18,10 @@ import divisionai.ShipSystemCoordinator.ShipSkillCategory;
 import divisionai.ShipSystemCoordinator.ShipSkillProfile;
 import org.lwjgl.util.vector.Vector2f;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.util.Arrays;
 import java.util.List;
 import java.util.WeakHashMap;
 
@@ -87,6 +91,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private static final int DISPATCH_GET_CONFIG = 1 << 5;
     private static final int DISPATCH_SET_TARGET = 1 << 6;
 
+    // Zero-reflection MethodHandle to unwrap Starsector's Ship$ShipAIWrapper.getAI() when dispatching
+    // public ShipAIPlugin.setTargetOverride(ShipAPI) across third-party/vanilla wrapper layers (C2-INV-37).
+    private static volatile boolean shipAiWrapperHandleAttempted = false;
+    private static Class<?> shipAiWrapperClass = null;
+    private static MethodHandle unwrapShipAiWrapperHandle = null;
+
     private final ShipAPI ship;
     private ShipAIPlugin delegate;
     private ShipAIPlugin installedOuterWrapper;
@@ -97,6 +107,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private int activeDispatchMask = 0;
     private boolean probingDelegation = false;
     private boolean probeReachedSelf = false;
+    private boolean targetOverrideDispatched = false;
     private float preAdvanceGovernedCap = -1f;
     private float lastConnFrameTime = -999f;
     private boolean orderStateInitialized = false;
@@ -155,15 +166,79 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         setFlagSafe(flags, flag, duration, null);
     }
 
-    private static void clearTargetOverrideForEscape(ShipAPI ship) {
+    private static boolean hasActiveNegationVeto(DivisionState div) {
+        return div != null && div.activeNegationVetoTag != null && !div.activeNegationVetoTag.isEmpty();
+    }
+
+    private static ShipAIPlugin unwrapShipAiWrapper(ShipAIPlugin ai) {
+        ShipAIPlugin curr = ai;
+        for (int depth = 0; depth < 6 && curr != null; depth++) {
+            if (shipAiWrapperClass != null && shipAiWrapperClass.isInstance(curr) && unwrapShipAiWrapperHandle != null) {
+                try {
+                    ShipAIPlugin inner = (ShipAIPlugin) unwrapShipAiWrapperHandle.invoke(curr);
+                    if (inner == null || inner == curr) break;
+                    curr = inner;
+                    continue;
+                } catch (Throwable ignored) {
+                    break;
+                }
+            }
+            if (!shipAiWrapperHandleAttempted
+                    && "com.fs.starfarer.combat.entities.Ship$ShipAIWrapper".equals(curr.getClass().getName())) {
+                shipAiWrapperHandleAttempted = true;
+                try {
+                    Class<?> cls = curr.getClass();
+                    MethodHandle h = MethodHandles.lookup().findVirtual(
+                            cls,
+                            "getAI",
+                            MethodType.methodType(ShipAIPlugin.class));
+                    shipAiWrapperClass = cls;
+                    unwrapShipAiWrapperHandle = h;
+                    ShipAIPlugin inner = (ShipAIPlugin) h.invoke(curr);
+                    if (inner != null && inner != curr) {
+                        curr = inner;
+                        continue;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            break;
+        }
+        return curr;
+    }
+
+    /**
+     * Public {@link ShipAIPlugin#setTargetOverride(ShipAPI)} bridge (Spec 01 C2-INV-37 Wave 3.3).
+     *
+     * <p>Safely dispatches {@code setTargetOverride(focusEnemy)} across {@link ShipCaptainAI}, vanilla
+     * {@code BasicShipAI}, Starsector's {@code Ship$ShipAIWrapper}, and third-party {@link ShipAIPlugin}
+     * decorators (such as Advanced Gunnery Control's {@code CustomShipAI}) with zero {@code java.lang.reflect}
+     * and zero {@code instanceof BasicShipAI} wrapper blindness.
+     */
+    public static void applyPublicTargetOverride(ShipAPI ship, ShipAPI focusEnemy) {
         if (ship == null) return;
-        DivisionCommanderAI.clearBasicShipAiTargetOverride(ship);
         ShipAIPlugin ai = ship.getShipAI();
-        if (ai != null) {
+        if (ai == null) return;
+        ShipCaptainAI cap = INSTALLED_CAPTAINS.get(ship);
+        if (cap != null) {
+            cap.targetOverrideDispatched = false;
+            if (ai == cap || ai == cap.installedOuterWrapper) {
+                cap.setTargetOverride(focusEnemy);
+                return;
+            }
+        }
+        ShipAIPlugin targetAi = unwrapShipAiWrapper(ai);
+        if (targetAi != null) {
             try {
-                ai.setTargetOverride(null);
+                targetAi.setTargetOverride(focusEnemy);
             } catch (Throwable ignored) {
             }
+        }
+        // If a third-party outer decorator (e.g. CustomShipAI) forwarded to Starsector's Ship$ShipAIWrapper
+        // around ShipCaptainAI (which inherits ShipAIPlugin's default no-op setTargetOverride), dispatch through
+        // our installed ShipCaptainAI directly so the underlying ShipAIPlugin receives the override.
+        if (cap != null && !cap.targetOverrideDispatched && cap.delegate != null) {
+            cap.setTargetOverride(focusEnemy);
         }
     }
 
@@ -240,6 +315,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         ORIG_BACKING_OFF_ALLOWED.clear();
         SURVIVAL_STATE.clear();
         ISOLATED_STATE.clear();
+        BEARING_HOLD_STATE.clear();
+        clearBearingHoldShipCache();
     }
 
     /**
@@ -338,6 +415,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             clearEngineTelegraphStats(ship);
             clearSurvivalBreakOff(ship);
             clearIsolatedCaptainRescue(ship, resolveShipDivision(ship));
+            clearBearingHold(ship);
             ship.setShipAI(null);
             return;
         }
@@ -359,15 +437,23 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div, hasDirectShipOrder);
                 if (!hasDirectShipOrder) {
                     if (isShipIsolatedUnderCaptainRescue(ship)) {
+                        clearBearingHold(ship);
                         enforceIsolatedCaptainFlags(ship, delegate.getAIFlags());
                     } else {
                         applyCombatBearingDiscipline(engine, ship, div, delegate.getAIFlags());
+                        // C2-INV-37 Wave 3.2: Suppress offensive push flags under an active OTC negation veto
+                        // without ever suppressing SurvivalBreakOff, BearingHold, or defensive shields/venting.
+                        applyNegationVetoCaptainFlags(engine, ship, div, delegate.getAIFlags());
                         // C2-INV-16: re-assert a latched survival break-off over any division/system flags set this frame
                         enforceLatchedSurvivalBreakOff(ship, delegate.getAIFlags());
+                        if (!isSurvivalBreakOffActive(ship)) {
+                            enforceLatchedBearingHold(ship, delegate.getAIFlags());
+                        }
                     }
                 } else {
                     clearSurvivalBreakOff(ship);
                     clearIsolatedCaptainRescue(ship, div);
+                    clearBearingHold(ship);
                     if (delegate.getAIFlags() != null) {
                         delegate.getAIFlags().unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
                     }
@@ -534,10 +620,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (probingDelegation || (activeDispatchMask & DISPATCH_SET_TARGET) != 0 || delegate == null || delegate == this) {
             return;
         }
+        targetOverrideDispatched = true;
         ShipAIPlugin beforeAi = (!inAdvance && ship != null) ? ship.getShipAI() : null;
         activeDispatchMask |= DISPATCH_SET_TARGET;
         try {
-            delegate.setTargetOverride(target);
+            ShipAIPlugin inner = unwrapShipAiWrapper(delegate);
+            if (inner != null && inner != this) {
+                inner.setTargetOverride(target);
+            }
+        } catch (Throwable ignored) {
         } finally {
             activeDispatchMask &= ~DISPATCH_SET_TARGET;
             restoreOuterIfClobberedByInnerDelegate(beforeAi);
@@ -607,12 +698,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             cfg.backingOffWhileNotVentingAllowed = origBackOff.booleanValue();
             return;
         }
-        boolean allOutCharge = div.currentIntent == DivisionIntentType.PRESS_HOME
+        boolean negationVeto = hasActiveNegationVeto(div);
+        boolean allOutCharge = (!negationVeto && div.currentIntent == DivisionIntentType.PRESS_HOME)
                 || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET;
         // Prevent vanilla BurnDriveAI from blindly burning into enemy gunlines unless ordered to charge/breakout
         cfg.burnDriveIgnoreEnemies = allOutCharge;
-        if (!allOutCharge && (CombatPhysicsProfile.getWeaponRangeScale(activeEngine) > 1.30f
-                || CombatPhysicsProfile.hasExtremeInertia(ship))) {
+        if (negationVeto || (!allOutCharge && (CombatPhysicsProfile.getWeaponRangeScale(activeEngine) > 1.30f
+                || CombatPhysicsProfile.hasExtremeInertia(ship)))) {
             cfg.backingOffWhileNotVentingAllowed = true;
         } else {
             cfg.backingOffWhileNotVentingAllowed = origBackOff.booleanValue();
@@ -649,6 +741,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             clearEngineTelegraphStats(ship);
             clearSurvivalBreakOff(ship);
             clearIsolatedCaptainRescue(ship, div);
+            clearBearingHold(ship);
             if (flags != null) {
                 flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
             }
@@ -664,6 +757,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean isolatedUnderCaptainConn = evaluateAndApplyIsolatedCaptainRescue(
                 engine, ship, div, myGroupCtx, enemyGroup, flags);
         if (isolatedUnderCaptainConn) {
+            clearBearingHold(ship);
             clearEngineTelegraphStats(ship);
             applyIsolatedCaptainEscapeHelm(engine, ship, div, myGroupCtx, flags, skillProf);
             applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
@@ -699,7 +793,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // 2. Mobility System Overshoot Veto & Post-Burn Overspeed Damping
         applyMobilitySystemDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode, handledByObjectiveHelm);
 
-        // 3. Range-Scaled Anti-Suicide Vent Veto, TSFC Pocket-Entry Veto & Early Shielded Disengagement
+        // 3. OTC Negation Veto Flag Hygiene, TSFC Pocket-Entry Veto, Survival Horizon Break-Off,
+        //    Bearing Exchange Hold & Range-Scaled Anti-Suicide Vent Veto (self-preservation always wins!)
+        applyNegationVetoCaptainFlags(engine, ship, div, flags);
         applyPocketAndPursuitCaptainVeto(engine, ship, div, flags, skillProf, ramMode);
         applySurvivalHorizonBreakOff(engine, ship, div, flags, skillProf, ramMode);
         applyBearingExchangeDiscipline(engine, ship, div, flags, skillProf, ramMode);
@@ -1092,7 +1188,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (bell == PermanentDivisionManager.DivisionEngineTelegraph.FLANK && !isGuidePaced) {
             return;
         }
-        boolean activeRam = skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF;
+        boolean activeRam = !hasActiveNegationVeto(div)
+                && skillProf != null
+                && skillProf.isDesignedToRam
+                && ramMode != DivisionRammingMode.OFF;
         if (activeRam && (div.currentIntent == DivisionIntentType.PRESS_HOME || div.hasActiveLinearSkillBurn)) {
             return;
         }
@@ -1349,6 +1448,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             return false;
         }
         if (OtcAI.isPlayerManuallyPiloting(engine, ship)) return false;
+        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship) || isBearingHoldActive(ship)) {
+            return false;
+        }
         if (!flags.hasFlag(AIFlags.CAMP_LOCATION) || !flags.hasFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS)) {
             return false;
         }
@@ -1518,7 +1620,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (div.currentIntent != DivisionIntentType.TAKE_AND_HOLD) {
             return false;
         }
-        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship)) {
+        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship) || isBearingHoldActive(ship)) {
             return false;
         }
         BattleObjectiveAPI obj = div.targetObjective;
@@ -1556,7 +1658,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
         if (flags != null) {
             flags.unsetFlag(AIFlags.BACK_OFF);
-            if (div.isAssaultObjectiveOrder() || ship.getFluxLevel() < 0.56f) {
+            if (div.isAssaultObjectiveOrder() || (!hasActiveNegationVeto(div) && ship.getFluxLevel() < 0.56f)) {
                 setFlagSafe(flags, AIFlags.DO_NOT_BACK_OFF, 0.50f);
             }
             setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.50f);
@@ -1582,7 +1684,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (ship == null || helmGoal == null || ship.getLocation() == null) {
             return;
         }
-        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship)) {
+        if (isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship) || isBearingHoldActive(ship)) {
             return;
         }
         if (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
@@ -1735,9 +1837,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (flags == null || !CombatPhysicsProfile.hasExtremeInertia(ship)) {
             return;
         }
-        if (div.currentIntent == DivisionIntentType.PRESS_HOME
-                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
-                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)) {
+        boolean negationVeto = hasActiveNegationVeto(div);
+        if (div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
+                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)))) {
             return;
         }
         Vector2f vel = ship.getVelocity();
@@ -1860,9 +1963,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (!isForwardBurst) {
             return;
         }
-        boolean aggressiveChargeAllowed = div.currentIntent == DivisionIntentType.PRESS_HOME
-                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
-                || (skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF);
+        boolean negationVeto = hasActiveNegationVeto(div);
+        boolean aggressiveChargeAllowed = div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
+                || (skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)));
         if (aggressiveChargeAllowed) {
             return;
         }
@@ -1920,6 +2024,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             }
             boolean extracting = div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                     || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                    || negationVeto
+                    || isBearingHoldActive(ship)
                     || (flags != null && flags.hasFlag(AIFlags.BACK_OFF));
             ShipAPI nearestEnemy = CombatPhysicsProfile.findNearestEnemyWarship(engine, ship, 5500f);
             if (nearestEnemy != null && nearestEnemy.getLocation() != null) {
@@ -1982,6 +2088,36 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private static final float[] POCKET_UY_SCRATCH = new float[12];
 
     /**
+     * Spec 01 C2-INV-37 Wave 3.2: Enforces active OTC Command-by-Negation vetoes ({@code div.activeNegationVetoTag})
+     * at the L4 Ship Captain layer by suppressing offensive close-in/pursuit flags ({@code HARASS_MOVE_IN},
+     * {@code PURSUING}, {@code DO_NOT_BACK_OFF}) and asserting {@code DO_NOT_PURSUE}. Never suppresses
+     * self-preservation ({@code SurvivalBreakOff}, {@code IsolatedRescue}, {@code BearingHold}, shields, or venting).
+     */
+    private static void applyNegationVetoCaptainFlags(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            ShipwideAIFlags flags) {
+        if (ship == null || div == null || flags == null || ship.isFighter() || ship.isRetreating()) {
+            return;
+        }
+        if (!hasActiveNegationVeto(div)) {
+            return;
+        }
+        if (div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) {
+            return;
+        }
+        BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
+        if (OtcAI.isFullAssaultActive(engine, myGroup)) {
+            return;
+        }
+        flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+        flags.unsetFlag(AIFlags.PURSUING);
+        flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
+    }
+
+    /**
      * 60 Hz Ship Captain Pocket-Entry & Anti-Overextension Helm Veto (active at ALL weapon scales,
      * including 1.0x Vanilla; zero {@code Math.sin/cos/atan2/pow} {@code CallLeafNoFP} nodes, zero allocations).
      *
@@ -2000,6 +2136,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (engine == null || ship == null || div == null || flags == null || ship.isFighter()) {
             return;
         }
+        boolean negationVeto = hasActiveNegationVeto(div);
         // Only govern active enemy-engagement intents (never brake friendly-escort screeners, objective cappers, or extraction sprints)
         DivisionIntentType curIntent = div.currentIntent;
         boolean enemyEngagementIntent = curIntent == DivisionIntentType.CLOSE_AND_ENGAGE
@@ -2007,7 +2144,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || curIntent == DivisionIntentType.WORK_FLANK
                 || curIntent == DivisionIntentType.TOT_ALPHA_STRIKE
                 || curIntent == DivisionIntentType.TOT_MISSILE_STRIKE
-                || curIntent == DivisionIntentType.HARASSING_MISSILE_ATTACK;
+                || curIntent == DivisionIntentType.HARASSING_MISSILE_ATTACK
+                || (negationVeto && (curIntent == DivisionIntentType.PRESS_HOME
+                || curIntent == DivisionIntentType.GIVE_GENERAL_CHASE));
         if (!enemyEngagementIntent) {
             return;
         }
@@ -2018,14 +2157,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (OtcAI.isFullAssaultActive(engine, myGroup)
                 || div.isEliminateEnemyOrder()
                 || div.isAssaultObjectiveOrder()
-                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)) {
+                || (!negationVeto && skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)) {
             return;
         }
         PermanentDivisionManager.DivisionMissionType activeM =
                 DivisionCommanderAI.resolveActiveMission(div, engine.getTotalElapsedTime(false));
-        boolean orderedCloseStrike = curIntent == DivisionIntentType.TOT_ALPHA_STRIKE
-                || activeM == PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
-        boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
+        boolean orderedCloseStrike = !negationVeto && (curIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                || activeM == PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION);
+        boolean standoffPosture = negationVeto
+                || activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
                 || activeM == PermanentDivisionManager.DivisionMissionType.CARRIER_STANDOFF
                 || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
                 || curIntent == DivisionIntentType.TOT_MISSILE_STRIKE
@@ -2035,8 +2175,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         float effBias = (unofficeredOrAutomated && orderedCloseStrike && div.commander != null)
                 ? div.commander.aggressionBias
                 : BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(ship, div, standoffPosture);
-        // Reckless / Fearless captains keep full autonomous aggression at the helm
-        if (effBias > 1.40f) {
+        if (negationVeto && effBias > 1.00f) {
+            effBias = 1.00f;
+        }
+        // Reckless / Fearless captains keep full autonomous aggression at the helm (unless under OTC negation veto)
+        if (!negationVeto && effBias > 1.40f) {
             return;
         }
 
@@ -2172,10 +2315,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 && (threatCount >= 2 || standoffPosture)
                 && div.localForceRatio < (effBias <= 1.12f ? 1.35f : 1.10f);
 
-        // Spec 01 C2-INV-26: Without multi-bearing crossfire (minPairCos >= 0.08, single forward shield sector),
+        // Spec 01 C2-INV-26 / C2-INV-37 Wave 3.2: Without multi-bearing crossfire (minPairCos >= 0.08, single forward shield sector),
         // fresh healthy warships (flux < 52%, hull >= 65%, even local force ratio) must NEVER trigger a frontal
         // BACK_OFF veto merely upon entering their own gun range in a peer battle-line engagement.
-        float ownCombatReach = BattlefieldFirepowerEvaluator.resolveShipOwnCombatReach(ship, div);
+        float ownCombatReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
         float ownAllGunsBand = ownCombatReach * 0.82f;
         boolean hasMultiBearingCrossfire = threatCount >= 2 && minPairCos < 0.08f;
         boolean shipPressuredForFrontalVeto = ship.getFluxLevel() >= 0.52f
@@ -2260,10 +2403,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
 
         float flux = ship.getFluxLevel();
-        boolean allOutCharge = div.currentIntent == DivisionIntentType.PRESS_HOME
-                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+        boolean negationVeto = hasActiveNegationVeto(div);
+        boolean allOutCharge = div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
                 || (flags != null && flags.hasFlag(AIFlags.DO_NOT_BACK_OFF))
-                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF);
+                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)));
 
         // Check if any alive enemy warship currently holds this ship inside its live non-PD weapon envelope
         boolean insideLiveEnemyFire = CombatPhysicsProfile.isInsideLiveEnemyGunEnvelope(engine, ship);
@@ -2399,10 +2543,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
         flags.unsetFlag(AIFlags.PURSUING);
+        flags.unsetFlag(AIFlags.MOVEMENT_DEST_WHILE_SIDETRACKED);
         setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
         setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
-        // Spec 01 C2-INV-34: Clear stale BasicShipAI target overrides while breaking off so the hull is never yanked back into enemy fire.
-        clearTargetOverrideForEscape(ship);
+        // Spec 01 C2-INV-34 / C2-INV-37 Wave 3.3: Clear stale target overrides via public ShipAIPlugin bridge
+        // while breaking off so the hull is never yanked back into enemy fire.
+        applyPublicTargetOverride(ship, null);
         if (st.lastDepth <= 0f) {
             flags.unsetFlag(AIFlags.DO_NOT_VENT);
             if (ship != null && ShipCapabilityProfile.hasTruePhaseCloak(ship)) {
@@ -2515,19 +2661,142 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
     private static final WeakHashMap<ShipAPI, BearingHoldState> BEARING_HOLD_STATE = new WeakHashMap<>();
 
-    /** True while the captain is keeping out of an enemy warship's ruinous reach (C2-INV-36). */
+    // Per-tick side-partitioned flat active non-fighter, non-civilian combat warship cache for 4 Hz evaluateBearingHold
+    // (PERF-INV-02 / C2-INV-37 Wave 3.0): replaces unfiltered O(N^2) per-ship nested engine.getShips() scans.
+    private static CombatEngineAPI bhCacheEngine = null;
+    private static float bhCacheTime = -999f;
+    private static int bhCacheRawSize = -1;
+    private static int bhS0Count = 0;
+    private static int bhS1Count = 0;
+    private static ShipAPI[] bhS0Ships = new ShipAPI[64];
+    private static float[] bhS0X = new float[64];
+    private static float[] bhS0Y = new float[64];
+    private static float[] bhS0Rad = new float[64];
+    private static boolean[] bhS0Ovl = new boolean[64];
+    private static ShipAPI[] bhS1Ships = new ShipAPI[64];
+    private static float[] bhS1X = new float[64];
+    private static float[] bhS1Y = new float[64];
+    private static float[] bhS1Rad = new float[64];
+    private static boolean[] bhS1Ovl = new boolean[64];
+
+    private static void clearBearingHoldShipCache() {
+        if (bhS0Count > 0) {
+            Arrays.fill(bhS0Ships, 0, Math.min(bhS0Count, bhS0Ships.length), null);
+        }
+        if (bhS1Count > 0) {
+            Arrays.fill(bhS1Ships, 0, Math.min(bhS1Count, bhS1Ships.length), null);
+        }
+        bhS0Count = 0;
+        bhS1Count = 0;
+        bhCacheEngine = null;
+        bhCacheTime = -999f;
+        bhCacheRawSize = -1;
+    }
+
+    private static void ensureBearingHoldShipCache(CombatEngineAPI engine, float now) {
+        if (engine == null) {
+            clearBearingHoldShipCache();
+            return;
+        }
+        List<ShipAPI> ships = engine.getShips();
+        if (ships == null || ships.isEmpty()) {
+            clearBearingHoldShipCache();
+            return;
+        }
+        int rawSize = ships.size();
+        if (now > 0f && engine == bhCacheEngine && now == bhCacheTime && rawSize == bhCacheRawSize) {
+            return;
+        }
+        int prevS0 = bhS0Count;
+        int prevS1 = bhS1Count;
+        int s0 = 0;
+        int s1 = 0;
+        for (int i = 0; i < rawSize; i++) {
+            ShipAPI s = ships.get(i);
+            if (s == null || !s.isAlive() || s.isHulk() || s.isFighter()) continue;
+            int owner = s.getOwner();
+            if (owner != 0 && owner != 1) continue;
+            if (s.getVariant() != null && s.getVariant().isCivilian()) continue;
+            Vector2f loc = s.getLocation();
+            if (loc == null) continue;
+            boolean ovl = s.getFluxTracker() != null && s.getFluxTracker().isOverloadedOrVenting();
+            float rad = s.getCollisionRadius();
+            if (owner == 0) {
+                if (s0 >= bhS0Ships.length) {
+                    int nextCap = bhS0Ships.length * 2;
+                    bhS0Ships = Arrays.copyOf(bhS0Ships, nextCap);
+                    bhS0X = Arrays.copyOf(bhS0X, nextCap);
+                    bhS0Y = Arrays.copyOf(bhS0Y, nextCap);
+                    bhS0Rad = Arrays.copyOf(bhS0Rad, nextCap);
+                    bhS0Ovl = Arrays.copyOf(bhS0Ovl, nextCap);
+                }
+                bhS0Ships[s0] = s;
+                bhS0X[s0] = loc.x;
+                bhS0Y[s0] = loc.y;
+                bhS0Rad[s0] = rad;
+                bhS0Ovl[s0] = ovl;
+                s0++;
+            } else {
+                if (s1 >= bhS1Ships.length) {
+                    int nextCap = bhS1Ships.length * 2;
+                    bhS1Ships = Arrays.copyOf(bhS1Ships, nextCap);
+                    bhS1X = Arrays.copyOf(bhS1X, nextCap);
+                    bhS1Y = Arrays.copyOf(bhS1Y, nextCap);
+                    bhS1Rad = Arrays.copyOf(bhS1Rad, nextCap);
+                    bhS1Ovl = Arrays.copyOf(bhS1Ovl, nextCap);
+                }
+                bhS1Ships[s1] = s;
+                bhS1X[s1] = loc.x;
+                bhS1Y[s1] = loc.y;
+                bhS1Rad[s1] = rad;
+                bhS1Ovl[s1] = ovl;
+                s1++;
+            }
+        }
+        if (s0 < prevS0) {
+            Arrays.fill(bhS0Ships, s0, Math.min(prevS0, bhS0Ships.length), null);
+        }
+        if (s1 < prevS1) {
+            Arrays.fill(bhS1Ships, s1, Math.min(prevS1, bhS1Ships.length), null);
+        }
+        bhS0Count = s0;
+        bhS1Count = s1;
+        bhCacheEngine = engine;
+        bhCacheTime = now;
+        bhCacheRawSize = rawSize;
+    }
+
+    /** True while the captain is keeping out of a live enemy warship's ruinous direct-fire reach (C2-INV-36 / C2-INV-37). */
     public static boolean isBearingHoldActive(ShipAPI ship) {
-        BearingHoldState st = (ship != null) ? BEARING_HOLD_STATE.get(ship) : null;
-        return st != null && st.holding;
+        if (ship == null) return false;
+        BearingHoldState st = BEARING_HOLD_STATE.get(ship);
+        return st != null && st.holding && st.threat != null && st.threat.isAlive() && !st.threat.isHulk();
+    }
+
+    static void clearBearingHold(ShipAPI ship) {
+        if (ship == null) return;
+        BearingHoldState st = BEARING_HOLD_STATE.get(ship);
+        if (st != null) {
+            st.holding = false;
+            st.threat = null;
+        }
+    }
+
+    private static void enforceLatchedBearingHold(ShipAPI ship, ShipwideAIFlags flags) {
+        if (ship == null || flags == null) return;
+        BearingHoldState st = BEARING_HOLD_STATE.get(ship);
+        if (st != null && st.holding && st.threat != null && st.threat.isAlive() && !st.threat.isHulk()) {
+            enforceBearingHoldFlagsOnly(ship, flags, st);
+        }
     }
 
     /**
-     * Spec 01 C2-INV-36: for each FoW-visible enemy warship whose rose reach on the bearing to this ship covers it (or
-     * will within 450u while closing), the ship exchange is {@code (TSF_s / TSF_h)^2 / (bearing fraction x fire share)},
-     * the fire share being this ship's bearing fire over the enemy's bearing fire on all our warships in its reach.
-     * Below 0.20 (exit 0.30) the captain slides around that enemy toward the side where its rose fire drops, to reach
-     * + 200u, backs off when deeper than 40% of the reach, and blocks forward thrust toward it. Continuous TSFC only:
-     * no hull classes. The ship keeps firing from outside the reach, so a longer-reaching hull still engages.
+     * Spec 01 C2-INV-36 / C2-INV-37 Wave 3.0: for each FoW-visible enemy warship whose direct-fire rose reach on the
+     * bearing to this ship covers it (or will within {@code 450u * rScale} while closing), the ship exchange is
+     * {@code (TSF_s / TSF_h)^2 / (bearing fraction x fire share)}, with distance-gated bearing DPS so out-of-range
+     * guns, long-range missiles, and carrier wings never trigger bearing holds. Below 0.20 (exit 0.30) the captain
+     * slides around that enemy toward the side where its rose fire drops, to direct-fire reach + {@code 200u * rScale},
+     * backs off when deeper than 45% of that reach, and blocks forward thrust toward it.
      */
     static void applyBearingExchangeDiscipline(
             CombatEngineAPI engine,
@@ -2537,10 +2806,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             ShipSkillProfile skillProf,
             DivisionRammingMode ramMode) {
         if (engine == null || ship == null || div == null || flags == null || ship.isFighter()) return;
-        if (ship.isRetreating() || ship.isDirectRetreat() || ship.getLocation() == null) return;
-        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) return;
-        if (div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) return;
-        if (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF) return;
+        if (ship.isRetreating() || ship.isDirectRetreat() || ship.getLocation() == null
+                || ShipCapabilityProfile.hasTruePhaseCloak(ship)
+                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!hasActiveNegationVeto(div) && skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)) {
+            clearBearingHold(ship);
+            return;
+        }
         float now = engine.getTotalElapsedTime(false);
         BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
         BearingHoldState st = BEARING_HOLD_STATE.get(ship);
@@ -2552,11 +2824,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 || (myGroup != null && DivisionCommanderAI.isMartyrdomActive(div, myGroup, now))
                 || isSurvivalBreakOffActive(ship)) {
             st.holding = false;
+            st.threat = null;
             return;
         }
         if (st.lastSampleAt >= 0f && now < st.lastSampleAt - 0.5f) {
             st.lastSampleAt = -1f; // battle clock restarted
             st.holding = false;
+            st.threat = null;
         }
         if (st.lastSampleAt < 0f || now - st.lastSampleAt >= BEARING_HOLD_SAMPLE_SEC) {
             st.lastSampleAt = now;
@@ -2570,8 +2844,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 }
             }
         }
-        if (!st.holding || st.threat == null || !st.threat.isAlive() || st.threat.getLocation() == null) {
+        if (!st.holding || st.threat == null || !st.threat.isAlive() || st.threat.isHulk() || st.threat.getLocation() == null) {
             st.holding = false;
+            st.threat = null;
             return;
         }
         enforceBearingHold(ship, flags, st);
@@ -2583,80 +2858,121 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             DivisionState div,
             BearingHoldState st,
             float now) {
-        List<ShipAPI> ships = engine.getShips();
-        if (ships == null) return;
+        int myOwner = ship.getOwner();
+        if (myOwner != 0 && myOwner != 1) return;
+        ensureBearingHoldShipCache(engine, now);
+        ShipAPI[] eShips = (myOwner == 0) ? bhS1Ships : bhS0Ships;
+        float[] eX = (myOwner == 0) ? bhS1X : bhS0X;
+        float[] eY = (myOwner == 0) ? bhS1Y : bhS0Y;
+        boolean[] eOvl = (myOwner == 0) ? bhS1Ovl : bhS0Ovl;
+        int eCount = (myOwner == 0) ? bhS1Count : bhS0Count;
+
+        ShipAPI[] fShips = (myOwner == 0) ? bhS0Ships : bhS1Ships;
+        float[] fX = (myOwner == 0) ? bhS0X : bhS1X;
+        float[] fY = (myOwner == 0) ? bhS0Y : bhS1Y;
+        float[] fRad = (myOwner == 0) ? bhS0Rad : bhS1Rad;
+        int fCount = (myOwner == 0) ? bhS0Count : bhS1Count;
+
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float edgePad = 120f * rScale;
+        float slideMargin = 200f * rScale;
+        float approachBand = 450f * rScale;
+        float scanR = 3200f * rScale;
+        float scanRSq = scanR * scanR;
+
         Vector2f sLoc = ship.getLocation();
         Vector2f vel = ship.getVelocity();
         float sRad = ship.getCollisionRadius();
         float sTsf = Math.max(0.5f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(ship));
-        int myOwner = ship.getOwner();
-        int enemyOwner = (myOwner == 0) ? 1 : 0;
-        boolean exchangeRun = div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+        boolean exchangeRun = !hasActiveNegationVeto(div)
+                && div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
                 && div.strikeRunExchange >= 0.85f
-                && div.targetEnemyDivision != null;
+                && div.targetEnemyDivision != null
+                && div.targetEnemyDivision.members != null;
+
         ShipAPI worst = null;
+        BattlefieldFirepowerEvaluator.ShipFirepowerRose worstRose = null;
         float worstX = Float.MAX_VALUE;
         float worstReach = 0f;
         float worstDist = 0f;
         float worstRel = 0f;
-        float scanR = 3200f * rScale;
-        for (int i = 0, n = ships.size(); i < n; i++) {
-            ShipAPI h = ships.get(i);
-            if (h == null || h.getOwner() != enemyOwner || !h.isAlive() || h.isHulk() || h.isFighter()) continue;
-            if (h.getVariant() != null && h.getVariant().isCivilian()) continue;
-            Vector2f hLoc = h.getLocation();
-            if (hLoc == null) continue;
-            float dx = sLoc.x - hLoc.x;
-            float dy = sLoc.y - hLoc.y;
-            if (Math.abs(dx) > scanR || Math.abs(dy) > scanR) continue;
-            if (h.getFluxTracker() != null && h.getFluxTracker().isOverloadedOrVenting()) continue;
+
+        for (int i = 0; i < eCount; i++) {
+            if (eOvl[i]) continue;
+            float hxPos = eX[i];
+            float hyPos = eY[i];
+            float dx = sLoc.x - hxPos;
+            if (dx > scanR || dx < -scanR) continue;
+            float dy = sLoc.y - hyPos;
+            if (dy > scanR || dy < -scanR) continue;
+            float dSq = dx * dx + dy * dy;
+            if (dSq > scanRSq) continue;
+
+            ShipAPI h = eShips[i];
             if (exchangeRun && div.targetEnemyDivision.members.contains(h)) continue;
             BattlefieldFirepowerEvaluator.ShipFirepowerRose rose = BattlefieldFirepowerEvaluator.getShipRose(h);
-            if (rose == null || rose.maxGeneralRange < 50f) continue;
-            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (rose == null) continue;
             float relAng = BattlefieldFirepowerEvaluator.normalizeAngle360(
                     CombatPhysicsProfile.fastAtan2Deg(dy, dx) - rose.smoothedFacingDeg);
-            float reach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange, relAng);
+            float reach = BattlefieldFirepowerEvaluator.sampleDirectFireBearingReach(rose, relAng);
             if (reach < 50f) continue;
-            float edge = reach + 120f + sRad;
+
+            float edge = reach + edgePad + sRad;
+            float approachLimit = edge + approachBand;
+            if (dSq > approachLimit * approachLimit) continue;
+
+            float dist = (float) Math.sqrt(dSq);
             float closing = (vel != null && dist > 1f) ? -(vel.x * dx + vel.y * dy) / dist : 0f;
             boolean inside = dist <= edge;
-            boolean approaching = !inside && dist <= edge + 450f && closing > 20f;
+            boolean approaching = !inside && dist <= approachLimit && closing > 20f;
             if (!inside && !approaching) continue;
             if (!OtcAI.isShipVisibleToSide(engine, div.side, h)) continue;
-            float bFp = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, relAng)
-                    + BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.alpha, relAng) * 0.35f;
-            float peak = Math.max(1f, rose.peakSectorShortDot + rose.peakSectorAlpha * 0.35f);
+
+            float bFp = BattlefieldFirepowerEvaluator.sampleBearingThreatDpsAtDistance(rose, relAng, dist);
+            if (bFp <= 1e-3f) continue;
+            float peak = Math.max(1f, Math.max(bFp,
+                    0.50f * rose.peakSectorShortDot + 0.50f * rose.peakSectorSustained + 0.12f * rose.peakSectorAlpha));
             float bearingFrac = Math.max(0.05f, Math.min(1f, bFp / peak));
-            // Fire share: h splits its bearing fire across our ships inside its reach (full weight) and those closing
-            // with us inside the 450u approach band (half weight), so a line that closes together shares the fire.
-            float totalB = Math.max(1e-3f, bFp);
-            for (int j = 0; j < n; j++) {
-                ShipAPI f = ships.get(j);
-                if (f == null || f == ship || f.getOwner() != myOwner || !f.isAlive() || f.isHulk() || f.isFighter()) continue;
-                Vector2f fLoc = f.getLocation();
-                if (fLoc == null) continue;
-                float fdx = fLoc.x - hLoc.x;
-                float fdy = fLoc.y - hLoc.y;
-                if (Math.abs(fdx) > scanR || Math.abs(fdy) > scanR) continue;
+
+            // Fire share: h splits its distance-gated bearing fire across our non-civilian combat ships inside its
+            // direct-fire reach (full weight) and those closing inside the approach band (half weight).
+            float totalB = bFp;
+            float hRangeBound = (rose.maxGeneralRange > 50f) ? Math.max(reach, rose.maxGeneralRange) : scanR;
+            float fScanR = Math.min(scanR, hRangeBound + approachBand + 260f);
+            float fScanRSq = fScanR * fScanR;
+            for (int j = 0; j < fCount; j++) {
+                ShipAPI f = fShips[j];
+                if (f == ship) continue;
+                float fdx = fX[j] - hxPos;
+                if (fdx > fScanR || fdx < -fScanR) continue;
+                float fdy = fY[j] - hyPos;
+                if (fdy > fScanR || fdy < -fScanR) continue;
+                float fd2 = fdx * fdx + fdy * fdy;
+                if (fd2 > fScanRSq) continue;
                 float fRel = BattlefieldFirepowerEvaluator.normalizeAngle360(
                         CombatPhysicsProfile.fastAtan2Deg(fdy, fdx) - rose.smoothedFacingDeg);
-                float fReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange, fRel);
-                float fIn = fReach + f.getCollisionRadius();
-                float fd2 = fdx * fdx + fdy * fdy;
-                if (fd2 > (fIn + 450f) * (fIn + 450f)) continue;
-                float fW = (fd2 <= fIn * fIn) ? 1f : 0.5f;
-                totalB += fW * (BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, fRel)
-                        + BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.alpha, fRel) * 0.35f);
+                float fReach = BattlefieldFirepowerEvaluator.sampleDirectFireBearingReach(rose, fRel);
+                if (fReach < 50f) continue;
+                float fIn = fReach + fRad[j];
+                float fOut = fIn + approachBand;
+                if (fd2 > fOut * fOut) continue;
+                float fDist = (float) Math.sqrt(fd2);
+                boolean fInside = fd2 <= fIn * fIn;
+                float fW = fInside ? 1f : 0.5f;
+                float fSampleDist = fInside ? fDist : Math.min(fDist, fReach);
+                float fFp = BattlefieldFirepowerEvaluator.sampleBearingThreatDpsAtDistance(rose, fRel, fSampleDist);
+                if (fFp > 0f) {
+                    totalB += fW * fFp;
+                }
             }
-            float share = Math.max(0.05f, Math.min(1f, Math.max(1e-3f, bFp) / totalB));
+            float share = Math.max(0.05f, Math.min(1f, bFp / Math.max(1e-3f, totalB)));
             float hTsf = Math.max(0.5f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(h));
             float ratio = sTsf / hTsf;
             float xs = ratio * ratio / Math.max(0.05f, bearingFrac * share);
             if (xs < worstX) {
                 worstX = xs;
                 worst = h;
+                worstRose = rose;
                 worstReach = reach;
                 worstDist = dist;
                 worstRel = relAng;
@@ -2670,69 +2986,90 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             st.exchange = worstX;
             st.reach = worstReach;
             st.dist = worstDist;
-            // Slide around the threat toward the side where its rose fire drops (Firepower), out to its reach (Space)
-            BattlefieldFirepowerEvaluator.ShipFirepowerRose rose = BattlefieldFirepowerEvaluator.getShipRose(worst);
-            float plus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, worstRel + 60f);
-            float minus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, worstRel - 60f);
-            float targetRel = worstRel + ((plus <= minus) ? 60f : -60f);
-            float targetReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange,
-                    BattlefieldFirepowerEvaluator.normalizeAngle360(targetRel));
-            float outR = Math.max(targetReach, worstReach * 0.6f) + 200f + sRad;
-            float worldDeg = rose.smoothedFacingDeg + targetRel;
-            float halfW = (engine.getMapWidth() > 2000f) ? engine.getMapWidth() * 0.5f : 9000f;
-            float halfH = (engine.getMapHeight() > 2000f) ? engine.getMapHeight() * 0.5f : 9000f;
-            st.slidePoint.set(
-                    clampCoordinate(worst.getLocation().x + CombatPhysicsProfile.fastCosDeg(worldDeg) * outR, -halfW + 600f, halfW - 600f),
-                    clampCoordinate(worst.getLocation().y + CombatPhysicsProfile.fastSinDeg(worldDeg) * outR, -halfH + 600f, halfH - 600f));
+            // Slide around the threat toward the side where its rose fire drops (Firepower), out to its direct-fire reach (Space)
+            if (worstRose != null && worst.getLocation() != null) {
+                float plusRel = BattlefieldFirepowerEvaluator.normalizeAngle360(worstRel + 60f);
+                float minusRel = BattlefieldFirepowerEvaluator.normalizeAngle360(worstRel - 60f);
+                float plus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(worstRose.shortDot, plusRel);
+                float minus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(worstRose.shortDot, minusRel);
+                float targetRel = (plus <= minus) ? plusRel : minusRel;
+                float targetReach = BattlefieldFirepowerEvaluator.sampleDirectFireBearingReach(worstRose, targetRel);
+                float outR = Math.max(targetReach, worstReach * 0.6f) + slideMargin + sRad;
+                float worldDeg = worstRose.smoothedFacingDeg + targetRel;
+                float halfW = (engine.getMapWidth() > 2000f) ? engine.getMapWidth() * 0.5f : 9000f;
+                float halfH = (engine.getMapHeight() > 2000f) ? engine.getMapHeight() * 0.5f : 9000f;
+                st.slidePoint.set(
+                        clampCoordinate(worst.getLocation().x + CombatPhysicsProfile.fastCosDeg(worldDeg) * outR, -halfW + 600f, halfW - 600f),
+                        clampCoordinate(worst.getLocation().y + CombatPhysicsProfile.fastSinDeg(worldDeg) * outR, -halfH + 600f, halfH - 600f));
+            }
         } else if (st.holding && now >= st.holdUntil) {
             st.holding = false;
             st.threat = null;
         }
     }
 
-    private static void enforceBearingHold(ShipAPI ship, ShipwideAIFlags flags, BearingHoldState st) {
+    private static void enforceBearingHoldFlagsOnly(ShipAPI ship, ShipwideAIFlags flags, BearingHoldState st) {
+        if (ship == null || flags == null || st == null || !st.holding
+                || st.threat == null || !st.threat.isAlive() || st.threat.isHulk()) {
+            return;
+        }
         flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
         flags.unsetFlag(AIFlags.PURSUING);
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        flags.unsetFlag(AIFlags.MOVEMENT_DEST);
+        flags.unsetFlag(AIFlags.MOVEMENT_DEST_WHILE_SIDETRACKED);
         setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
         setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.35f, st.slidePoint);
+        applyPublicTargetOverride(ship, null);
         Vector2f sLoc = ship.getLocation();
         Vector2f hLoc = st.threat.getLocation();
+        if (sLoc != null && hLoc != null) {
+            float hx = hLoc.x - sLoc.x;
+            float hy = hLoc.y - sLoc.y;
+            float hdSq = hx * hx + hy * hy;
+            float backOffDist = st.reach * 0.45f;
+            if (hdSq >= 1f && hdSq < backOffDist * backOffDist) {
+                setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
+            }
+        }
+    }
+
+    private static void enforceBearingHold(ShipAPI ship, ShipwideAIFlags flags, BearingHoldState st) {
+        enforceBearingHoldFlagsOnly(ship, flags, st);
+        Vector2f sLoc = ship.getLocation();
+        Vector2f hLoc = st.threat.getLocation();
+        if (sLoc == null || hLoc == null) return;
         float hx = hLoc.x - sLoc.x;
         float hy = hLoc.y - sLoc.y;
-        float hd = (float) Math.sqrt(hx * hx + hy * hy);
-        if (hd < 1f) return;
-        hx /= hd;
-        hy /= hd;
-        if (hd < st.reach * 0.60f) {
-            setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
-        }
+        float hdSq = hx * hx + hy * hy;
+        if (hdSq < 1f) return;
         float facing = ship.getFacing();
         float fx = CombatPhysicsProfile.fastCosDeg(facing);
         float fy = CombatPhysicsProfile.fastSinDeg(facing);
         float lx = -fy;
         float ly = fx;
-        // Never thrust toward the threat's battery
+        // Never thrust toward the threat's battery (zero Math.sqrt via exact squared dot products)
         Vector2f vel = ship.getVelocity();
-        float vToward = (vel != null) ? vel.x * hx + vel.y * hy : 0f;
-        if (fx * hx + fy * hy > 0.30f && vToward > -10f) {
-            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+        float bowDotH = fx * hx + fy * hy;
+        if (bowDotH > 0f && (bowDotH * bowDotH) > 0.09f * hdSq) {
+            float vDotH = (vel != null) ? (vel.x * hx + vel.y * hy) : 0f;
+            if (vDotH >= 0f || (vDotH * vDotH) < 100f * hdSq) {
+                ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+            }
         }
-        // Slide toward the quieter side of its rose
+        // Slide toward the quieter side of its rose (zero Math.sqrt via exact squared dot products)
         float ex = st.slidePoint.x - sLoc.x;
         float ey = st.slidePoint.y - sLoc.y;
-        float el = (float) Math.sqrt(ex * ex + ey * ey);
-        if (el < 60f) return;
-        ex /= el;
-        ey /= el;
-        float fwdDot = fx * ex + fy * ey;
-        float leftDot = lx * ex + ly * ey;
-        if (fwdDot < -0.20f) {
+        float elSq = ex * ex + ey * ey;
+        if (elSq < 3600f) return;
+        float fwdDotRaw = fx * ex + fy * ey;
+        float leftDotRaw = lx * ex + ly * ey;
+        if (fwdDotRaw < 0f && (fwdDotRaw * fwdDotRaw) > 0.04f * elSq) {
             ship.giveCommand(ShipCommand.ACCELERATE_BACKWARDS, null, 0);
         }
-        if (leftDot > 0.20f) {
+        if (leftDotRaw > 0f && (leftDotRaw * leftDotRaw) > 0.04f * elSq) {
             ship.giveCommand(ShipCommand.STRAFE_LEFT, null, 0);
-        } else if (leftDot < -0.20f) {
+        } else if (leftDotRaw < 0f && (leftDotRaw * leftDotRaw) > 0.04f * elSq) {
             ship.giveCommand(ShipCommand.STRAFE_RIGHT, null, 0);
         }
     }
@@ -2812,11 +3149,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             float now) {
         float depth = st.lastDepth;
         PermanentDivisionManager.DivisionMissionType activeM = DivisionCommanderAI.resolveActiveMission(div, now);
+        boolean negationVeto = hasActiveNegationVeto(div);
         // Spec 01 C2-INV-36: on a strike run whose own exchange holds, local outnumbering alone is not a standoff posture
-        // (the enemy fire it counts is largely committed against our other divisions).
-        boolean exchangeStrikeRun = div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+        // (the enemy fire it counts is largely committed against our other divisions). Under an OTC negation veto,
+        // keep standoff posture conservative (never suppresses SurvivalBreakOff — makes it break off earlier!).
+        boolean exchangeStrikeRun = !negationVeto
+                && div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
                 && div.strikeRunExchange >= 0.85f;
-        boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
+        boolean standoffPosture = negationVeto
+                || activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
                 || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
                 || (div.localForceRatio < 0.95f && !exchangeStrikeRun);
         float effBias = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(ship, div, standoffPosture);
@@ -2886,7 +3227,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // Spec 01 C2-INV-32: Synchronized short-range AMB/Strike pack run — when >= 3 packmates are committing into the
         // Strike zone together and this hull is still below 48% flux with >= 72% hull, credit multi-ship target splitting
         // so the lead frigate completes its AMB burst instead of aborting 0.5s early at 30% flux!
-        if (div != null
+        if (!negationVeto
+                && div != null
                 && div.strikePackWaveActive
                 && div.zoneAbleMemberCount >= 3
                 && effBias >= 0.92f
@@ -3497,9 +3839,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             stampCaptainVentVeto(engine, ship);
         }
 
-        boolean allOutCharge = div.currentIntent == DivisionIntentType.PRESS_HOME
-                || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
-                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF);
+        boolean negationVeto = hasActiveNegationVeto(div);
+        boolean allOutCharge = div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
+                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)));
 
         // 2. Kill Head-On Closing Velocity & Side-Slip Heavy Salvos:
         // Charging at 400+ su/s straight into a 1,200 su/s torpedo cuts PD engagement time by ~35%.
@@ -3704,15 +4047,16 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         flags.unsetFlag(AIFlags.BACK_OFF);
         flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
         flags.unsetFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS);
+        flags.unsetFlag(AIFlags.MOVEMENT_DEST_WHILE_SIDETRACKED);
         setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.75f);
         setFlagSafe(flags, AIFlags.RUN_QUICKLY, 0.75f);
         st.flagMoveDestScratch.set(st.steerPoint);
         st.flagCampLocScratch.set(st.steerPoint);
         setFlagSafe(flags, AIFlags.MOVEMENT_DEST, 0.75f, st.flagMoveDestScratch);
         setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.75f, st.flagCampLocScratch);
-        // Spec 01 C2-INV-34: Clear stale BasicShipAI target overrides throughout SEEK_SANCTUARY and
-        // TRANSIT_REAR_TO_PARENT so the cut-off hull is never pulled back into enemy guns mid-escape.
-        clearTargetOverrideForEscape(ship);
+        // Spec 01 C2-INV-34 / C2-INV-37 Wave 3.3: Clear stale target overrides via public ShipAIPlugin bridge
+        // throughout SEEK_SANCTUARY and TRANSIT_REAR_TO_PARENT so the cut-off hull is never pulled back into combat.
+        applyPublicTargetOverride(ship, null);
     }
 
     /**

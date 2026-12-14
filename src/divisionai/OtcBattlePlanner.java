@@ -1169,7 +1169,7 @@ public class OtcBattlePlanner {
                 if (s.archetype != null && s.archetype.isCarrierArchetype()) anyCarrierStriker = true;
                 if (s.isFastFlanker || (s.archetype != null && s.archetype.isFastStrikeArchetype())) flankCapable++;
             }
-            if (myGroup.useConvergence || anyCarrierStriker) {
+            if (BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, null) || anyCarrierStriker) {
                 chosenSetpiece = MultiDivisionSetpiece.CONVERGENCE_KILL_BOX;
             } else if (flankCapable >= 2) {
                 chosenSetpiece = MultiDivisionSetpiece.CANNAAE_DOUBLE_ENVELOPMENT;
@@ -1332,7 +1332,7 @@ public class OtcBattlePlanner {
                         float vy = fdy * 0.71f + fperpY * side * 0.71f;
                         float leadX = 0f;
                         float leadY = 0f;
-                        if (myGroup.useConvergence && target.velocity != null
+                        if (BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, d) && target.velocity != null
                                 && Math.hypot(target.velocity.x, target.velocity.y) >= 28f
                                 && (Math.abs(d.convergenceFocalPoint.x) > 1f || Math.abs(d.convergenceFocalPoint.y) > 1f)) {
                             float ldx = d.convergenceFocalPoint.x - targetPos.x;
@@ -1733,7 +1733,7 @@ public class OtcBattlePlanner {
         float rawDist = (float) Math.sqrt(dx * dx + dy * dy);
         float detour = estimateStrikeCorridorDetourUnits(
                 engine, myGroup, d, target, marshalX, marshalY, rScale, active, visibleEnemies);
-        float travel = Math.max(0f, rawDist + detour - 250f - blinkBurstDiscount);
+        float travel = Math.max(0f, rawDist + detour - 250f * rScale - blinkBurstDiscount);
         float appSpd = estimateStrikeApproachSpeed(d);
         float turnaroundSec = 0f;
         if (rawDist > 1f && d.velocity != null) {
@@ -2020,9 +2020,9 @@ public class OtcBattlePlanner {
             if (isReserve && !majorCrisis) continue;
             // Directional Time freedom bonus: prefer divisions whose open directional Time reach toward the crisis
             // can cross the intervening space even if engaged on another bearing!
-            float crisisBearing = (float) Math.toDegrees(Math.atan2(
+            float crisisBearing = CombatPhysicsProfile.fastAtan2Deg(
                     crisis.centroid.y - d.centroid.y,
-                    crisis.centroid.x - d.centroid.x));
+                    crisis.centroid.x - d.centroid.x);
             float dirTimeReach = BattlefieldFirepowerEvaluator.getDirectionalTimeRadius(d, crisisBearing);
             float dirFreedom = Math.max(0.15f, Math.min(1.05f, dirTimeReach / Math.max(250f, d.freeTimeRadius)));
             float timeReachBonus = (dist <= dirTimeReach ? 260f : 0f) + dirFreedom * 180f;
@@ -2035,7 +2035,7 @@ public class OtcBattlePlanner {
                     : 0f;
             float kineBonus = d.turnAgilityRatio * 35f + d.forwardMobilityBurstRatio * 110f;
             // Spec 01 C2-INV-18: Rotation-in-Depth — healthy non-missile surface divisions genuinely positioned in
-            // second-rank Rear Sanctuary depth (at least 220u behind echelonCenterRearS, outside Feigned Retreat)
+            // second-rank Rear Sanctuary depth (at least 220u * rScale behind echelonCenterRearS, outside Feigned Retreat)
             // step forward first to relieve a threatened VAN/CENTER division rather than pulling a frontline wing sideways!
             float dDepthS = (myGroup.echelonFrameInitialized && d.centroid != null)
                     ? ((d.centroid.x - myGroup.echelonAnchor.x) * myGroup.echelonAxisX
@@ -2044,7 +2044,7 @@ public class OtcBattlePlanner {
             boolean eligibleRearRelief = !myGroup.fleetFeignedRetreatActive
                     && myGroup.echelonFrameInitialized
                     && d.observedBattleZone == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY
-                    && dDepthS < (myGroup.echelonCenterRearS - 220f)
+                    && dDepthS < (myGroup.echelonCenterRearS - 220f * rScale)
                     && (d.archetype == null || !d.archetype.isMissileArchetype())
                     && d.inRangeFirepowerScore <= 0f
                     && d.localEnemyStrength < 8f
@@ -3064,7 +3064,7 @@ public class OtcBattlePlanner {
                 score += DivisionCommanderAI.computeVoidstrikeTargetBiasAdjustment(
                         engine, myGroup.side, d, e, visibleEnemies);
             }
-            if (myGroup.useConvergence) {
+            if (BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, d)) {
                 score += BattlefieldFirepowerEvaluator.computeConvergenceTargetScore(engine, d, e, myGroup) * 0.48f;
             } else {
                 score += BattlefieldFirepowerEvaluator.computeHumanDirectionalSeamBonus(
@@ -3478,7 +3478,7 @@ public class OtcBattlePlanner {
                             DivisionModel.OtcEngagementZone tez = myGroup.engagementZones[ezi];
                             if (tez == null || !tez.active || tez.exposedEnemyFlankSide == 0 || tez.exposedFlankScore < 18f) continue;
                             if (tez.primaryEnemyDivision == target
-                                    || DivisionUiWidgets.distance(tPos, tez.center) <= Math.max(950f, tez.radius)) {
+                                    || DivisionUiWidgets.distance(tPos, tez.center) <= Math.max(950f * rScale, tez.radius)) {
                                 ezExposedSide = (tez.exposedEnemyFlankSide < 0) ? 1f : -1f;
                                 break;
                             }
@@ -3488,8 +3488,8 @@ public class OtcBattlePlanner {
                         side = ezExposedSide;
                         if (side > 0f) right++;
                         else left++;
-                    } else if (Math.abs(lateralOffset) >= 420f) {
-                        // Already physically established >420u on one flank of this enemy division: stay on our current side
+                    } else if (Math.abs(lateralOffset) >= 420f * rScale) {
+                        // Already physically established >420u * rScale on one flank of this enemy division: stay on our current side
                         // instead of cutting diagonally across the gun line!
                         side = Math.signum(lateralOffset);
                         if (side > 0f) right++;
@@ -3554,7 +3554,7 @@ public class OtcBattlePlanner {
                 d.otcOrder.set(OtcOrderType.FLANK, target, null, side, expires, flankReason);
                 d.otcOrder.flankEchelonIndex = echIdx;
                 if (myGroup.authority.allowsPositioning()) {
-                    if (myGroup.useConvergence && d.getAliveMembers().size() >= 3) {
+                    if (BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, d) && d.getAliveMembers().size() >= 3) {
                         d.otcOrder.orderedFormation = DivisionFormation.REVERSE_SEMICIRCLE;
                     } else if (myGroup.authority == OtcAuthority.POSITIVE_CONTROL
                             || d.doctrinalFormation == DivisionFormation.LINE_ABREAST
@@ -3651,7 +3651,8 @@ public class OtcBattlePlanner {
             myGroup.fleetTradeSpaceActive = false;
             return;
         }
-        boolean highOrg = myGroup.organizationRatio >= 0.75f || myGroup.useConvergence;
+        boolean highOrg = myGroup.organizationRatio >= 0.75f
+                || BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, null);
         if (!highOrg) return;
 
         DivisionState primary = myGroup.primaryThreatEnemyDivision;
@@ -3832,6 +3833,7 @@ public class OtcBattlePlanner {
         if (targetPos == null) {
             targetPos = targetEnemy.centroid;
         }
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float retreatDistToEnemy = DivisionUiWidgets.distance(retreatingDiv.centroid, targetPos);
         for (DivisionState other : myGroup.divisions) {
             if (other == null || other == retreatingDiv || !other.isCombatEffective()) continue;
@@ -3839,10 +3841,10 @@ public class OtcBattlePlanner {
                 return true;
             }
             float distBetweenFriends = DivisionUiWidgets.distance(retreatingDiv.centroid, other.centroid);
-            if (distBetweenFriends > 1850f) continue;
+            if (distBetweenFriends > 1850f * rScale) continue;
 
             float otherDistToEnemy = DivisionUiWidgets.distance(other.centroid, targetPos);
-            boolean otherAheadOrAbreast = otherDistToEnemy <= retreatDistToEnemy + 250f;
+            boolean otherAheadOrAbreast = otherDistToEnemy <= retreatDistToEnemy + 250f * rScale;
             if (!otherAheadOrAbreast) continue;
 
             boolean otherWithdrawing = other.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
@@ -3854,7 +3856,7 @@ public class OtcBattlePlanner {
                     && other.avgMaxSpeed > 1f
                     && retreatingDiv.avgMaxSpeed > 1f
                     && other.avgMaxSpeed < retreatingDiv.avgMaxSpeed * 0.82f
-                    && otherDistToEnemy < retreatDistToEnemy + 100f;
+                    && otherDistToEnemy < retreatDistToEnemy + 100f * rScale;
             if (otherWithdrawing || otherHardPressed || otherMuchSlower) {
                 return true;
             }
@@ -3910,6 +3912,7 @@ public class OtcBattlePlanner {
             targetPos = targetEnemy.centroid;
         }
 
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float totalSupportingHammerFp = 0f;
         DivisionState bestHammer = null;
         float bestHammerScore = -Float.MAX_VALUE;
@@ -3922,11 +3925,11 @@ public class OtcBattlePlanner {
 
             float distToBait = DivisionUiWidgets.distance(d.centroid, bait.centroid);
             float distToTarget = DivisionUiWidgets.distance(d.centroid, targetPos);
-            if (distToBait > 2150f && distToTarget > 2150f) continue;
+            if (distToBait > 2150f * rScale && distToTarget > 2150f * rScale) continue;
 
             totalSupportingHammerFp += d.getLiveTsfPower();
             float kineScore = d.turnAgilityRatio * 65f + d.forwardMobilityBurstRatio * 180f;
-            float score = d.getLiveTsfPower() * 4f - distToBait * 0.25f + (d.isFastFlanker ? 120f : 0f) + kineScore;
+            float score = d.getLiveTsfPower() * 4f - (distToBait / rScale) * 0.25f + (d.isFastFlanker ? 120f : 0f) + kineScore;
             if (score > bestHammerScore) {
                 bestHammerScore = score;
                 bestHammer = d;
@@ -3958,14 +3961,19 @@ public class OtcBattlePlanner {
             float expires,
             Set<DivisionState> tasked) {
         if (myGroup == null || visibleEnemies.isEmpty() || active.size() < 2) return;
-        boolean highOrg = myGroup.organizationRatio >= 0.80f || myGroup.useConvergence;
+        boolean highOrg = myGroup.organizationRatio >= 0.80f
+                || BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, null);
         if (!highOrg) return;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
 
         // If a Fleet Feigned Retreat is already active, advance its 2-stage state machine (Stage 1 Lure -> Stage 2 Alpha Trap)
         if (myGroup.fleetFeignedRetreatActive) {
             DivisionState bait = myGroup.feignedRetreatBaitDivision;
             DivisionState target = myGroup.feignedRetreatTargetEnemy;
             float elapsed = now - myGroup.fleetFeignedRetreatStartTime;
+            float baitElapsed = (bait != null && bait.feignedRetreatStartTime > -50f)
+                    ? (now - bait.feignedRetreatStartTime)
+                    : elapsed;
             boolean friendlyLeftBehindMidLure = (myGroup.fleetFeignedRetreatStage == 1)
                     && hasFriendlyDivisionLeftBehindOrExposed(engine, myGroup, bait, target);
             if (bait == null || !bait.isAbleCombatEffective()
@@ -3982,10 +3990,14 @@ public class OtcBattlePlanner {
 
             Vector2f tPos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, target);
             float distBaitToTarget = DivisionUiWidgets.distance(bait.centroid, tPos);
-            // Transition from Stage 1 (Lure) to Stage 2 (Spring Alpha Strike) when enemy closes into the kill zone or after 5.5s
+            // Spec 01 C2-INV-37: Enforce minimum >= 4.0s lure dwell (both fleet-wide and per-division bait dwell)
+            // before transitioning Stage 1 (Lure) -> Stage 2 (Spring Alpha Strike) so close-contact bait never
+            // hair-trigger thrashes into EXECUTE_STRIKE after 1.5s.
+            boolean lureDwellMet = elapsed >= 4.0f && baitElapsed >= 4.0f;
             if (myGroup.fleetFeignedRetreatStage == 1
-                    && (distBaitToTarget <= Math.max(980f, bait.avgEngageRange * 0.92f)
-                    || (elapsed >= 4.0f && target.closingSpeedToEnemy > 25f)
+                    && lureDwellMet
+                    && (distBaitToTarget <= Math.max(980f * rScale, bait.avgEngageRange * 0.92f)
+                    || target.closingSpeedToEnemy > 25f
                     || elapsed >= 6.0f)) {
                 myGroup.fleetFeignedRetreatStage = 2;
                 logOrder(engine, myGroup, "feign_spring:" + target.id, String.format(
@@ -4007,6 +4019,9 @@ public class OtcBattlePlanner {
                 BattlefieldFirepowerEvaluator.computeFeignedRetreatBaitOffset(
                         engine, bait, target, hammer, myGroup, bait.spaceOffsetVector);
                 bait.feignedRetreatStage = 1;
+                if (bait.feignedRetreatStartTime <= -50f) {
+                    bait.feignedRetreatStartTime = myGroup.fleetFeignedRetreatStartTime;
+                }
                 bait.otcOrder.set(OtcOrderType.FEIGN_RETREAT_TRAP, target, null, 0f, expires,
                         "OTC: Feigned Retreat (bait lure) against \"" + target.displayName + "\"");
                 bait.otcOrder.hasStation = true;
@@ -4019,7 +4034,7 @@ public class OtcBattlePlanner {
                 for (DivisionState d : active) {
                     if (tasked.contains(d) || d.archetype.isCarrierArchetype() || d.avgFluxLevel >= 0.65f) continue;
                     if (!d.detachedStragglerIds.isEmpty()) continue;
-                    if (DivisionUiWidgets.distance(d.centroid, tPos) <= 2250f) {
+                    if (DivisionUiWidgets.distance(d.centroid, tPos) <= 2250f * rScale) {
                         d.feignedRetreatStage = 2;
                         d.otcOrder.set(OtcOrderType.EXECUTE_STRIKE, target, null, 0f, expires,
                                 "OTC: Feigned Retreat trap sprung on \"" + target.displayName + "\"");
@@ -4050,7 +4065,7 @@ public class OtcBattlePlanner {
                 continue;
             }
             float dist = DivisionUiWidgets.distance(d.centroid, tPos);
-            if (dist >= 880f && dist <= 1650f && d.avgFluxLevel < 0.36f && d.weaponReadinessRatio >= 0.68f) {
+            if (dist >= 880f * rScale && dist <= 1650f * rScale && d.avgFluxLevel < 0.36f && d.weaponReadinessRatio >= 0.68f) {
                 DivisionState validHammer = findValidFeignedRetreatHammer(engine, myGroup, d, target);
                 if (validHammer != null) {
                     baitCandidate = d;
@@ -4189,7 +4204,7 @@ public class OtcBattlePlanner {
                 boolean eligibleRearCover = !myGroup.fleetFeignedRetreatActive
                         && myGroup.echelonFrameInitialized
                         && cand.observedBattleZone == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY
-                        && cDepthS < (myGroup.echelonCenterRearS - 220f)
+                        && cDepthS < (myGroup.echelonCenterRearS - 220f * rScale)
                         && (cand.archetype == null || !cand.archetype.isMissileArchetype())
                         && cand.inRangeFirepowerScore <= 0f
                         && cand.currentIntent != DivisionIntentType.TOT_MISSILE_STRIKE
@@ -4248,7 +4263,8 @@ public class OtcBattlePlanner {
             float expires,
             Set<DivisionState> tasked) {
 
-        if (myGroup.organizationRatio < 0.75f && !myGroup.useConvergence) return;
+        if (myGroup.organizationRatio < 0.75f
+                && !BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, null)) return;
         if (visibleEnemies.isEmpty() || active.size() < 2) return;
 
         DivisionState primary = myGroup.primaryThreatEnemyDivision;

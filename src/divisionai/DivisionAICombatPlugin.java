@@ -1956,7 +1956,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         // Spec 01 C2-INV-35: player-side frontage (L:D around the enemy, line extensions, saturations) vs enemy L:D
         int frontExt = 0;
         int frontSat = 0;
-        // Spec 01 C2-INV-36: player-side marginal-exchange telemetry
+        // Spec 01 C2-INV-36/37: player/ally & symmetric enemy marginal-exchange telemetry
         int exPicks = 0;
         int exBad = 0;
         int exRuns = 0;
@@ -1973,6 +1973,9 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             exRunsX += bg.strikeRunsByExchange;
             exHolds += bg.bearingHolds;
         }
+        int eExPicks = (enemyGroup != null) ? enemyGroup.exchangePickSamples : 0;
+        int eExBad = (enemyGroup != null) ? enemyGroup.exchangeBadPickSamples : 0;
+        int eExHolds = (enemyGroup != null) ? enemyGroup.bearingHolds : 0;
         float playerLd = (playerGroup != null && playerGroup.frontageLdSamples > 0)
                 ? playerGroup.frontageLdSum / playerGroup.frontageLdSamples : 0f;
         float enemyLd = (enemyGroup != null && enemyGroup.frontageLdSamples > 0)
@@ -1984,10 +1987,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         return String.format(
                 java.util.Locale.ROOT,
                 " | spec=[vetoes=%d, rapidFlips=%d] | frontage=[L:D=%.1f, ext=%d, sat=%d, enemyL:D=%.1f]"
-                        + " | exchange=[badPicks=%.0f%%, strikeRuns=%d, byExchange=%d, bearingHolds=%d]"
+                        + " | exchange=[badPicks=%.0f%%, strikeRuns=%d, byExchange=%d, bearingHolds=%d, enemyBadPicks=%.0f%%, enemyBearingHolds=%d]"
                         + " | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
                 vetoes, rapidFlips, playerLd, frontExt, frontSat, enemyLd,
                 (exPicks > 0) ? (100f * exBad / exPicks) : 0f, exRuns, exRunsX, exHolds,
+                (eExPicks > 0) ? (100f * eExBad / eExPicks) : 0f, eExHolds,
                 avg60HzMs, maxFrameMs, peakEng, musicTrig);
     }
 

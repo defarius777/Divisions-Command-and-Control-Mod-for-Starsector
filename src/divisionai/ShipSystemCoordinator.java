@@ -85,6 +85,7 @@ public final class ShipSystemCoordinator {
         public final String systemId;
         public final String systemIdLower;
         public final boolean isCooldownResetReload;
+        public final boolean acceptsShipSystemTarget;
         public final String displayName;
         public final ShipSkillCategory category;
         public final boolean isDesignedToRam;
@@ -120,6 +121,15 @@ public final class ShipSystemCoordinator {
                     && !this.systemIdLower.contains("forge");
             this.displayName = displayName != null ? displayName : "";
             this.category = category != null ? category : ShipSkillCategory.NONE;
+            boolean isNonShipTargetedDeployable = this.systemIdLower.contains("mine")
+                    || this.systemIdLower.contains("drone")
+                    || this.systemIdLower.contains("reserve")
+                    || this.systemIdLower.contains("recall")
+                    || this.systemIdLower.contains("mote")
+                    || this.systemIdLower.contains("flare");
+            this.acceptsShipSystemTarget = this.category == ShipSkillCategory.OFFENSIVE_AMP
+                    || (this.category == ShipSkillCategory.TACTICAL_DEPLOYABLE && !isNonShipTargetedDeployable)
+                    || (this.category == ShipSkillCategory.AMMO_RELOAD && this.isCooldownResetReload);
             this.isDesignedToRam = isDesignedToRam;
             this.isToggle = isToggle;
             this.alwaysAccelerate = alwaysAccelerate;
@@ -711,7 +721,8 @@ public final class ShipSystemCoordinator {
     private static boolean isCaptainEscapingOrIsolated(ShipAPI ship) {
         return ship != null
                 && (ShipCaptainAI.isSurvivalBreakOffActive(ship)
-                || ShipCaptainAI.isIsolatedCaptainRescueActive(ship));
+                || ShipCaptainAI.isIsolatedCaptainRescueActive(ship)
+                || ShipCaptainAI.isBearingHoldActive(ship));
     }
 
     private static boolean isShipPointedAwayFromEnemy(ShipAPI ship, ShipAPI enemy) {
@@ -1097,7 +1108,7 @@ public final class ShipSystemCoordinator {
                         div.side,
                         div.targetEnemyDivision,
                         div.centroid,
-                        div.useConvergence || myGroup.useConvergence);
+                        BattlefieldFirepowerEvaluator.isDivisionUnderConvergence(myGroup, div));
             }
             if (myGroup.authority != OtcAuthority.FIRE_DISTRIBUTION_ONLY
                     && myGroup.strikePlan != null && myGroup.strikePlan.committed
@@ -1200,10 +1211,14 @@ public final class ShipSystemCoordinator {
                     continue;
                 }
 
-                // Spec 01 C2-INV-34: Query O(1) captain break-off and isolated rescue states once per ship per frame.
+                // Spec 01 C2-INV-34 / C2-INV-37 Wave 3.0: Query O(1) captain break-off, isolated rescue, and
+                // bearing-hold states once per ship per frame so offensive linear thrust/ramming never fires into
+                // a held ruinous threat and captain safety flags are never stripped or overwritten.
                 boolean captainBreakOff = ShipCaptainAI.isSurvivalBreakOffActive(ship);
                 boolean isolatedRescue = ShipCaptainAI.isIsolatedCaptainRescueActive(ship);
-                boolean captainEscaping = captainBreakOff || isolatedRescue;
+                boolean bearingHold = ShipCaptainAI.isBearingHoldActive(ship);
+                boolean captainBreakOffOrIsolated = captainBreakOff || isolatedRescue;
+                boolean captainEscaping = captainBreakOffOrIsolated || bearingHold;
 
                 ShipwideAIFlags flags = ship.getAIFlags();
                 boolean shipDirectObjectiveMarch = directObjectiveMarch
@@ -1233,6 +1248,7 @@ public final class ShipSystemCoordinator {
                 boolean hasDoNotPursue = flags != null && flags.hasFlag(AIFlags.DO_NOT_PURSUE);
                 boolean hasBackOff = flags != null && flags.hasFlag(AIFlags.BACK_OFF);
                 boolean hasRunQuickly = flags != null && flags.hasFlag(AIFlags.RUN_QUICKLY);
+                boolean delayStrikeFire = flags != null && flags.hasFlag(AIFlags.DELAY_STRIKE_FIRE);
                 boolean activeOrChargingRam = !captainEscaping
                         && !negationVetoActive
                         && prof.isDesignedToRam
@@ -1240,12 +1256,19 @@ public final class ShipSystemCoordinator {
                         && (sys.isActive() || sys.isChargeup() || stage1Marshaling || stage2SyncCharge)
                         && ship.getFluxLevel() < 0.74f
                         && ship.getHullLevel() > 0.38f;
-                boolean isShipExtracting = captainEscaping
+                boolean isShipExtracting = captainBreakOffOrIsolated
                         || div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
                         || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
                         || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
                         || (!shipDirectObjectiveMarch && !activeOrChargingRam && (hasRunQuickly
                         || (hasBackOff && (ship.getFluxLevel() >= 0.45f || ship.getHullLevel() < 0.72f || div.localForceRatio < 0.82f))));
+
+                // Spec 01 C2-INV-37 Wave 3.3: Coordinate TARGET_FOR_SHIP_SYSTEM onto the division's focusEnemy for
+                // offensive/debuff/missile-salvo systems (clearing it on break-off/rescue and respecting DELAY_STRIKE_FIRE).
+                if (syncSkills || captainBreakOffOrIsolated) {
+                    applyTargetForShipSystemCoordination(
+                            engine, div, ship, prof, sys, flags, focusEnemy, captainBreakOffOrIsolated, delayStrikeFire);
+                }
 
                 ShipAPI assignedSlotTarget = null;
                 if (ramEnabledForDiv && !captainEscaping && shipId != null) {
@@ -1316,14 +1339,15 @@ public final class ShipSystemCoordinator {
                     }
                 }
 
-                // Spec 01 C2-INV-34: While Captain Survival Break-Off or Isolated Captain Rescue holds conn, NEVER
-                // unset BACK_OFF, NEVER stamp DO_NOT_BACK_OFF / HARASS_MOVE_IN / PURSUING, and NEVER trigger
-                // offensive charge/ramming systems into enemies (defensive bulwarks/jets/blinks remain untouched).
+                // Spec 01 C2-INV-34 / C2-INV-37 Wave 3.0: While Captain Survival Break-Off, Isolated Captain Rescue,
+                // or Bearing Hold holds conn, NEVER unset BACK_OFF / DO_NOT_PURSUE, NEVER stamp DO_NOT_BACK_OFF /
+                // HARASS_MOVE_IN / PURSUING, and NEVER trigger offensive charge/ramming systems into enemies
+                // (defensive bulwarks/jets/blinks remain untouched).
                 if (captainEscaping) {
                     if (prof.category.isLinearVector()) {
                         ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
                     } else if (syncSkills && prof.category == ShipSkillCategory.AMMO_RELOAD && !prof.isCooldownResetReload) {
-                        handleAmmoReloadSystem(div, ship, prof, focusEnemy);
+                        handleAmmoReloadSystem(div, ship, prof, flags, focusEnemy, delayStrikeFire);
                     }
                     continue;
                 }
@@ -1368,13 +1392,14 @@ public final class ShipSystemCoordinator {
 
                 // C. MISSILE AUTOFORGE & FAST MISSILE RACKS (AMMO_RELOAD)
                 if (prof.category == ShipSkillCategory.AMMO_RELOAD) {
-                    handleAmmoReloadSystem(div, ship, prof, focusEnemy);
+                    handleAmmoReloadSystem(div, ship, prof, flags, focusEnemy, delayStrikeFire);
                     continue;
                 }
 
                 // D. SYNCHRONIZED OFFENSIVE AMPLIFIER (Ammo Feed / High Energy Focus / Lidar)
                 if (prof.category == ShipSkillCategory.OFFENSIVE_AMP && focusEnemy != null) {
-                    handleSynchronizedOffensiveAmplifier(engine, div, ship, prof, focusEnemy, stage1Marshaling);
+                    handleSynchronizedOffensiveAmplifier(
+                            engine, div, ship, prof, flags, focusEnemy, stage1Marshaling, delayStrikeFire);
                 }
             }
 
@@ -1445,7 +1470,7 @@ public final class ShipSystemCoordinator {
         float distShipToGoal = DivisionCommanderAI.distance(ship.getLocation(), helmGoal);
         if (flags != null) {
             flags.unsetFlag(AIFlags.BACK_OFF);
-            if (div.isAssaultObjectiveOrder() || ship.getFluxLevel() < 0.56f) {
+            if (div.isAssaultObjectiveOrder() || (!hasActiveNegationVeto(div) && ship.getFluxLevel() < 0.56f)) {
                 ShipCaptainAI.setFlagSafe(flags, AIFlags.DO_NOT_BACK_OFF, 0.50f);
             }
             ShipCaptainAI.setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.50f);
@@ -1455,7 +1480,7 @@ public final class ShipSystemCoordinator {
                 flags.unsetFlag(AIFlags.MANEUVER_TARGET);
                 flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
                 flags.unsetFlag(AIFlags.PURSUING);
-                DivisionCommanderAI.clearBasicShipAiTargetOverride(ship);
+                ShipCaptainAI.applyPublicTargetOverride(ship, null);
             }
         }
         steerShipHelmOntoObjectivePoint(ship, helmGoal, distShipToGoal, distShipToObj);
@@ -1519,7 +1544,7 @@ public final class ShipSystemCoordinator {
         if (prof.isToggle && sys.isActive()) {
             if (shouldCutActiveToggleDrive(
                     engine, div, ship, enemyGroup, prof, ramMode, stage2SyncCharge,
-                    isShipExtracting, negationVetoActive, currSpd, brakeDist, campLoc, movDest, effTarget)) {
+                    isShipExtracting, captainEscaping, negationVetoActive, currSpd, brakeDist, campLoc, movDest, effTarget)) {
                 deactivateToggleDriveAndRestoreMass(ship, sys);
                 return;
             }
@@ -1580,6 +1605,7 @@ public final class ShipSystemCoordinator {
             DivisionRammingMode ramMode,
             boolean stage2SyncCharge,
             boolean isShipExtracting,
+            boolean captainEscaping,
             boolean negationVetoActive,
             float currSpd,
             float brakeDist,
@@ -1587,7 +1613,8 @@ public final class ShipSystemCoordinator {
             Vector2f movDest,
             ShipAPI effTarget) {
         boolean shouldCutToggle = false;
-        if (negationVetoActive && (prof.isDesignedToRam || (effTarget != null && !isShipPointedAwayFromEnemy(ship, effTarget)))) {
+        if ((negationVetoActive || captainEscaping)
+                && (prof.isDesignedToRam || (effTarget != null && !isShipPointedAwayFromEnemy(ship, effTarget)))) {
             return true;
         }
         if (isShipExtracting) {
@@ -1989,12 +2016,18 @@ public final class ShipSystemCoordinator {
             DivisionState div,
             ShipAPI ship,
             ShipSkillProfile prof,
-            ShipAPI focusEnemy) {
+            ShipwideAIFlags flags,
+            ShipAPI focusEnemy,
+            boolean delayStrikeFire) {
         if (ship == null) return;
+        boolean isFastCooldownReset = prof.isCooldownResetReload;
+        // Spec 01 C2-INV-37 Wave 3.3: Hold Fast Missile Racks resets while DELAY_STRIKE_FIRE holds the salvo.
+        if (isFastCooldownReset && delayStrikeFire) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+            return;
+        }
         List<com.fs.starfarer.api.combat.WeaponAPI> weapons = ship.getAllWeapons();
         if (weapons == null || weapons.isEmpty()) return;
-
-        boolean isFastCooldownReset = prof.isCooldownResetReload;
 
         int finiteAmmoCur = 0;
         int finiteAmmoMax = 0;
@@ -2054,42 +2087,98 @@ public final class ShipSystemCoordinator {
         }
     }
 
+    /**
+     * Spec 01 C2-INV-37 Wave 3.3: Stamps {@link AIFlags#TARGET_FOR_SHIP_SYSTEM} with the division's designated
+     * {@code focusEnemy} when coordinating offensive amplifier, targeted debuff, or missile-salvo ship systems
+     * onto a live, FoW-visible enemy within usable reach, while clearing it during Captain break-off / isolated
+     * rescue and respecting {@link AIFlags#DELAY_STRIKE_FIRE}.
+     */
+    private static void applyTargetForShipSystemCoordination(
+            CombatEngineAPI engine,
+            DivisionState div,
+            ShipAPI ship,
+            ShipSkillProfile prof,
+            ShipSystemAPI sys,
+            ShipwideAIFlags flags,
+            ShipAPI focusEnemy,
+            boolean captainBreakOffOrIsolated,
+            boolean delayStrikeFire) {
+        if (flags == null || ship == null || prof == null) return;
+        if (captainBreakOffOrIsolated) {
+            if (flags.hasFlag(AIFlags.TARGET_FOR_SHIP_SYSTEM)) {
+                flags.unsetFlag(AIFlags.TARGET_FOR_SHIP_SYSTEM);
+            }
+            return;
+        }
+        if (!prof.acceptsShipSystemTarget || delayStrikeFire) return;
+        if (focusEnemy == null || !focusEnemy.isAlive() || focusEnemy.isHulk() || focusEnemy.isExpired()
+                || focusEnemy.getLocation() == null || ship.getLocation() == null) {
+            return;
+        }
+        if (focusEnemy.getOwner() == ship.getOwner()) return;
+        if (engine != null && !OtcAI.isShipVisibleToSide(engine, div.side, focusEnemy)) return;
+
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float maxReach = 0f;
+        try {
+            if (sys != null && sys.getSpecAPI() != null && ship.getMutableStats() != null) {
+                float sysRange = sys.getSpecAPI().getRange(ship.getMutableStats());
+                if (sysRange > 50f) {
+                    maxReach = sysRange + ship.getCollisionRadius() + focusEnemy.getCollisionRadius();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (maxReach <= 50f) {
+            float ownReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+            maxReach = Math.max(1500f * rScale, Math.max(ownReach * 1.20f, div.avgEngageRange * 1.25f));
+            if (prof.category == ShipSkillCategory.AMMO_RELOAD && prof.isCooldownResetReload) {
+                maxReach = Math.max(maxReach, 2400f * rScale);
+            }
+        }
+        float dx = focusEnemy.getLocation().x - ship.getLocation().x;
+        float dy = focusEnemy.getLocation().y - ship.getLocation().y;
+        if (dx * dx + dy * dy <= maxReach * maxReach) {
+            ShipCaptainAI.setFlagSafe(flags, AIFlags.TARGET_FOR_SHIP_SYSTEM, 0.35f, focusEnemy);
+        }
+    }
+
     private static void handleSynchronizedOffensiveAmplifier(
             CombatEngineAPI engine,
             DivisionState div,
             ShipAPI ship,
             ShipSkillProfile prof,
+            ShipwideAIFlags flags,
             ShipAPI focusEnemy,
-            boolean stage1Marshaling) {
+            boolean stage1Marshaling,
+            boolean delayStrikeFire) {
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float distE = DivisionCommanderAI.distance(ship.getLocation(), focusEnemy.getLocation());
         if (ship.getShipTarget() != null && ship.getShipTarget().isAlive()
                 && !ship.getShipTarget().isHulk() && ship.getShipTarget().getOwner() != ship.getOwner()) {
             distE = Math.min(distE, DivisionCommanderAI.distance(ship.getLocation(), ship.getShipTarget().getLocation()));
         }
-        // Also measure nearest live visible combat enemy so Ammo Feeder / High Energy Focus / Temporal Shell
-        // are never suppressed when an enemy ship is directly inside gun range while focusEnemy is farther away.
-        if (engine != null && engine.getShips() != null && ship.getLocation() != null) {
-            List<ShipAPI> all = engine.getShips();
-            for (int i = 0, n = all.size(); i < n; i++) {
-                ShipAPI e = all.get(i);
-                if (e == null || !e.isAlive() || e.isHulk() || e.isFighter() || e.getOwner() == ship.getOwner()) continue;
-                if (e.getLocation() == null) continue;
-                if (!OtcAI.isShipVisibleToSide(engine, ship.getOwner(), e)) continue;
-                float de = DivisionCommanderAI.distance(ship.getLocation(), e.getLocation());
+        // Also measure nearest live visible combat enemy via CombatPhysicsProfile's flat cache (zero getShips() scan)
+        // so Ammo Feeder / High Energy Focus / Lidar are never suppressed when an enemy sits inside gun range.
+        if (engine != null && ship.getLocation() != null) {
+            ShipAPI nearestEnemy = CombatPhysicsProfile.findNearestEnemyWarship(engine, ship, 3200f * rScale);
+            if (nearestEnemy != null && nearestEnemy.getLocation() != null
+                    && OtcAI.isShipVisibleToSide(engine, ship.getOwner(), nearestEnemy)) {
+                float de = DivisionCommanderAI.distance(ship.getLocation(), nearestEnemy.getLocation());
                 if (de < distE) distE = de;
             }
         }
-        float shipMaxGunRange = 0f;
-        if (ship.getAllWeapons() != null) {
-            for (com.fs.starfarer.api.combat.WeaponAPI w : ship.getAllWeapons()) {
-                if (w == null || w.isDisabled() || w.isPermanentlyDisabled() || w.isDecorative()) continue;
-                if (w.getType() == com.fs.starfarer.api.combat.WeaponAPI.WeaponType.MISSILE) continue;
-                if (w.hasAIHint(com.fs.starfarer.api.combat.WeaponAPI.AIHints.PD_ONLY)) continue;
-                if (w.getRange() > shipMaxGunRange) shipMaxGunRange = w.getRange();
-            }
+        // Spec 01 C2-INV-37 Wave 3.3: Hold synchronized offensive burst amplifiers while DELAY_STRIKE_FIRE holds
+        // the division's strike release (except emergency point-blank self-defense <= 550u * rScale).
+        if (delayStrikeFire
+                && distE > 550f * rScale
+                && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))) {
+            ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+            return;
         }
-        float maxGunRange = Math.max(1350f, Math.max(div.avgEngageRange * 1.15f, shipMaxGunRange * 1.15f));
-        if (stage1Marshaling && distE > Math.min(1150f, maxGunRange)) {
+        float shipDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+        float maxGunRange = Math.max(1350f * rScale, Math.max(div.avgEngageRange * 1.15f, shipDirectReach * 1.15f));
+        if (stage1Marshaling && distE > Math.min(1150f * rScale, maxGunRange)) {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
         } else if (distE > maxGunRange * 1.18f) {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
