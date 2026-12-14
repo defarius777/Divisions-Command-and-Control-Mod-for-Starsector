@@ -1537,6 +1537,28 @@ public class DivisionCommanderAI {
                 && dOwn <= dOtc + 1400f * rScale) {
             return ownPick;
         }
+        // Spec 01 C2-INV-36: a surface division the OTC pointed at a target it cannot trade with (X x p < 0.25) takes its
+        // own pick when that pick is a markedly better trade within reach (every authority except Positive Control).
+        // Allocation orders only: Main Effort fixing, relief, and time-on-target / feint setpieces stay binding (a ToT
+        // package arrives together, so one division's solo exchange is not the measure).
+        if (auth != OtcAuthority.POSITIVE_CONTROL
+                && (task.type == OtcOrderType.ENGAGE_ASSIGNED
+                        || task.type == OtcOrderType.FLANK
+                        || task.type == OtcOrderType.GENERAL_CHASE)
+                && div.archetype != null
+                && !div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP
+                && ownPick.isAbleCombatEffective()
+                && !ownPick.isOverkilled
+                && dOwn <= dOtc + 1400f * rScale) {
+            float xOtc = OtcBattlePlanner.exchangeTimesCatch(engine, div, otcTarget, myGroup);
+            if (xOtc < 0.25f) {
+                float xOwn = OtcBattlePlanner.exchangeTimesCatch(engine, div, ownPick, myGroup);
+                if (xOwn >= Math.max(0.5f, 2f * xOtc)) {
+                    return ownPick;
+                }
+            }
+        }
         if (auth.isBinding()) return otcTarget;
         return (dOwn < 1400f * rScale && dOtc > 2600f * rScale) ? ownPick : otcTarget;
     }
@@ -1621,6 +1643,15 @@ public class DivisionCommanderAI {
 
         DivisionState ownNearestEnemyDiv = findBestEnemyDivisionFor(engine, div, myGroup, enemyGroup, false, prevEnemyTarget);
         DivisionState nearestEnemyDiv = resolveOtcTarget(engine, div, myGroup, task, taskActive, auth, ownNearestEnemyDiv);
+        // Spec 01 C2-INV-36 telemetry: the resolved target's marginal exchange (surface warship divisions).
+        if (nearestEnemyDiv != null && div.archetype != null
+                && !div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP) {
+            float xp = OtcBattlePlanner.exchangeTimesCatch(engine, div, nearestEnemyDiv, myGroup);
+            div.lastTargetExchange = xp;
+            myGroup.exchangePickSamples++;
+            if (xp < 0.25f) myGroup.exchangeBadPickSamples++;
+        }
         DivisionState missileTargetEnemyDiv = (taskActive && task.targetEnemy != null && nearestEnemyDiv == task.targetEnemy && auth.isBinding())
                 ? nearestEnemyDiv
                 : findBestEnemyDivisionFor(engine, div, myGroup, enemyGroup, true, prevEnemyTarget);
@@ -3187,23 +3218,56 @@ public class DivisionCommanderAI {
                 return commitIntent(engine, div, DivisionIntentType.TOT_MISSILE_STRIKE,
                         alphaTarget.displayName, reason, now);
             }
+            // Spec 01 C2-INV-36: the strike window is this division's own TSFC exchange on a run (enemy fire already
+            // committed against our other divisions does not count against it), not overwhelming local odds.
+            float xRun = BattlefieldFirepowerEvaluator.evaluateMarginalExchange(engine, div, alphaTarget, myGroup, true);
+            boolean exchangeWindow = now >= 6f && xRun >= 0.85f;
+            boolean overmatchWindow = now >= 18f && div.localForceRatio >= 1.15f && div.localEnemyStrength >= 12f;
+            Vector2f alphaPos = OtcAI.getVisibleCentroidForSide(engine, div.side, alphaTarget);
+            boolean onRun = prevIntent == DivisionIntentType.TOT_ALPHA_STRIKE;
+            if (onRun && div.centroid != null && alphaPos != null
+                    && distance(div.centroid, alphaPos)
+                    <= BattlefieldFirepowerEvaluator.resolveEffectiveDivisionStrikeRange(engine, div, alphaTarget) + 250f) {
+                if (div.strikeRunContactSince < 0f) div.strikeRunContactSince = now;
+            } else if (!onRun) {
+                div.strikeRunContactSince = -1f;
+            }
+            // In-and-out: a run in contact for 14 s (target not collapsing), or fluxed out, ends; the cooldown starts.
+            boolean runSpent = onRun && !targetCollapsing
+                    && ((div.strikeRunContactSince >= 0f && now - div.strikeRunContactSince >= 14f)
+                    || div.avgFluxLevel >= 0.48f);
+            if (runSpent) {
+                div.lastBreakOffTimestamp = now;
+                div.strikeRunContactSince = -1f;
+                strikeCooldownElapsed = false;
+            }
+            div.strikeRunExchange = xRun;
             if (strikeCooldownElapsed && div.avgFluxLevel < 0.48f
-                    && (targetCollapsing || (now >= 18f && div.localForceRatio >= 1.15f && div.localEnemyStrength >= 12f))) {
-                Vector2f visTargetPos = OtcAI.getVisibleCentroidForSide(engine, div.side, alphaTarget);
+                    && (targetCollapsing || exchangeWindow || overmatchWindow)) {
                 div.targetEnemyDivision = alphaTarget;
-                div.stationPoint.set(visTargetPos);
+                div.stationPoint.set(alphaPos);
                 if (prevIntent != DivisionIntentType.TOT_ALPHA_STRIKE) {
                     div.strikeCommittedTimestamp = now;
+                    if (myGroup != null) {
+                        myGroup.strikeRunsLaunched++;
+                        if (!targetCollapsing && !overmatchWindow) myGroup.strikeRunsByExchange++;
+                    }
                 }
-                String reason = missionPhaseTag + activeMission.shortName + " (all guns & torpedoes)";
+                String reason = missionPhaseTag + activeMission.shortName + " (all guns & torpedoes"
+                        + ((exchangeWindow && !targetCollapsing && !overmatchWindow)
+                                ? String.format(java.util.Locale.ROOT, ", exchange %.2fx", xRun)
+                                : "") + ")";
                 return commitIntent(engine, div, DivisionIntentType.TOT_ALPHA_STRIKE,
                         alphaTarget.displayName, reason, now);
             } else {
-                // While Strike Cooldown is recharging between passes, hold standoff outside enemy gun range
+                // Between runs (cooldown) or without a window, hold standoff outside enemy gun range
                 div.targetEnemyDivision = alphaTarget;
                 DivisionFormationNavigator.computeStandoffStation(engine, div, alphaTarget, div.stationPoint);
+                String waitReason = (strikeCooldownElapsed && div.avgFluxLevel < 0.48f)
+                        ? String.format(java.util.Locale.ROOT, "awaiting strike window (exchange %.2fx)", xRun)
+                        : "re-forming after ToT Alpha Strike";
                 return commitIntent(engine, div, DivisionIntentType.CLOSE_AND_ENGAGE,
-                        alphaTarget.displayName, missionPhaseTag + "re-forming after ToT Alpha Strike", now);
+                        alphaTarget.displayName, missionPhaseTag + waitReason, now);
             }
         }
 
@@ -4696,7 +4760,11 @@ public class DivisionCommanderAI {
                                 ? strikeBand
                                 : Math.max(620f, baseRange * 0.80f);
                     }
-                    if (plen > 1f) {
+                    if (plen > 1f && !fullAssault
+                            && div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                            && applyStrikeQuietSideStation(engine, div, enemy, ePos, band, now)) {
+                        // Spec 01 C2-INV-36: the run comes in from the quiet side of the target.
+                    } else if (plen > 1f) {
                         div.stationPoint.set(ePos.x + pdx / plen * band, ePos.y + pdy / plen * band);
                     } else {
                         div.stationPoint.set(ePos.x, ePos.y + (div.side == 0 ? -band : band));
@@ -5954,6 +6022,77 @@ public class DivisionCommanderAI {
      * around the target instead of stacking in depth; with no frontage left it marks the target saturated and seeks
      * work elsewhere.
      */
+    /**
+     * Spec 01 C2-INV-36: a strike run approaches along the bearing around its target where the FoW-visible bearing
+     * threat at the strike band is lowest, costed by the arc to sail ({@code threat x (1 + arc / 180)}, 30 deg
+     * candidates, re-chosen every 3 s with hysteresis). More than 50 deg from that bearing, the station works around
+     * outside the target's reach in steps of at most 50 deg; within it, the station dives to the strike band.
+     */
+    private static boolean applyStrikeQuietSideStation(
+            CombatEngineAPI engine,
+            DivisionState div,
+            DivisionState enemy,
+            Vector2f ePos,
+            float band,
+            float now) {
+        if (engine == null || div == null || enemy == null || ePos == null || div.centroid == null) return false;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        float liveDeg = CombatPhysicsProfile.fastAtan2Deg(div.centroid.y - ePos.y, div.centroid.x - ePos.x);
+        boolean sameTarget = enemy.id != null && enemy.id.equals(div.strikeQuietSideTargetId);
+        if (!sameTarget || now - div.strikeQuietSideTime >= 3.0f || now < div.strikeQuietSideTime) {
+            float halfW = (engine.getMapWidth() > 2000f) ? engine.getMapWidth() * 0.5f : 9000f;
+            float halfH = (engine.getMapHeight() > 2000f) ? engine.getMapHeight() * 0.5f : 9000f;
+            float bestDeg = liveDeg;
+            float bestCost = Float.MAX_VALUE;
+            float prevCost = Float.MAX_VALUE;
+            for (int k = 0; k <= 12; k++) {
+                boolean prevCandidate = (k == 12);
+                if (prevCandidate && !sameTarget) break;
+                float cand = prevCandidate ? div.strikeQuietSideBearingDeg : liveDeg + k * 30f;
+                float rad = (float) Math.toRadians(cand);
+                float px = ePos.x + (float) Math.cos(rad) * band;
+                float py = ePos.y + (float) Math.sin(rad) * band;
+                if (Math.abs(px) > halfW - 500f || Math.abs(py) > halfH - 500f) continue;
+                float arc = Math.abs(strikeAngleDiffDeg(liveDeg, cand));
+                float threat = sampleFrontageThreatAt(engine, div.side, px, py, rScale);
+                float cost = (threat + 1f) * (1f + arc / 180f);
+                if (prevCandidate) {
+                    prevCost = cost;
+                } else if (cost < bestCost) {
+                    bestCost = cost;
+                    bestDeg = cand;
+                }
+            }
+            if (sameTarget && prevCost < Float.MAX_VALUE && bestCost >= prevCost * 0.85f) {
+                bestDeg = div.strikeQuietSideBearingDeg;
+            }
+            div.strikeQuietSideTargetId = enemy.id;
+            div.strikeQuietSideBearingDeg = bestDeg;
+            div.strikeQuietSideTime = now;
+        }
+        float quiet = div.strikeQuietSideBearingDeg;
+        float diff = strikeAngleDiffDeg(liveDeg, quiet);
+        float stationDeg;
+        float stationR;
+        if (Math.abs(diff) > 50f) {
+            stationDeg = liveDeg + Math.signum(diff) * 50f;
+            stationR = Math.max(enemy.avgEngageRange * 1.1f, band + 350f * rScale);
+        } else {
+            stationDeg = quiet;
+            stationR = band;
+        }
+        float r = (float) Math.toRadians(stationDeg);
+        div.stationPoint.set(ePos.x + (float) Math.cos(r) * stationR, ePos.y + (float) Math.sin(r) * stationR);
+        return true;
+    }
+
+    private static float strikeAngleDiffDeg(float fromDeg, float toDeg) {
+        float d = (toDeg - fromDeg) % 360f;
+        if (d > 180f) d -= 360f;
+        if (d < -180f) d += 360f;
+        return d;
+    }
+
     public static void negotiatePeerFiringLanesAndUnmaskLof(
             CombatEngineAPI engine,
             DivisionState div,
@@ -8951,6 +9090,8 @@ public class DivisionCommanderAI {
         boolean lowFluxForAlphaPush = isShipFitToPressAttack(ship, div, shortRangePack ? 0.58f : 0.54f)
                 && (div.strikePackWaveActive
                 || div.localForceRatio >= 0.82f
+                || (div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                        && div.strikeRunExchange >= 0.85f) // Spec 01 C2-INV-36: the run's own exchange window
                 || (targetVulnerableForPush && ship.getFluxLevel() < 0.44f));
         if (lowFluxForAlphaPush) {
             flags.unsetFlag(AIFlags.DO_NOT_PURSUE);
@@ -10483,6 +10624,18 @@ public class DivisionCommanderAI {
             float visFp = (isStationBastion ? Math.min(rawVisFp, 75f) : rawVisFp) * threatW;
             float dist = distance(myDiv.centroid, visCentroid);
             float normDist = dist / rScale;
+            // Spec 01 C2-INV-36: this surface division's own TSFC marginal exchange against eDiv (carriers keep their
+            // Voidstrike targeting). Concentration pulls below count only to the extent it can trade with the target.
+            boolean exchangeSurface = myDiv.archetype != null
+                    && !myDiv.archetype.isCarrierArchetype()
+                    && myDiv.archetype != DivisionArchetype.SERVICE_GROUP;
+            float exX = 1f;
+            float exP = 1f;
+            if (exchangeSurface) {
+                exX = BattlefieldFirepowerEvaluator.evaluateMarginalExchange(engine, myDiv, eDiv, myGroup, false);
+                exP = BattlefieldFirepowerEvaluator.MARGINAL_EXCHANGE_OUT[1];
+            }
+            float exV = exchangeSurface ? BattlefieldFirepowerEvaluator.computeExchangeViability(exX, exP) : 1f;
             // Continuous piecewise-linear distance cost (no -391pt discontinuity cliff at 1500u that previously caused
             // wolfpacks approaching across 1500u to whip targets every 6s!).
             float score = (normDist <= 1500f)
@@ -10606,7 +10759,8 @@ public class DivisionCommanderAI {
                 // Enemy Center of Gravity & Beleaguered Friendly Line Relief
                 if (myGroup.hasEnemyCenterOfGravity) {
                     float distToCog = distance(visCentroid, myGroup.enemyCenterOfGravity) / rScale;
-                    score += Math.max(-280f, 150f - distToCog * 0.12f);
+                    float cogPull = Math.max(-280f, 150f - distToCog * 0.12f);
+                    score += (cogPull > 0f) ? cogPull * exV : cogPull;
                 }
                 float friendReliefAccum = 0f;
                 float friendRefMass = Math.max(22f, myGroup.totalFriendlyStrength * 0.15f);
@@ -10626,7 +10780,7 @@ public class DivisionCommanderAI {
                         }
                     }
                 }
-                score += Math.min(420f, friendReliefAccum);
+                score += Math.min(420f, friendReliefAccum) * exV;
                 if (myDiv.consentedWingSide != 0 && otherUnderCapExists) {
                     float latSide = Math.signum(visCentroid.x - myGroup.fleetCentroid.x);
                     if (latSide == myDiv.consentedWingSide) score += 180f;
@@ -10639,7 +10793,7 @@ public class DivisionCommanderAI {
                         float ezSpan = Math.max(750f * rScale, myEz.radius + 420f * rScale);
                         float dToMyEz = distance(visCentroid, myEz.center);
                         if (dToMyEz <= ezSpan) {
-                            score += (myDiv.activeEngagementZoneTtaSec <= 3.5f) ? 210f : 150f;
+                            score += ((myDiv.activeEngagementZoneTtaSec <= 3.5f) ? 210f : 150f) * exV;
                         }
                     }
                 }
@@ -10852,17 +11006,11 @@ public class DivisionCommanderAI {
                     float mslAaSat = BattlefieldFirepowerEvaluator.evaluateEnemyDivisionAntiAirSaturation(
                             engine, myDiv.side, eDiv, myDiv.centroid);
                     score += eDiv.avgFluxLevel * 450f - Math.min(220f, mslAaSat * 0.32f);
-                } else if (isLightDiv && myDiv.totalEffectiveHp > 100f && eDiv.totalEffectiveHp > 100f) {
-                    if (eDiv.totalEffectiveHp <= myDiv.totalEffectiveHp * 1.30f) {
-                        score += 220f;
-                    } else if (eDiv.totalEffectiveHp > myDiv.totalEffectiveHp * 1.75f) {
-                        score -= 240f;
-                    }
                 }
             } else {
                 // Human Division Commander: weights Time reachability, Space Weak Point/Strongpoint seams, and Firepower
                 if (myGroup != null && eDiv == myGroup.primaryThreatEnemyDivision && dist <= 2400f) {
-                    score += 320f * OtcAI.computeOrganizationC2Scale(myGroup);
+                    score += 320f * OtcAI.computeOrganizationC2Scale(myGroup) * exV;
                 }
                 score += BattlefieldFirepowerEvaluator.computeHumanDirectionalSeamBonus(
                         myDiv, eDiv, visCentroid, dist, visFp, 110f, 135f, 80f, 30f);
@@ -10878,27 +11026,16 @@ public class DivisionCommanderAI {
                             engine, myDiv.side, eDiv, myDiv.centroid);
                     score += eDiv.avgFluxLevel * 600f - Math.min(220f, mslAaSat * 0.32f);
                 } else {
-                    if (isLightDiv && myDiv.totalEffectiveHp > 100f && eDiv.totalEffectiveHp > 100f) {
-                        // Light/Destroyer divisions prefer targets they can match or overmatch in Effective HP,
-                        // avoiding head-on magnetism toward unfixed heavy cruiser/capital strongpoints!
-                        if (eDiv.totalEffectiveHp <= myDiv.totalEffectiveHp * 1.30f) {
-                            score += 220f;
-                        } else if (eDiv.totalEffectiveHp > myDiv.totalEffectiveHp * 1.75f) {
-                            score -= 240f;
-                        }
-                    } else {
-                        score += visFp * 6f;
-                        boolean myDivIsHeavyAnvil = myDiv.archetype != null && myDiv.archetype.isLineAnvilArchetype();
-                        boolean eIsFastLightScreen = visFp < 22f
-                                && eDiv.avgMaxSpeed >= 135f
-                                && eDiv.avgFluxLevel < 0.70f
-                                && eDiv.archetype != null
-                                && eDiv.archetype.isLightSkirmisherArchetype();
-                        if (myDivIsHeavyAnvil && eIsFastLightScreen && anyAbleVisibleHeavyOrLineEnemy) {
-                            score -= 340f;
-                        }
-                    }
+                    // Spec 01 C2-INV-36: the threat-mass pull counts to the extent this division can trade with the
+                    // target (replaces the hull-class EHP and anvil-versus-screen rules).
+                    score += visFp * 6f * exV;
                 }
+            }
+
+            // Spec 01 C2-INV-36: own marginal exchange, and Time: a target this division cannot bring to battle costs.
+            if (exchangeSurface) {
+                score += BattlefieldFirepowerEvaluator.computeExchangeScoreTerm(exX, exP);
+                score -= 340f * BattlefieldFirepowerEvaluator.clampVal((1f - exP) / 0.6f, 0f, 1f);
             }
 
             if (score > bestScore) {

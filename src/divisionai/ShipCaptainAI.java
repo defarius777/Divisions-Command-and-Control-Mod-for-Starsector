@@ -702,6 +702,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // 3. Range-Scaled Anti-Suicide Vent Veto, TSFC Pocket-Entry Veto & Early Shielded Disengagement
         applyPocketAndPursuitCaptainVeto(engine, ship, div, flags, skillProf, ramMode);
         applySurvivalHorizonBreakOff(engine, ship, div, flags, skillProf, ramMode);
+        applyBearingExchangeDiscipline(engine, ship, div, flags, skillProf, ramMode);
         applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
 
         // 4. Active Incoming-Salvo Defense (4x-Speed Torpedo Vent Lockout, Closing-Speed Brake & Bulwark Reflex)
@@ -2491,6 +2492,251 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
     }
 
+    // =========================================================================
+    // Spec 01 C2-INV-36: BEARING EXCHANGE DISCIPLINE (keep out of ruinous enemy reach)
+    // =========================================================================
+
+    private static final float BEARING_HOLD_SAMPLE_SEC = 0.25f;
+    private static final float BEARING_HOLD_LATCH_SEC = 2.5f;
+    private static final float BEARING_HOLD_ENTER_X = 0.20f;
+    private static final float BEARING_HOLD_EXIT_X = 0.30f;
+
+    static final class BearingHoldState {
+        float lastSampleAt = -1f;
+        boolean holding = false;
+        float holdUntil = -1f;
+        ShipAPI threat = null;
+        float exchange = 1f;
+        float reach = 0f;
+        float dist = 0f;
+        final Vector2f slidePoint = new Vector2f();
+        float lastLogAt = -100f;
+    }
+
+    private static final WeakHashMap<ShipAPI, BearingHoldState> BEARING_HOLD_STATE = new WeakHashMap<>();
+
+    /** True while the captain is keeping out of an enemy warship's ruinous reach (C2-INV-36). */
+    public static boolean isBearingHoldActive(ShipAPI ship) {
+        BearingHoldState st = (ship != null) ? BEARING_HOLD_STATE.get(ship) : null;
+        return st != null && st.holding;
+    }
+
+    /**
+     * Spec 01 C2-INV-36: for each FoW-visible enemy warship whose rose reach on the bearing to this ship covers it (or
+     * will within 450u while closing), the ship exchange is {@code (TSF_s / TSF_h)^2 / (bearing fraction x fire share)},
+     * the fire share being this ship's bearing fire over the enemy's bearing fire on all our warships in its reach.
+     * Below 0.20 (exit 0.30) the captain slides around that enemy toward the side where its rose fire drops, to reach
+     * + 200u, backs off when deeper than 40% of the reach, and blocks forward thrust toward it. Continuous TSFC only:
+     * no hull classes. The ship keeps firing from outside the reach, so a longer-reaching hull still engages.
+     */
+    static void applyBearingExchangeDiscipline(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            ShipwideAIFlags flags,
+            ShipSkillProfile skillProf,
+            DivisionRammingMode ramMode) {
+        if (engine == null || ship == null || div == null || flags == null || ship.isFighter()) return;
+        if (ship.isRetreating() || ship.isDirectRetreat() || ship.getLocation() == null) return;
+        if (ShipCapabilityProfile.hasTruePhaseCloak(ship)) return;
+        if (div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) return;
+        if (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF) return;
+        float now = engine.getTotalElapsedTime(false);
+        BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
+        BearingHoldState st = BEARING_HOLD_STATE.get(ship);
+        if (st == null) {
+            st = new BearingHoldState();
+            BEARING_HOLD_STATE.put(ship, st);
+        }
+        if (OtcAI.isFullAssaultActive(engine, myGroup)
+                || (myGroup != null && DivisionCommanderAI.isMartyrdomActive(div, myGroup, now))
+                || isSurvivalBreakOffActive(ship)) {
+            st.holding = false;
+            return;
+        }
+        if (st.lastSampleAt >= 0f && now < st.lastSampleAt - 0.5f) {
+            st.lastSampleAt = -1f; // battle clock restarted
+            st.holding = false;
+        }
+        if (st.lastSampleAt < 0f || now - st.lastSampleAt >= BEARING_HOLD_SAMPLE_SEC) {
+            st.lastSampleAt = now;
+            boolean wasHolding = st.holding;
+            evaluateBearingHold(engine, ship, div, st, now);
+            if (st.holding && !wasHolding) {
+                if (myGroup != null) myGroup.bearingHolds++;
+                if (now - st.lastLogAt >= 20f) {
+                    st.lastLogAt = now;
+                    DivisionCombatLog.logCaptainBearingHold(div, ship, st.threat, now, st.exchange, st.reach);
+                }
+            }
+        }
+        if (!st.holding || st.threat == null || !st.threat.isAlive() || st.threat.getLocation() == null) {
+            st.holding = false;
+            return;
+        }
+        enforceBearingHold(ship, flags, st);
+    }
+
+    private static void evaluateBearingHold(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            DivisionState div,
+            BearingHoldState st,
+            float now) {
+        List<ShipAPI> ships = engine.getShips();
+        if (ships == null) return;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        Vector2f sLoc = ship.getLocation();
+        Vector2f vel = ship.getVelocity();
+        float sRad = ship.getCollisionRadius();
+        float sTsf = Math.max(0.5f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(ship));
+        int myOwner = ship.getOwner();
+        int enemyOwner = (myOwner == 0) ? 1 : 0;
+        boolean exchangeRun = div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                && div.strikeRunExchange >= 0.85f
+                && div.targetEnemyDivision != null;
+        ShipAPI worst = null;
+        float worstX = Float.MAX_VALUE;
+        float worstReach = 0f;
+        float worstDist = 0f;
+        float worstRel = 0f;
+        float scanR = 3200f * rScale;
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI h = ships.get(i);
+            if (h == null || h.getOwner() != enemyOwner || !h.isAlive() || h.isHulk() || h.isFighter()) continue;
+            if (h.getVariant() != null && h.getVariant().isCivilian()) continue;
+            Vector2f hLoc = h.getLocation();
+            if (hLoc == null) continue;
+            float dx = sLoc.x - hLoc.x;
+            float dy = sLoc.y - hLoc.y;
+            if (Math.abs(dx) > scanR || Math.abs(dy) > scanR) continue;
+            if (h.getFluxTracker() != null && h.getFluxTracker().isOverloadedOrVenting()) continue;
+            if (exchangeRun && div.targetEnemyDivision.members.contains(h)) continue;
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose rose = BattlefieldFirepowerEvaluator.getShipRose(h);
+            if (rose == null || rose.maxGeneralRange < 50f) continue;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            float relAng = BattlefieldFirepowerEvaluator.normalizeAngle360(
+                    CombatPhysicsProfile.fastAtan2Deg(dy, dx) - rose.smoothedFacingDeg);
+            float reach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange, relAng);
+            if (reach < 50f) continue;
+            float edge = reach + 120f + sRad;
+            float closing = (vel != null && dist > 1f) ? -(vel.x * dx + vel.y * dy) / dist : 0f;
+            boolean inside = dist <= edge;
+            boolean approaching = !inside && dist <= edge + 450f && closing > 20f;
+            if (!inside && !approaching) continue;
+            if (!OtcAI.isShipVisibleToSide(engine, div.side, h)) continue;
+            float bFp = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, relAng)
+                    + BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.alpha, relAng) * 0.35f;
+            float peak = Math.max(1f, rose.peakSectorShortDot + rose.peakSectorAlpha * 0.35f);
+            float bearingFrac = Math.max(0.05f, Math.min(1f, bFp / peak));
+            // Fire share: h splits its bearing fire across our ships inside its reach (full weight) and those closing
+            // with us inside the 450u approach band (half weight), so a line that closes together shares the fire.
+            float totalB = Math.max(1e-3f, bFp);
+            for (int j = 0; j < n; j++) {
+                ShipAPI f = ships.get(j);
+                if (f == null || f == ship || f.getOwner() != myOwner || !f.isAlive() || f.isHulk() || f.isFighter()) continue;
+                Vector2f fLoc = f.getLocation();
+                if (fLoc == null) continue;
+                float fdx = fLoc.x - hLoc.x;
+                float fdy = fLoc.y - hLoc.y;
+                if (Math.abs(fdx) > scanR || Math.abs(fdy) > scanR) continue;
+                float fRel = BattlefieldFirepowerEvaluator.normalizeAngle360(
+                        CombatPhysicsProfile.fastAtan2Deg(fdy, fdx) - rose.smoothedFacingDeg);
+                float fReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange, fRel);
+                float fIn = fReach + f.getCollisionRadius();
+                float fd2 = fdx * fdx + fdy * fdy;
+                if (fd2 > (fIn + 450f) * (fIn + 450f)) continue;
+                float fW = (fd2 <= fIn * fIn) ? 1f : 0.5f;
+                totalB += fW * (BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, fRel)
+                        + BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.alpha, fRel) * 0.35f);
+            }
+            float share = Math.max(0.05f, Math.min(1f, Math.max(1e-3f, bFp) / totalB));
+            float hTsf = Math.max(0.5f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(h));
+            float ratio = sTsf / hTsf;
+            float xs = ratio * ratio / Math.max(0.05f, bearingFrac * share);
+            if (xs < worstX) {
+                worstX = xs;
+                worst = h;
+                worstReach = reach;
+                worstDist = dist;
+                worstRel = relAng;
+            }
+        }
+        float threshold = (st.holding && st.threat == worst) ? BEARING_HOLD_EXIT_X : BEARING_HOLD_ENTER_X;
+        if (worst != null && worstX < threshold) {
+            st.holding = true;
+            st.holdUntil = now + BEARING_HOLD_LATCH_SEC;
+            st.threat = worst;
+            st.exchange = worstX;
+            st.reach = worstReach;
+            st.dist = worstDist;
+            // Slide around the threat toward the side where its rose fire drops (Firepower), out to its reach (Space)
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose rose = BattlefieldFirepowerEvaluator.getShipRose(worst);
+            float plus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, worstRel + 60f);
+            float minus = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, worstRel - 60f);
+            float targetRel = worstRel + ((plus <= minus) ? 60f : -60f);
+            float targetReach = BattlefieldFirepowerEvaluator.ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange,
+                    BattlefieldFirepowerEvaluator.normalizeAngle360(targetRel));
+            float outR = Math.max(targetReach, worstReach * 0.6f) + 200f + sRad;
+            float worldDeg = rose.smoothedFacingDeg + targetRel;
+            float halfW = (engine.getMapWidth() > 2000f) ? engine.getMapWidth() * 0.5f : 9000f;
+            float halfH = (engine.getMapHeight() > 2000f) ? engine.getMapHeight() * 0.5f : 9000f;
+            st.slidePoint.set(
+                    clampCoordinate(worst.getLocation().x + CombatPhysicsProfile.fastCosDeg(worldDeg) * outR, -halfW + 600f, halfW - 600f),
+                    clampCoordinate(worst.getLocation().y + CombatPhysicsProfile.fastSinDeg(worldDeg) * outR, -halfH + 600f, halfH - 600f));
+        } else if (st.holding && now >= st.holdUntil) {
+            st.holding = false;
+            st.threat = null;
+        }
+    }
+
+    private static void enforceBearingHold(ShipAPI ship, ShipwideAIFlags flags, BearingHoldState st) {
+        flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
+        flags.unsetFlag(AIFlags.PURSUING);
+        flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
+        setFlagSafe(flags, AIFlags.DO_NOT_PURSUE, 0.35f);
+        setFlagSafe(flags, AIFlags.CAMP_LOCATION, 0.35f, st.slidePoint);
+        Vector2f sLoc = ship.getLocation();
+        Vector2f hLoc = st.threat.getLocation();
+        float hx = hLoc.x - sLoc.x;
+        float hy = hLoc.y - sLoc.y;
+        float hd = (float) Math.sqrt(hx * hx + hy * hy);
+        if (hd < 1f) return;
+        hx /= hd;
+        hy /= hd;
+        if (hd < st.reach * 0.60f) {
+            setFlagSafe(flags, AIFlags.BACK_OFF, 0.35f);
+        }
+        float facing = ship.getFacing();
+        float fx = CombatPhysicsProfile.fastCosDeg(facing);
+        float fy = CombatPhysicsProfile.fastSinDeg(facing);
+        float lx = -fy;
+        float ly = fx;
+        // Never thrust toward the threat's battery
+        Vector2f vel = ship.getVelocity();
+        float vToward = (vel != null) ? vel.x * hx + vel.y * hy : 0f;
+        if (fx * hx + fy * hy > 0.30f && vToward > -10f) {
+            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+        }
+        // Slide toward the quieter side of its rose
+        float ex = st.slidePoint.x - sLoc.x;
+        float ey = st.slidePoint.y - sLoc.y;
+        float el = (float) Math.sqrt(ex * ex + ey * ey);
+        if (el < 60f) return;
+        ex /= el;
+        ey /= el;
+        float fwdDot = fx * ex + fy * ey;
+        float leftDot = lx * ex + ly * ey;
+        if (fwdDot < -0.20f) {
+            ship.giveCommand(ShipCommand.ACCELERATE_BACKWARDS, null, 0);
+        }
+        if (leftDot > 0.20f) {
+            ship.giveCommand(ShipCommand.STRAFE_LEFT, null, 0);
+        } else if (leftDot < -0.20f) {
+            ship.giveCommand(ShipCommand.STRAFE_RIGHT, null, 0);
+        }
+    }
+
     private static boolean isExemptFromSurvivalBreakOff(
             CombatEngineAPI engine,
             ShipAPI ship,
@@ -2566,9 +2812,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             float now) {
         float depth = st.lastDepth;
         PermanentDivisionManager.DivisionMissionType activeM = DivisionCommanderAI.resolveActiveMission(div, now);
+        // Spec 01 C2-INV-36: on a strike run whose own exchange holds, local outnumbering alone is not a standoff posture
+        // (the enemy fire it counts is largely committed against our other divisions).
+        boolean exchangeStrikeRun = div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
+                && div.strikeRunExchange >= 0.85f;
         boolean standoffPosture = activeM == PermanentDivisionManager.DivisionMissionType.STANDOFF_ENGAGEMENT
                 || activeM == PermanentDivisionManager.DivisionMissionType.SCOUTING
-                || div.localForceRatio < 0.95f;
+                || (div.localForceRatio < 0.95f && !exchangeStrikeRun);
         float effBias = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(ship, div, standoffPosture);
         float horizonMult;
         float hullRisk;
@@ -2643,6 +2893,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 && hullLevel >= 0.72f
                 && currFluxLvl < 0.48f) {
             horizonMult *= 0.68f;
+        } else if (exchangeStrikeRun && hullLevel >= 0.70f && currFluxLvl < 0.55f) {
+            horizonMult *= 0.72f; // Spec 01 C2-INV-36: run credit, not stacked with the strike-pack credit
         }
         float tDeath = steadyIntactLowFluxShield
                 ? SURVIVAL_UNBOUNDED_SEC

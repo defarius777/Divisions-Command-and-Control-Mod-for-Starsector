@@ -2945,6 +2945,16 @@ public class OtcBattlePlanner {
             float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
             float normDist = dist / rScale;
             float score = -normDist * (normDist > 1500f ? 0.62f : 0.48f);
+            // Spec 01 C2-INV-36: the division's own TSFC marginal exchange against e (surface warship divisions);
+            // concentration pulls count only to the extent it can trade with the target.
+            boolean exchangeSurface = !isCarrierDiv && d.archetype != null && d.archetype != DivisionArchetype.SERVICE_GROUP;
+            float exX = 1f;
+            float exP = 1f;
+            if (exchangeSurface) {
+                exX = BattlefieldFirepowerEvaluator.evaluateMarginalExchange(engine, d, e, myGroup, false);
+                exP = BattlefieldFirepowerEvaluator.MARGINAL_EXCHANGE_OUT[1];
+            }
+            float exV = exchangeSurface ? BattlefieldFirepowerEvaluator.computeExchangeViability(exX, exP) : 1f;
             if (e == previous && !targetOverkilled) {
                 if (dist <= 2500f * rScale) {
                     score += 320f;
@@ -2965,7 +2975,7 @@ public class OtcBattlePlanner {
                     score -= Math.min(520f, slewSec * 44f);
                 }
             }
-            if (e == primary) score += (dist <= 2400f * rScale) ? 720f : 460f;
+            if (e == primary) score += ((dist <= 2400f * rScale) ? 720f : 460f) * exV;
             if (e.archetype == DivisionArchetype.SERVICE_GROUP || threatW <= 0.55f) score -= 480f;
             // Prevent transient "Independent Contact 1..7" straggler clusters from constantly hijacking combat
             // divisions while organized enemy combat divisions remain active on the field (unless point-blank <= 950u).
@@ -2978,7 +2988,8 @@ public class OtcBattlePlanner {
 
             if (myGroup.hasEnemyCenterOfGravity && visibleEnemies.size() >= 2) {
                 float distToCog = DivisionUiWidgets.distance(ePos, myGroup.enemyCenterOfGravity) / rScale;
-                score += Math.max(-340f, 180f - distToCog * 0.14f);
+                float cogPull = Math.max(-340f, 180f - distToCog * 0.14f);
+                score += (cogPull > 0f) ? cogPull * exV : cogPull;
             }
             float reliefBonusSum = 0f;
             float friendRefMass = Math.max(22f, myGroup.totalFriendlyStrength * 0.15f);
@@ -2999,7 +3010,7 @@ public class OtcBattlePlanner {
                     }
                 }
             }
-            score += Math.min(460f, reliefBonusSum);
+            score += Math.min(460f, reliefBonusSum) * exV;
             if (d.consentedWingSide != 0 && visibleEnemies.size() >= 2) {
                 float latSide = Math.signum(ePos.x - myGroup.fleetCentroid.x);
                 if (latSide == d.consentedWingSide) {
@@ -3047,7 +3058,7 @@ public class OtcBattlePlanner {
             if ((d.getLiveTsfPower() >= 20f || isCarrierDiv) && visFp < 18f && e != primary && anyOtherUnderCap) {
                 score -= 560f;
             } else if (d.getLiveTsfPower() >= 32f && visFp >= 28f) {
-                score += Math.min(280f, visFp * 3.5f);
+                score += Math.min(280f, visFp * 3.5f) * exV;
             }
             if (isCarrierDiv) {
                 score += DivisionCommanderAI.computeVoidstrikeTargetBiasAdjustment(
@@ -3073,6 +3084,11 @@ public class OtcBattlePlanner {
                 if (eLat * myGroup.crushedWingSide > 120f) {
                     score += 175f;
                 }
+            }
+
+            if (exchangeSurface) {
+                score += BattlefieldFirepowerEvaluator.computeExchangeScoreTerm(exX, exP);
+                score -= 340f * BattlefieldFirepowerEvaluator.clampVal((1f - exP) / 0.6f, 0f, 1f);
             }
 
             boolean skipCarrierOverkill = isCarrierDiv
@@ -3243,7 +3259,12 @@ public class OtcBattlePlanner {
             if (!flankMission && !crushedOrWolfpackStrike) centralExtraFlankers++;
 
             DivisionState target = allocation.get(d);
-            if (target == null) target = primary;
+            // Spec 01 C2-INV-36: with no allocation, default onto the primary threat only if this division can trade
+            // with it (X x p >= 0.35).
+            if (target == null && primary != null && primary.isCombatEffective()
+                    && exchangeTimesCatch(engine, d, primary, myGroup) >= 0.35f) {
+                target = primary;
+            }
             // Keep existing flank target sticky unless it is no longer combat-effective, is overkilled while
             // another target was allocated by distributeFire, is a light frigate/phase pack while primary is a
             // heavier combat division, or a new target is >900u closer
@@ -3253,16 +3274,12 @@ public class OtcBattlePlanner {
                     && OtcAI.isDivisionVisibleToSide(engine, myGroup.side, d.otcOrder.targetEnemy)) {
                 DivisionState prevTarget = d.otcOrder.targetEnemy;
                 boolean prevOverkilled = prevTarget.isOverkilled && target != null && target != prevTarget && !target.isOverkilled;
-                boolean prevIsLightSkirmisher = prevTarget.archetype == DivisionArchetype.FRIGATE_DIVISION
-                        || prevTarget.archetype == DivisionArchetype.MISSILE_FRIGATE_DIVISION
-                        || prevTarget.archetype == DivisionArchetype.PHASE_DIVISION;
-                boolean betterHeavyTargetAvailable = prevIsLightSkirmisher
-                        && primary != null && primary != prevTarget && primary.isCombatEffective()
-                        && primary.archetype != DivisionArchetype.FRIGATE_DIVISION
-                        && primary.archetype != DivisionArchetype.MISSILE_FRIGATE_DIVISION
-                        && primary.archetype != DivisionArchetype.PHASE_DIVISION;
+                // Spec 01 C2-INV-36: concentrate a flanker onto the primary threat whenever its exchange there is viable
+                // (X x p >= 0.35); never into a ruinous fight (replaces the hull-class redirect).
+                boolean betterPrimaryTrade = primary != null && primary != prevTarget && primary.isCombatEffective()
+                        && exchangeTimesCatch(engine, d, primary, myGroup) >= BattlefieldFirepowerEvaluator.EXCHANGE_VIABLE_XP;
                 if (!prevOverkilled
-                        && !betterHeavyTargetAvailable) {
+                        && !betterPrimaryTrade) {
                     float rScaleSticky = CombatPhysicsProfile.getWeaponRangeScale(engine);
                     Vector2f prevVisPos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, prevTarget);
                     Vector2f newVisPos = (target != null) ? OtcAI.getVisibleCentroidForSide(engine, myGroup.side, target) : null;
@@ -3301,30 +3318,29 @@ public class OtcBattlePlanner {
             if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, candTargetPos) >= 0.45f) {
                 continue;
             }
-            // Skip wide FLANK doubling when a Frigate pack (< 0.68) or solo division (< 0.58) faces an unengaged
-            // heavier line before our main body joins battle, while allowing Cruiser/Destroyer wings (>= 0.36) to envelop.
-            boolean isFragileFrigateFlanker = d.archetype != null && d.archetype.isFrigateArchetype();
+            // Skip wide FLANK doubling when a solo division (< 0.58) or a wing (< 0.36) faces an unengaged stronger
+            // force before our main body joins battle.
             if (target.engagementLevel < 0.22f
                     && BattlefieldFirepowerEvaluator.evaluateTsfEngagementRatio(engine, d, target, myGroup)
-                    < (isFragileFrigateFlanker ? 0.68f : (active.size() <= 1 ? 0.58f : 0.36f))) {
+                    < (active.size() <= 1 ? 0.58f : 0.36f)) {
+                continue;
+            }
+            // Spec 01 C2-INV-36: doubling needs this division's own exchange against the target (X x p >= 0.35)
+            // unless the target is collapsing (replaces the frigate-only 0.68 gate).
+            boolean doublingTargetCollapsing = target.avgFluxLevel >= 0.62f || target.avgHullLevel < 0.52f;
+            if (!doublingTargetCollapsing && exchangeTimesCatch(engine, d, target, myGroup) < 0.35f) {
                 continue;
             }
             // Avoid wide-arc FLANK ("Doubling") orders against fast enemy Frigate/Phase skirmisher packs that are
             // themselves flanking (which causes two frigate divisions to circle each other in a wide-arc carousel);
             // let distributeFire's ENGAGE_ASSIGNED order stand so our fast divisions close directly into gun range!
-            boolean targetIsFastLightFlanker = (target.archetype == DivisionArchetype.FRIGATE_DIVISION
-                    || target.archetype == DivisionArchetype.MISSILE_FRIGATE_DIVISION
-                    || target.archetype == DivisionArchetype.PHASE_DIVISION)
-                    && (target.currentIntent == DivisionIntentType.WORK_FLANK || !flankMission);
-            if (targetIsFastLightFlanker) {
-                if (primary != null && primary != target && primary.isCombatEffective()
-                        && primary.archetype != DivisionArchetype.FRIGATE_DIVISION
-                        && primary.archetype != DivisionArchetype.MISSILE_FRIGATE_DIVISION
-                        && primary.archetype != DivisionArchetype.PHASE_DIVISION) {
-                    target = primary;
-                } else {
-                    continue;
-                }
+            // Spec 01 C2-INV-36 (Time): a target that is itself flanking at no slower speed turns doubling into a
+            // wide-arc carousel; the ENGAGE_ASSIGNED order stands instead (no redirect onto the primary threat).
+            float doublingMySpd = Math.max(20f, d.weightedTimeSpeed > 1f ? d.weightedTimeSpeed : d.avgMaxSpeed);
+            float doublingTgtSpd = Math.max(20f, target.weightedTimeSpeed > 1f ? target.weightedTimeSpeed : target.avgMaxSpeed);
+            if (doublingTgtSpd >= doublingMySpd * 0.90f
+                    && (target.currentIntent == DivisionIntentType.WORK_FLANK || !flankMission)) {
+                continue;
             }
             // OTC Overkill cap on flankers: a low-threat auxiliary/flank pack (< 22 effective FP) needs at most 1 flanker
             // when primary threat is a different active enemy division, and primary/secondary divisions cap at 4/2 flankers
@@ -3575,6 +3591,13 @@ public class OtcBattlePlanner {
                 restackFlankEchelonIndicesByWeaponReach(flankers, target);
             }
         }
+    }
+
+    /** Spec 01 C2-INV-36: a surface division's marginal exchange times catch probability against {@code e}. */
+    static float exchangeTimesCatch(CombatEngineAPI engine, DivisionState d, DivisionState e, BattleGroupState myGroup) {
+        if (d == null || e == null) return 0f;
+        float x = BattlefieldFirepowerEvaluator.evaluateMarginalExchange(engine, d, e, myGroup, false);
+        return x * BattlefieldFirepowerEvaluator.MARGINAL_EXCHANGE_OUT[1];
     }
 
     private static void restackFlankEchelonIndicesByWeaponReach(List<DivisionState> flankers, DivisionState target) {

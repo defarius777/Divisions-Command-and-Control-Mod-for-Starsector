@@ -3046,6 +3046,166 @@ public class BattlefieldFirepowerEvaluator {
         return rawRatio * transitFactor * timeAdv * spawnGatePenalty;
     }
 
+    /** Spec 01 C2-INV-36 scratch from {@link #evaluateMarginalExchange}: [0] X, [1] catch p, [2] fixRatio, [3] bearing. */
+    public static final float[] MARGINAL_EXCHANGE_OUT = new float[4];
+
+    /**
+     * Spec 01 C2-INV-36: TSFC marginal exchange of {@code myDiv} alone against {@code enemyDiv}. TSF power already folds
+     * firepower, staying power and mobility ({@code sqrt(F x S) x T}), so the Lanchester exchange is the squared TSF
+     * ratio against the share of the enemy's fire that is free to bear on us. Friendly divisions already in contact with
+     * the enemy commit its fire elsewhere (Convergence); they lower its free fire on us but never add to our own mass,
+     * unlike {@link #evaluateTsfEngagementRatio}, which pools sibling TSF and so shows every division the clash's ratio.
+     * Time (speed ratio, catch probability) and Space (reach margin, closing exposure) refine it. 1 = parity.
+     */
+    public static float evaluateMarginalExchange(
+            CombatEngineAPI engine,
+            DivisionState myDiv,
+            DivisionState enemyDiv,
+            DivisionModel.BattleGroupState myGroup,
+            boolean strikeRun) {
+        float[] out = MARGINAL_EXCHANGE_OUT;
+        out[0] = 1f;
+        out[1] = 1f;
+        out[2] = 0f;
+        out[3] = 1f;
+        if (engine == null || myDiv == null || enemyDiv == null || myDiv.centroid == null || !enemyDiv.isCombatEffective()) {
+            return 1f;
+        }
+        if (!OtcAI.isDivisionVisibleToSide(engine, myDiv.side, enemyDiv)) return 1f;
+        Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, myDiv.side, enemyDiv);
+        if (ePos == null) return 1f;
+        float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+
+        // Firepower: the enemy's FoW-visible TSF and the share of its peak rose fire bearing on our bearing.
+        float eTsf = 0f;
+        float bearFp = 0f;
+        float peakFp = 0f;
+        float eReachTowardUs = 0f;
+        int eVisible = 0;
+        List<ShipAPI> eMembers = enemyDiv.members;
+        for (int i = 0, n = eMembers.size(); i < n; i++) {
+            ShipAPI es = eMembers.get(i);
+            if (es == null || !es.isAlive() || es.isHulk() || DivisionState.isShipUnable(es)) continue;
+            if (!OtcAI.isShipVisibleToSide(engine, myDiv.side, es)) continue;
+            eTsf += computeEffectiveShipCombatPower(es);
+            eVisible++;
+            ShipFirepowerRose rose = getShipRose(es);
+            if (rose != null) {
+                float dx = myDiv.centroid.x - es.getLocation().x;
+                float dy = myDiv.centroid.y - es.getLocation().y;
+                float relAng = normalizeAngle360(CombatPhysicsProfile.fastAtan2Deg(dy, dx) - rose.smoothedFacingDeg);
+                float reach = ShipFirepowerRose.sampleRangeArrayAtRelAngle(rose.generalRange, relAng);
+                if (reach > eReachTowardUs) eReachTowardUs = reach;
+                float bFp = ShipFirepowerRose.sampleArrayAtRelAngle(rose.shortDot, relAng)
+                        + ShipFirepowerRose.sampleArrayAtRelAngle(rose.alpha, relAng) * 0.35f;
+                bearFp += bFp;
+                peakFp += Math.max(bFp, Math.max(rose.peakSectorShortDot + rose.peakSectorAlpha * 0.35f, 1f));
+            }
+        }
+        float myTsf = Math.max(1.5f, myDiv.getLiveTsfPower()) * computeDamageTypeMatchupMultiplier(engine, myDiv, enemyDiv);
+        float mySpeed = Math.max(20f, myDiv.weightedTimeSpeed > 1f ? myDiv.weightedTimeSpeed : myDiv.avgMaxSpeed);
+        float eSpeed = Math.max(20f, enemyDiv.weightedTimeSpeed > 1f ? enemyDiv.weightedTimeSpeed : enemyDiv.avgMaxSpeed);
+        float speedRatio = mySpeed / eSpeed;
+        if (eTsf <= 0.5f) {
+            out[0] = 16f;
+            out[1] = clampVal(1.1f * speedRatio, 0.2f, 1f);
+            return 16f;
+        }
+        float bearing = (peakFp > 5f) ? clampVal(bearFp / peakFp, 0.30f, 1.0f) : 1.0f;
+
+        // Convergence: friendly TSF in contact commits the enemy's fire; our own contact is not part of that.
+        float fixTsf = resolveFriendlyContactTsfOn(engine, myGroup, enemyDiv, ePos, rScale)
+                - friendlyContactTsf(myDiv, enemyDiv, ePos, rScale);
+        float fixRatio = Math.max(0f, fixTsf) / eTsf;
+        float share = Math.max(0.25f, 1f / (1f + fixRatio));
+
+        float ratio = myTsf / eTsf;
+        float x = ratio * ratio / Math.max(0.08f, share * bearing);
+        if (strikeRun && eVisible > 2) {
+            x *= eVisible / 2f; // a run engages at most two of its hulls
+        }
+        // Time: the faster side chooses when to fight and when to leave.
+        x *= (float) Math.sqrt(clampVal(speedRatio, 0.6f, 1.6f));
+        // Space: out-reaching lets us fight from outside its reach; being out-reached costs closing exposure.
+        float myReach = Math.max(myDiv.spaceDominatedRadius, myDiv.avgEngageRange);
+        float eReach = Math.max(eReachTowardUs, Math.max(enemyDiv.spaceDominatedRadius, enemyDiv.avgEngageRange));
+        if (myReach > eReach + 60f && speedRatio >= 0.95f) {
+            x *= 1f + 1.5f * clampVal((myReach - eReach) / Math.max(300f, eReach), 0f, 0.5f);
+        } else if (eReach > myReach + 110f && enemyDiv.avgFluxLevel < 0.58f) {
+            float netClosingSpd = Math.max(35f, mySpeed - eSpeed * 0.30f);
+            float exposureSec = (eReach - myReach) / netClosingSpd;
+            x /= 1.0f + Math.min(0.75f, exposureSec * 0.085f);
+        }
+        x = clampVal(x, 0.0625f, 16f);
+        out[0] = x;
+        out[1] = clampVal(1.1f * speedRatio + 0.6f * Math.min(1f, fixRatio), 0.2f, 1f);
+        out[2] = fixRatio;
+        out[3] = bearing;
+        return x;
+    }
+
+    /**
+     * Spec 01 C2-INV-36: one friendly division's TSF fixing {@code enemyDiv}. Convergence is prospective: in contact and
+     * engaged counts in full, in contact and committed to it 0.75, in contact otherwise 0.5, and committed to it (its
+     * target or OTC order) while closing within 4500u 0.6, so a division joining a committed line sees the line's
+     * fixing effect before the lines meet.
+     */
+    static float friendlyContactTsf(DivisionState f, DivisionState enemyDiv, Vector2f ePos, float rScale) {
+        if (f == null || f.centroid == null || !f.isAbleCombatEffective()) return 0f;
+        if (f.currentIntent != null && f.currentIntent.isWithdrawalOrBreakout()) return 0f;
+        boolean committed = f.targetEnemyDivision == enemyDiv
+                || (f.otcOrder != null && f.otcOrder.targetEnemy == enemyDiv);
+        float reach = Math.max(1250f * rScale, Math.max(f.avgEngageRange, enemyDiv.avgEngageRange) * 1.15f);
+        float d = distance(f.centroid, ePos);
+        if (d > reach) {
+            return (committed && d <= 4500f * rScale) ? f.getLiveTsfPower() * 0.6f : 0f;
+        }
+        float w = (f.effectiveEngagementLevel >= 0.15f) ? 1.0f : (committed ? 0.75f : 0.5f);
+        return f.getLiveTsfPower() * w;
+    }
+
+    /** Spec 01 C2-INV-36: all friendly TSF in contact with {@code enemyDiv}, cached on it per evaluation tick. */
+    static float resolveFriendlyContactTsfOn(
+            CombatEngineAPI engine,
+            DivisionModel.BattleGroupState myGroup,
+            DivisionState enemyDiv,
+            Vector2f ePos,
+            float rScale) {
+        if (myGroup == null || myGroup.divisions == null) return 0f;
+        float now = engine.getTotalElapsedTime(false);
+        if (enemyDiv.fixTsfGroupRef == myGroup && Math.abs(now - enemyDiv.fixTsfEvalTime) < 0.20f) {
+            return enemyDiv.fixTsfTotal;
+        }
+        float sum = 0f;
+        for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+            sum += friendlyContactTsf(myGroup.divisions.get(i), enemyDiv, ePos, rScale);
+        }
+        enemyDiv.fixTsfTotal = sum;
+        enemyDiv.fixTsfEvalTime = now;
+        enemyDiv.fixTsfGroupRef = myGroup;
+        return sum;
+    }
+
+    /** Spec 01 C2-INV-36: exchange x catch probability at which a division can take a target on (viability). */
+    public static final float EXCHANGE_VIABLE_XP = 0.35f;
+
+    /**
+     * Spec 01 C2-INV-36: target-score term for a marginal exchange {@code x} with catch probability {@code p}. The
+     * exchange is a constraint, not an objective: a viable target ({@code x p >= 0.35}) scores 0 and concentration
+     * decides; below viability the term falls as {@code 260 x log2(x p / 0.35)} (floor -780). Rewarding better trades
+     * spread the fleet over the softest targets and lost Lanchester concentration in large battles.
+     */
+    public static float computeExchangeScoreTerm(float x, float p) {
+        float xp = x * p;
+        if (xp >= EXCHANGE_VIABLE_XP) return 0f;
+        return 260f * (float) (Math.log(Math.max(0.125f, xp / EXCHANGE_VIABLE_XP)) / Math.log(2.0));
+    }
+
+    /** Spec 01 C2-INV-36: share of a concentration bonus a division earns on a target: full once viable. */
+    public static float computeExchangeViability(float x, float p) {
+        return clampVal(x * p / EXCHANGE_VIABLE_XP, 0.12f, 1f);
+    }
+
     /**
      * Updates awareness of the enemy's North/South-Center Reinforcement Corridor from {@code getReservesCopy()}.
      * In standard (non-pursuit) battles, enemy reinforcements burn in at 600 su/s along {@code x in [-2250, +2250]}

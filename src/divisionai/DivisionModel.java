@@ -961,6 +961,19 @@ public class DivisionModel {
         public float frontageHeldRadius = 0f;
         public float frontageHeldTime = -100f;
         public float frontageDriftSince = -1f;
+        // Spec 01 C2-INV-36: TSFC marginal exchange. On an enemy division (as seen by its opponents): friendly TSF in
+        // contact with it, cached per evaluation tick.
+        public float fixTsfEvalTime = -100f;
+        public float fixTsfTotal = 0f;
+        public Object fixTsfGroupRef = null;
+        // On a striking division: the current run's exchange, its quiet-side approach bearing and contact clock.
+        public float strikeRunExchange = 0f;
+        public String strikeQuietSideTargetId = null;
+        public float strikeQuietSideBearingDeg = 0f;
+        public float strikeQuietSideTime = -100f;
+        public float strikeRunContactSince = -1f;
+        /** Marginal exchange X x catch probability p against the division's resolved target (1 = parity). */
+        public float lastTargetExchange = 1f;
         /** True while a peer or friendly obstacle shares this division's target (frontage is actually negotiated). */
         public boolean frontageContested = false;
 
@@ -1644,6 +1657,12 @@ public class DivisionModel {
         public int frontageExtensions = 0;
         public int frontageSaturations = 0;
         public float frontageLdSum = 0f;
+        // Spec 01 C2-INV-36: marginal-exchange telemetry (BATTLE SUMMARY exchange=[...])
+        public int exchangePickSamples = 0;
+        public int exchangeBadPickSamples = 0;
+        public int strikeRunsLaunched = 0;
+        public int strikeRunsByExchange = 0;
+        public int bearingHolds = 0;
         public int frontageLdSamples = 0;
         public float frontageLastSampleTime = -100f;
 

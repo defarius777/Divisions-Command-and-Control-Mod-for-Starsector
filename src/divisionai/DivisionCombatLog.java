@@ -186,6 +186,29 @@ public class DivisionCombatLog {
     }
 
     /** Spec 01 C2-INV-16: one event line per captain's survival break-off. */
+    /** Spec 01 C2-INV-36: a captain keeps out of an enemy warship's reach where the ship exchange is ruinous. */
+    public static void logCaptainBearingHold(
+            DivisionState div,
+            ShipAPI ship,
+            ShipAPI threat,
+            float now,
+            float exchange,
+            float reach) {
+        if (div == null || ship == null || threat == null) return;
+        String hullName = (ship.getHullSpec() != null && ship.getHullSpec().getHullName() != null)
+                ? ship.getHullSpec().getHullName()
+                : ship.getName();
+        String threatHull = (threat.getHullSpec() != null && threat.getHullSpec().getHullName() != null)
+                ? threat.getHullSpec().getHullName()
+                : threat.getName();
+        String sideTag = (div.side == 0)
+                ? (ship.isAlly() ? "Allied" : "Friendly")
+                : "Enemy";
+        emitLogLine(now, String.format(java.util.Locale.ROOT,
+                "[C2] [%s] (%s) Captain of %s (%s) keeps out of the reach of %s (%s): exchange %.2fx inside %.0fu.",
+                div.getTelemetryTag(), sideTag, ship.getName(), hullName, threat.getName(), threatHull, exchange, reach));
+    }
+
     public static void logCaptainBreakOff(
             DivisionState div,
             ShipAPI ship,

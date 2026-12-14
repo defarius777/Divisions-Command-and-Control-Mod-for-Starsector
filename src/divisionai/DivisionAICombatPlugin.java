@@ -1956,11 +1956,22 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         // Spec 01 C2-INV-35: player-side frontage (L:D around the enemy, line extensions, saturations) vs enemy L:D
         int frontExt = 0;
         int frontSat = 0;
+        // Spec 01 C2-INV-36: player-side marginal-exchange telemetry
+        int exPicks = 0;
+        int exBad = 0;
+        int exRuns = 0;
+        int exRunsX = 0;
+        int exHolds = 0;
         for (int g = 0; g < 2; g++) {
             BattleGroupState bg = (g == 0) ? playerGroup : alliedAiGroup;
             if (bg == null) continue;
             frontExt += bg.frontageExtensions;
             frontSat += bg.frontageSaturations;
+            exPicks += bg.exchangePickSamples;
+            exBad += bg.exchangeBadPickSamples;
+            exRuns += bg.strikeRunsLaunched;
+            exRunsX += bg.strikeRunsByExchange;
+            exHolds += bg.bearingHolds;
         }
         float playerLd = (playerGroup != null && playerGroup.frontageLdSamples > 0)
                 ? playerGroup.frontageLdSum / playerGroup.frontageLdSamples : 0f;
@@ -1973,8 +1984,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         return String.format(
                 java.util.Locale.ROOT,
                 " | spec=[vetoes=%d, rapidFlips=%d] | frontage=[L:D=%.1f, ext=%d, sat=%d, enemyL:D=%.1f]"
+                        + " | exchange=[badPicks=%.0f%%, strikeRuns=%d, byExchange=%d, bearingHolds=%d]"
                         + " | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
-                vetoes, rapidFlips, playerLd, frontExt, frontSat, enemyLd, avg60HzMs, maxFrameMs, peakEng, musicTrig);
+                vetoes, rapidFlips, playerLd, frontExt, frontSat, enemyLd,
+                (exPicks > 0) ? (100f * exBad / exPicks) : 0f, exRuns, exRunsX, exHolds,
+                avg60HzMs, maxFrameMs, peakEng, musicTrig);
     }
 
     public static void logBattleSummaryWithCache(
