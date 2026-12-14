@@ -5,7 +5,6 @@ import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.CustomUIPanelPlugin;
 import com.fs.starfarer.api.characters.PersonAPI;
-import com.fs.starfarer.api.combat.ShipVariantAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
 import com.fs.starfarer.api.impl.campaign.DModManager;
@@ -42,9 +41,6 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import java.awt.Color;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -189,17 +185,14 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     private long lastDivClickTimeMs = 0L;
 
     private LabelAPI dragFloatingLabel = null;
-    private final Map<String, CachedShipPreview> shipPreviewCache = new LinkedHashMap<>();
+    private final FleetMemberPreviewRenderer shipPreviewRenderer = new FleetMemberPreviewRenderer();
     private final Map<String, SpriteAPI> portraitSpriteCache = new LinkedHashMap<>();
     private SpriteAPI cachedGoldStarSprite = null;
     private SpriteAPI cachedSilverStarSprite = null;
-    private CachedShipPreview dragGhostPreview = null;
     private int frameVisibleTilesRendered = 0;
     private int frameCulledTilesSkipped = 0;
     private int frameVisibleCardsRendered = 0;
     private int frameCulledCardsSkipped = 0;
-    private int totalPreviewsCreated = 0;
-    private int totalPreviewsAdvanced = 0;
 
     final CustomUIPanelPlugin subPanelPlugin = new BaseCustomUIPanelPlugin() {
         @Override
@@ -379,20 +372,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     }
 
     private void advanceActiveShipPreviews(float amount) {
-        if (!NativeFleetMemberPreviewBridge.available) return;
-        float dt = Float.isFinite(amount) ? Math.max(0f, amount) : 0f;
-        for (CachedShipPreview entry : shipPreviewCache.values()) {
-            if (entry != null && entry.previewInstance != null) {
-                if (NativeFleetMemberPreviewBridge.safeAdvance(entry.previewInstance, dt)) {
-                    totalPreviewsAdvanced++;
-                }
-            }
-        }
-        if (dragGhostPreview != null && dragGhostPreview.previewInstance != null) {
-            if (NativeFleetMemberPreviewBridge.safeAdvance(dragGhostPreview.previewInstance, dt)) {
-                totalPreviewsAdvanced++;
-            }
-        }
+        shipPreviewRenderer.advanceAll(amount);
     }
 
 
@@ -1688,210 +1668,26 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         }
     }
 
-    private static final Color SHIP_PREVIEW_TINT_NORMAL = Color.WHITE;
-    private static final Color SHIP_PREVIEW_TINT_DISABLED = new Color(125, 125, 125, 255);
-
-    private static final class CachedShipPreview {
-        final String memberId;
-        Object previewInstance;
-        int stateSignature;
-
-        CachedShipPreview(String memberId, Object previewInstance, int stateSignature) {
-            this.memberId = memberId;
-            this.previewInstance = previewInstance;
-            this.stateSignature = stateSignature;
-        }
-    }
-
-    private static final class NativeFleetMemberPreviewBridge {
-        private static volatile boolean initialized = false;
-        private static volatile boolean available = false;
-        private static Class<?> fleetMemberClass;
-        private static Class<?> previewClass;
-        private static MethodHandle ctorHandle;
-        private static MethodHandle getStatusHandle;
-        private static MethodHandle updateWithStatusHandle;
-        private static MethodHandle setScissorHandle;
-        private static MethodHandle setScaleDownMagHandle;
-        private static MethodHandle setShowDestroyedFightersHandle;
-        private static MethodHandle makeLookDisabledHandle;
-        private static MethodHandle advanceHandle;
-        private static MethodHandle renderHandle;
-        private static MethodHandle cleanupHandle;
-
-        static boolean ensureInitialized(ClassLoader cl) {
-            if (initialized) return available;
-            synchronized (NativeFleetMemberPreviewBridge.class) {
-                if (initialized) return available;
-                try {
-                    ClassLoader effCl = (cl != null) ? cl : DivisionEditorDialog.class.getClassLoader();
-                    Class<?> fmCls = Class.forName("com.fs.starfarer.campaign.fleet.FleetMember", false, effCl);
-                    Class<?> fmsCls = Class.forName("com.fs.starfarer.campaign.fleet.FleetMemberStatus", false, effCl);
-                    Class<?> prvCls = ObfuscatedBytecodeBridge.resolveFleetMemberShipPreviewClass(effCl);
-                    MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-
-                    MethodHandle ctor = lookup.findConstructor(prvCls, MethodType.methodType(void.class, fmCls))
-                            .asType(MethodType.methodType(Object.class, Object.class));
-                    MethodHandle getSt = lookup.findVirtual(fmCls, "getStatus", MethodType.methodType(fmsCls))
-                            .asType(MethodType.methodType(Object.class, Object.class));
-                    MethodHandle updSt = lookup.findVirtual(prvCls, "updateWithStatus", MethodType.methodType(void.class, fmCls, fmsCls))
-                            .asType(MethodType.methodType(void.class, Object.class, Object.class, Object.class));
-                    MethodHandle setSc = lookup.findVirtual(prvCls, "setScissor", MethodType.methodType(void.class, boolean.class))
-                            .asType(MethodType.methodType(void.class, Object.class, boolean.class));
-                    MethodHandle setMag = lookup.findVirtual(prvCls, "setScaleDownSmallerShipsMagnitude", MethodType.methodType(void.class, float.class))
-                            .asType(MethodType.methodType(void.class, Object.class, float.class));
-                    MethodHandle setShowFtr = lookup.findVirtual(prvCls, "setShowDestroyedFighters", MethodType.methodType(void.class, boolean.class))
-                            .asType(MethodType.methodType(void.class, Object.class, boolean.class));
-                    MethodHandle mkDis = lookup.findVirtual(prvCls, "makeLookDisabled", MethodType.methodType(void.class))
-                            .asType(MethodType.methodType(void.class, Object.class));
-                    MethodHandle adv = lookup.findVirtual(prvCls, "advance", MethodType.methodType(void.class, float.class))
-                            .asType(MethodType.methodType(void.class, Object.class, float.class));
-                    MethodHandle rnd = lookup.findVirtual(
-                                    prvCls,
-                                    "render",
-                                    MethodType.methodType(
-                                            void.class,
-                                            float.class,
-                                            float.class,
-                                            float.class,
-                                            float.class,
-                                            float.class,
-                                            Color.class,
-                                            boolean.class))
-                            .asType(MethodType.methodType(
-                                    void.class,
-                                    Object.class,
-                                    float.class,
-                                    float.class,
-                                    float.class,
-                                    float.class,
-                                    float.class,
-                                    Color.class,
-                                    boolean.class));
-                    MethodHandle cln = lookup.findVirtual(prvCls, "cleanup", MethodType.methodType(void.class))
-                            .asType(MethodType.methodType(void.class, Object.class));
-
-                    fleetMemberClass = fmCls;
-                    previewClass = prvCls;
-                    ctorHandle = ctor;
-                    getStatusHandle = getSt;
-                    updateWithStatusHandle = updSt;
-                    setScissorHandle = setSc;
-                    setScaleDownMagHandle = setMag;
-                    setShowDestroyedFightersHandle = setShowFtr;
-                    makeLookDisabledHandle = mkDis;
-                    advanceHandle = adv;
-                    renderHandle = rnd;
-                    cleanupHandle = cln;
-                    available = true;
-                } catch (Throwable ignored) {
-                    available = false;
-                } finally {
-                    initialized = true;
-                }
-            }
-            return available;
-        }
-
-        static Object createConfiguredPreview(FleetMemberAPI member, boolean disabledLook) throws Throwable {
-            Object preview = ctorHandle.invokeExact((Object) member);
-            setScissorHandle.invokeExact(preview, false);
-            setScaleDownMagHandle.invokeExact(preview, 0.35f);
-            Object status = getStatusHandle.invokeExact((Object) member);
-            if (status != null) {
-                updateWithStatusHandle.invokeExact(preview, (Object) member, status);
-            }
-            if (disabledLook) {
-                setShowDestroyedFightersHandle.invokeExact(preview, true);
-                makeLookDisabledHandle.invokeExact(preview);
-            }
-            // Register with CombatEngine.doNotCleanupThisFrame immediately so CampaignState.cleanUpShipsInHolo()
-            // never destroys this preview's Ship[] and OpenGL display list between frames.
-            safeAdvance(preview, 0f);
-            return preview;
-        }
-
-        static boolean safeAdvance(Object previewInstance, float amount) {
-            if (previewInstance == null || advanceHandle == null) return false;
-            try {
-                advanceHandle.invokeExact(previewInstance, amount);
-                return true;
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-
-        static void safeCleanup(Object previewInstance) {
-            if (previewInstance == null || cleanupHandle == null) return;
-            try {
-                cleanupHandle.invokeExact(previewInstance);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
     /**
      * Test hook for {@code UITestHarness} / {@code StarsectorUISimulator} verifying that the native
-     * {@code FleetMember} ship preview class and all 10 unobfuscated {@link MethodHandle}s (including
-     * {@code advance(float)} to keep cached {@code Ship[]} + display lists alive across
+     * {@code FleetMember} ship preview class and all 10 unobfuscated {@link java.lang.invoke.MethodHandle}s
+     * (including {@code advance(float)} to keep cached {@code Ship[]} + display lists alive across
      * {@code CombatEngine.cleanUpShipsInHolo()}) bind cleanly against the active obfuscated
      * {@code starfarer_obf.jar} without requiring an OpenGL context.
      */
     public static boolean verifyNativeShipPreviewBridgeForTests(ClassLoader cl) {
-        return NativeFleetMemberPreviewBridge.ensureInitialized(cl)
-                && NativeFleetMemberPreviewBridge.previewClass != null
-                && NativeFleetMemberPreviewBridge.advanceHandle != null
-                && NativeFleetMemberPreviewBridge.renderHandle != null
-                && NativeFleetMemberPreviewBridge.updateWithStatusHandle != null
-                && NativeFleetMemberPreviewBridge.cleanupHandle != null;
+        return FleetMemberPreviewRenderer.verifyNativeShipPreviewBridgeForTests(cl);
     }
 
     private void clearShipPreviewCache() {
-        for (CachedShipPreview entry : shipPreviewCache.values()) {
-            if (entry != null) {
-                NativeFleetMemberPreviewBridge.safeCleanup(entry.previewInstance);
-            }
-        }
-        shipPreviewCache.clear();
+        shipPreviewRenderer.cleanupAll();
         portraitSpriteCache.clear();
         cachedGoldStarSprite = null;
         cachedSilverStarSprite = null;
-        if (dragGhostPreview != null) {
-            NativeFleetMemberPreviewBridge.safeCleanup(dragGhostPreview.previewInstance);
-            dragGhostPreview = null;
-        }
     }
 
     private static int computeMemberVisualSignature(FleetMemberAPI member, boolean disabledLook) {
-        int h = disabledLook ? 1231 : 1237;
-        if (member.getHullId() != null) {
-            h = 31 * h + member.getHullId().hashCode();
-        }
-        if (member.getStatus() != null) {
-            h = 31 * h + Math.round(member.getStatus().getHullFraction() * 20f);
-        }
-        ShipVariantAPI v = member.getVariant();
-        if (v != null) {
-            try {
-                Collection<String> slots = v.getFittedWeaponSlots();
-                if (slots != null) {
-                    for (String s : slots) {
-                        if (s == null) continue;
-                        h = 31 * h + s.hashCode();
-                        String wId = v.getWeaponId(s);
-                        if (wId != null) h = 31 * h + wId.hashCode();
-                    }
-                }
-                Collection<String> mods = v.getHullMods();
-                if (mods != null) {
-                    for (String mod : mods) {
-                        if (mod != null) h = 31 * h + mod.hashCode();
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return h;
+        return FleetMemberPreviewRenderer.computeMemberVisualSignature(member, disabledLook);
     }
 
     private static int countMemberDMods(FleetMemberAPI member) {
@@ -1914,12 +1710,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     }
 
     private static boolean safeCanBeDeployed(FleetMemberAPI member) {
-        if (member == null) return false;
-        try {
-            return member.canBeDeployedForCombat();
-        } catch (Throwable ignored) {
-            return true;
-        }
+        return FleetMemberPreviewRenderer.safeCanBeDeployed(member);
     }
 
     private static void renderFleetMemberStatusOverlays(
@@ -2056,12 +1847,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             float maxW,
             float maxH,
             float alpha) {
-        if (member == null) return;
-        if (tryRenderNativeShipPreview(
-                member, memberKey, disabledLook, visualSignature, centerX, centerY, maxW, maxH, alpha)) {
-            return;
-        }
-        renderFallbackHullSprite(member, disabledLook, centerX, centerY, maxW, maxH, alpha);
+        shipPreviewRenderer.renderMemberPreview(
+                member, memberKey, disabledLook, visualSignature, centerX, centerY, maxW, maxH, alpha);
     }
 
     private void renderDragGhostShipSprite(
@@ -2071,131 +1858,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             float maxW,
             float maxH,
             float alpha) {
-        if (member == null) return;
-        boolean disabledLook = member.isMothballed() || !safeCanBeDeployed(member);
-        try {
-            ClassLoader cl = member.getClass().getClassLoader();
-            if (NativeFleetMemberPreviewBridge.ensureInitialized(cl)
-                    && NativeFleetMemberPreviewBridge.fleetMemberClass.isInstance(member)) {
-                String mId = member.getId() != null ? member.getId() : "";
-                if (dragGhostPreview == null
-                        || !mId.equals(dragGhostPreview.memberId)
-                        || dragGhostPreview.previewInstance == null) {
-                    int sig = computeMemberVisualSignature(member, disabledLook);
-                    if (dragGhostPreview != null) {
-                        NativeFleetMemberPreviewBridge.safeCleanup(dragGhostPreview.previewInstance);
-                    }
-                    Object prv = NativeFleetMemberPreviewBridge.createConfiguredPreview(member, disabledLook);
-                    dragGhostPreview = new CachedShipPreview(mId, prv, sig);
-                    totalPreviewsCreated++;
-                }
-                Color tint = disabledLook ? SHIP_PREVIEW_TINT_DISABLED : SHIP_PREVIEW_TINT_NORMAL;
-                NativeFleetMemberPreviewBridge.renderHandle.invokeExact(
-                        dragGhostPreview.previewInstance,
-                        centerX - maxW * 0.5f,
-                        centerY - maxH * 0.5f,
-                        maxW,
-                        maxH,
-                        Math.max(0f, Math.min(1f, alpha)),
-                        tint,
-                        false);
-                return;
-            }
-        } catch (Throwable ignored) {
-        }
-        renderFallbackHullSprite(member, disabledLook, centerX, centerY, maxW, maxH, alpha);
-    }
-
-    private boolean tryRenderNativeShipPreview(
-            FleetMemberAPI member,
-            String memberKey,
-            boolean disabledLook,
-            int visualSignature,
-            float centerX,
-            float centerY,
-            float maxW,
-            float maxH,
-            float alpha) {
-        if (maxW <= 2f || maxH <= 2f || alpha <= 0.001f) return true;
-        try {
-            ClassLoader cl = member.getClass().getClassLoader();
-            if (!NativeFleetMemberPreviewBridge.ensureInitialized(cl)
-                    || !NativeFleetMemberPreviewBridge.fleetMemberClass.isInstance(member)) {
-                return false;
-            }
-            CachedShipPreview cached = shipPreviewCache.get(memberKey);
-            if (cached == null || cached.previewInstance == null || cached.stateSignature != visualSignature) {
-                if (cached != null) {
-                    NativeFleetMemberPreviewBridge.safeCleanup(cached.previewInstance);
-                }
-                Object prv = NativeFleetMemberPreviewBridge.createConfiguredPreview(member, disabledLook);
-                cached = new CachedShipPreview(memberKey, prv, visualSignature);
-                shipPreviewCache.put(memberKey, cached);
-                totalPreviewsCreated++;
-            }
-            Color tint = disabledLook ? SHIP_PREVIEW_TINT_DISABLED : SHIP_PREVIEW_TINT_NORMAL;
-            NativeFleetMemberPreviewBridge.renderHandle.invokeExact(
-                    cached.previewInstance,
-                    centerX - maxW * 0.5f,
-                    centerY - maxH * 0.5f,
-                    maxW,
-                    maxH,
-                    Math.max(0f, Math.min(1f, alpha)),
-                    tint,
-                    false);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static void renderFallbackHullSprite(
-            FleetMemberAPI member,
-            boolean disabledLook,
-            float centerX,
-            float centerY,
-            float maxW,
-            float maxH,
-            float alpha) {
-        if (member == null || member.getHullSpec() == null) return;
-        String spriteName = member.getHullSpec().getSpriteName();
-        if (spriteName == null || spriteName.isEmpty()) return;
-
-        try {
-            SpriteAPI sprite = Global.getSettings().getSprite(spriteName);
-            if (sprite == null) return;
-
-            float origW = sprite.getWidth();
-            float origH = sprite.getHeight();
-            if (origW <= 0f || origH <= 0f) return;
-            float origCx = sprite.getCenterX();
-            float origCy = sprite.getCenterY();
-
-            float scale = Math.min(maxW / origW, maxH / origH);
-            scale = Math.min(scale, 0.85f);
-            float drawW = origW * scale;
-            float drawH = origH * scale;
-
-            Color oldColor = sprite.getColor();
-            float oldAlpha = sprite.getAlphaMult();
-            float oldAngle = sprite.getAngle();
-
-            sprite.setSize(drawW, drawH);
-            sprite.setCenter(drawW * 0.5f, drawH * 0.5f);
-            sprite.setAngle(0f);
-            sprite.setColor(disabledLook ? SHIP_PREVIEW_TINT_DISABLED : SHIP_PREVIEW_TINT_NORMAL);
-            sprite.setAlphaMult(Math.max(0f, Math.min(1f, alpha)));
-            sprite.renderAtCenter(centerX, centerY);
-
-            sprite.setSize(origW, origH);
-            sprite.setCenter(origCx, origCy);
-            sprite.setAngle(oldAngle);
-            sprite.setAlphaMult(oldAlpha);
-            if (oldColor != null) {
-                sprite.setColor(oldColor);
-            }
-        } catch (Throwable ignored) {
-        }
+        shipPreviewRenderer.renderTransientGhostPreview(member, centerX, centerY, maxW, maxH, alpha);
     }
 
 
@@ -2907,14 +2570,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
      */
     public static boolean isRectIntersectingViewport(PositionAPI itemPos, UIComponentAPI clipContainer) {
         if (itemPos == null) return false;
-        float ix = itemPos.getX();
-        float iy = itemPos.getY();
-        float iw = itemPos.getWidth();
-        float ih = itemPos.getHeight();
-        final float pad = 4f;
-
+        PositionAPI clipPos = null;
         if (clipContainer != null) {
-            PositionAPI clipPos = null;
             if (clipContainer instanceof TooltipMakerAPI) {
                 ScrollPanelAPI scroller = ((TooltipMakerAPI) clipContainer).getExternalScroller();
                 if (scroller != null && scroller.getPosition() != null) {
@@ -2924,28 +2581,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             if (clipPos == null) {
                 clipPos = clipContainer.getPosition();
             }
-            if (clipPos != null && clipPos.getWidth() > 0f && clipPos.getHeight() > 0f) {
-                float cx = clipPos.getX();
-                float cy = clipPos.getY();
-                float cw = clipPos.getWidth();
-                float ch = clipPos.getHeight();
-                if (ix + iw < cx - pad || ix > cx + cw + pad || iy + ih < cy - pad || iy > cy + ch + pad) {
-                    return false;
-                }
-            }
         }
-
-        try {
-            float screenW = Global.getSettings().getScreenWidth();
-            float screenH = Global.getSettings().getScreenHeight();
-            if (screenW > 0f && screenH > 0f) {
-                if (ix + iw < -pad || ix > screenW + pad || iy + ih < -pad || iy > screenH + pad) {
-                    return false;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return true;
+        return FleetMemberPreviewRenderer.isRectIntersectingBounds(itemPos, clipPos, 4f);
     }
 
     private static void setLabelsOpacity(LabelAPI[] labels, float opacity) {
@@ -2990,15 +2627,15 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     }
 
     public int getShipPreviewCacheSizeForTests() {
-        return shipPreviewCache.size();
+        return shipPreviewRenderer.getCacheSize();
     }
 
     public int getTotalPreviewsCreatedForTests() {
-        return totalPreviewsCreated;
+        return shipPreviewRenderer.getTotalPreviewsCreated();
     }
 
     public int getTotalPreviewsAdvancedForTests() {
-        return totalPreviewsAdvanced;
+        return shipPreviewRenderer.getTotalPreviewsAdvanced();
     }
 
     private static String truncateText(String s, int maxLen) {

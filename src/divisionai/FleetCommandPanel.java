@@ -339,6 +339,12 @@ public final class FleetCommandPanel {
                     if (prePosRef[0] != null) prePosRef[0].setSize(safeLabelBoxW, 14f).inTL(textLeftX, effTitleTopY);
                     cogPrefixLabel.setText(prefix);
                     float preW = CampaignFleetTooltipOrganizer.measureLineWidth(prefix, cogPrefixLabel);
+                    if (prefix.endsWith(" ")) {
+                        float trimmedW = CampaignFleetTooltipOrganizer.measureLineWidth(prefix.trim(), cogPrefixLabel);
+                        if (preW <= trimmedW + 0.5f) {
+                            preW = trimmedW + 5f;
+                        }
+                    }
                     float masterW = CampaignFleetTooltipOrganizer.measureLineWidth(masterWord, cogMasterLabel);
                     boolean wrapMasterLine = (preW + masterW + 6f > maxWrapW);
                     float masterX = wrapMasterLine ? textLeftX : (textLeftX + preW);

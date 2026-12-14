@@ -1317,6 +1317,29 @@ public final class CombatPhysicsProfile {
     }
 
     /**
+     * Zero-allocation per-frame snapshot of live combat warships (no fighters) for 10 Hz / 60 Hz TSFC window calculus.
+     * Call {@link #getSnapshotWarship(int)}, {@link #getSnapshotWarshipOwner(int)}, and {@link #isSnapshotWarshipHulk(int)}
+     * for {@code 0 <= idx < count}.
+     */
+    public static int snapshotActiveWarships(CombatEngineAPI engine) {
+        if (engine == null) return 0;
+        ensureFrameObstacleSnapshot(engine);
+        return obsCount;
+    }
+
+    public static ShipAPI getSnapshotWarship(int index) {
+        return (index >= 0 && index < obsCount) ? obsShips[index] : null;
+    }
+
+    public static int getSnapshotWarshipOwner(int index) {
+        return (index >= 0 && index < obsCount) ? obsOwners[index] : 100;
+    }
+
+    public static boolean isSnapshotWarshipHulk(int index) {
+        return index < 0 || index >= obsCount || obsIsHulk[index];
+    }
+
+    /**
      * Fast O(warships) flat-array nearest enemy warship lookup (avoids calling {@code engine.getShips()} or scanning fighters).
      */
     public static ShipAPI findNearestEnemyWarship(CombatEngineAPI engine, ShipAPI ship, float maxDist) {

@@ -1581,6 +1581,93 @@ public class OtcAI {
     private static final float[] SCRATCH_ROLE_ANVIL = new float[MAX_BZ_DIVS];
     private static final float[] SCRATCH_ROLE_RANGE = new float[MAX_BZ_DIVS];
     private static final float[] SCRATCH_ROLE_SPEED = new float[MAX_BZ_DIVS];
+    private static final float[] SCRATCH_RECON_U = new float[DivisionModel.OtcBattleZone.MAX_RECON_NODES];
+    private static final float[] SCRATCH_RECON_S = new float[DivisionModel.OtcBattleZone.MAX_RECON_NODES];
+    private static final float[] SCRATCH_RECON_PX = new float[DivisionModel.OtcBattleZone.MAX_RECON_NODES];
+    private static final float[] SCRATCH_RECON_PY = new float[DivisionModel.OtcBattleZone.MAX_RECON_NODES];
+    private static final float[] SCRATCH_RECON_RAD = new float[DivisionModel.OtcBattleZone.MAX_RECON_NODES];
+
+    /**
+     * Authoritative predicate determining whether {@code d} belongs to the fleet's Forward Recon / Screening Blanket
+     * ({@code VAN_RECON_SCREEN}).
+     * <p>
+     * Pre-contact: includes the ENTIRE blanket of scouting/screening light divisions (including {@code mainEffortDivision}
+     * in an all-frigate/destroyer scouting force!), while strictly excluding heavy line divisions (Battleships,
+     * Battlecruisers, Line Cruisers) on {@code CLOSE_ACTION} / {@code STANDOFF_ENGAGEMENT} whose {@code LineStation.VAN}
+     * is a battleline depth rank rather than a recon screen.
+     * In-contact: includes dedicated {@code SCREEN} / {@code TAKE_SCREENING_STATION} escorts and non-anvil light screens.
+     */
+    public static boolean isDivisionInForwardReconScreen(
+            DivisionState d,
+            BattleGroupState myGroup,
+            float now) {
+        if (d == null || !d.isCombatEffective() || d.centroid == null) return false;
+        if (d.archetype != null && (d.archetype.isCarrierArchetype()
+                || d.archetype == DivisionArchetype.SERVICE_GROUP)) {
+            return false;
+        }
+        if (myGroup != null && d == myGroup.reserveDivision && !myGroup.reserveCommitted) {
+            return false;
+        }
+        DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
+        if (dMis == DivisionMissionType.RESERVE || dMis == DivisionMissionType.CARRIER_STANDOFF) {
+            return false;
+        }
+        boolean isLightHull = d.archetype != null
+                && (d.archetype.isFrigateArchetype() || d.archetype.isPhaseArchetype());
+        boolean isDestroyer = d.archetype != null && d.archetype.isDestroyerArchetype();
+        boolean isHeavyLine = d.isDurableLineAnvil()
+                || (d.archetype != null && (d.archetype.isBattleshipArchetype()
+                        || d.archetype == DivisionArchetype.BATTLECRUISER_DIVISION
+                        || d.archetype == DivisionArchetype.CRUISER_DIVISION
+                        || d.archetype.isMissileArchetype()));
+
+        boolean preContact = (myGroup == null || !myGroup.mainBodyContactDeveloped);
+        if (preContact) {
+            if (dMis == DivisionMissionType.SCOUTING || dMis == DivisionMissionType.SCREEN) {
+                return true;
+            }
+            if (isLightHull) {
+                return true;
+            }
+            if (isDestroyer && (dMis == DivisionMissionType.ENVELOPMENT
+                    || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON
+                    || d.currentIntent == DivisionModel.DivisionIntentType.TAKE_AND_HOLD
+                    || d.currentIntent == DivisionModel.DivisionIntentType.TAKE_SCREENING_STATION)) {
+                return true;
+            }
+            // Never classify Battleships, Battlecruisers, or Line Cruisers on CLOSE_ACTION/STANDOFF as Recon Screen
+            if (isHeavyLine) {
+                return false;
+            }
+            return d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON;
+        }
+
+        // Post-contact: only dedicated screen escorts or active light screen divisions belong to FORWARD SCREEN
+        if (dMis == DivisionMissionType.SCREEN
+                || d.currentIntent == DivisionModel.DivisionIntentType.TAKE_SCREENING_STATION) {
+            return !isHeavyLine || dMis == DivisionMissionType.SCREEN;
+        }
+        return !isHeavyLine && d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON;
+    }
+
+    private static float distSqPointToSegment(
+            float px, float py, float ax, float ay, float bx, float by) {
+        float vx = bx - ax;
+        float vy = by - ay;
+        float wx = px - ax;
+        float wy = py - ay;
+        float lenSq = vx * vx + vy * vy;
+        if (lenSq <= 1e-4f) {
+            return wx * wx + wy * wy;
+        }
+        float t = (wx * vx + wy * vy) / lenSq;
+        if (t < 0f) t = 0f;
+        else if (t > 1f) t = 1f;
+        float dx = px - (ax + t * vx);
+        float dy = py - (ay + t * vy);
+        return dx * dx + dy * dy;
+    }
 
     /**
      * Spec 01 C2-INV-19: Dynamically classifies each combat-effective division's tactical role relative to the
@@ -1708,6 +1795,11 @@ public class OtcAI {
             z.earliestReinforceEtaSec = -1f;
             z.timeHorizonEvaluated = false;
             z.scoutDirectVisionContact = false;
+            z.isMainBodyPresent = false;
+            z.hasRearLeeAssets = false;
+            z.reconNodeCount = 0;
+            z.reconSpanWidth = 0f;
+            z.hasCarrierReconSupport = false;
             z.seamOpportunityScore = 0f;
             z.primaryEnemyInZone = null;
             z.focalRadius = 0f;
@@ -1731,6 +1823,10 @@ public class OtcAI {
         int fCount = 0;
         float fWeightSum = 0f, fCogX = 0f, fCogY = 0f;
         float anvilWeightSum = 0f, anvilCogX = 0f, anvilCogY = 0f;
+        int mainBodySurfaceCount = 0;
+        float mainBodyWeightSum = 0f, mainBodyCogX = 0f, mainBodyCogY = 0f;
+        boolean hasRearLeeAssets = false;
+        boolean hasCarrierArmedRecon = false;
         float boxMinX = Float.MAX_VALUE, boxMinY = Float.MAX_VALUE;
         float boxMaxX = -Float.MAX_VALUE, boxMaxY = -Float.MAX_VALUE;
 
@@ -1748,10 +1844,12 @@ public class OtcAI {
                 float gunR = Math.max(650f * rScale, (d.avgEngageRange > 250f ? d.avgEngageRange : d.standoffRange) + d.spreadRadius * 0.45f);
                 float spR = Math.max(700f * rScale, d.spaceDominatedRadius > 150f ? d.spaceDominatedRadius : gunR * 0.92f);
                 float tmR = Math.max(950f * rScale, d.effectiveTimeRadius > 200f ? d.effectiveTimeRadius : d.weightedTimeSpeed * 11f * rScale);
-                boolean isCarrierOrStandoff = (d.archetype != null && (d.archetype.isCarrierArchetype() || d.archetype.isMissileArchetype()))
+                boolean isCarrier = d.archetype != null && d.archetype.isCarrierArchetype();
+                boolean isService = d.archetype == DivisionArchetype.SERVICE_GROUP;
+                boolean isCarrierOrStandoff = (d.archetype != null && (isCarrier || d.archetype.isMissileArchetype()))
                         || d.hasAdriftMember;
                 float anvilW = d.isDurableLineAnvil() ? (tsf * 1.35f)
-                        : ((d.archetype != null && d.archetype.isCarrierArchetype()) ? (tsf * 0.20f) : (tsf * 0.75f));
+                        : (isCarrier ? (tsf * 0.20f) : (tsf * 0.75f));
 
                 SCRATCH_BZ_FX[fCount] = cx;
                 SCRATCH_BZ_FY[fCount] = cy;
@@ -1765,14 +1863,35 @@ public class OtcAI {
                         || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.INNER_EXPLOITATION
                         || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON;
                 SCRATCH_BZ_NEEDS_SCREEN[fCount] = isCarrierOrStandoff;
-                DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
-                SCRATCH_BZ_IS_FWD_SCREEN[fCount] = !isAlly
-                        && d != myGroup.mainEffortDivision
-                        && !isCarrierOrStandoff
-                        && (dMis == DivisionMissionType.SCREEN
-                                || dMis == DivisionMissionType.SCOUTING
-                                || dMis == DivisionMissionType.ARMED_RECONNAISSANCE
-                                || d.lineStation == PermanentDivisionManager.LineStation.VAN);
+                boolean isFwdRecon = !isAlly && isDivisionInForwardReconScreen(d, myGroup, now);
+                SCRATCH_BZ_IS_FWD_SCREEN[fCount] = isFwdRecon;
+
+                if (!isAlly) {
+                    DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
+                    if (isCarrier) {
+                        hasRearLeeAssets = true;
+                        if (dMis == DivisionMissionType.ARMED_RECONNAISSANCE
+                                || DivisionCommanderAI.resolveActiveStrikeCraftMission(d, now)
+                                        == PermanentDivisionManager.StrikeCraftMissionType.ARMED_RECONNAISSANCE) {
+                            hasCarrierArmedRecon = true;
+                        }
+                    } else if (isService
+                            || (d == myGroup.reserveDivision && !myGroup.reserveCommitted)
+                            || dMis == DivisionMissionType.RESERVE
+                            || d.currentIntent == DivisionModel.DivisionIntentType.HAUL_OUT_TO_VENT
+                            || d.currentIntent == DivisionModel.DivisionIntentType.BREAK_OFF_AND_RETIRE
+                            || d.isDurableLineAnvil()) {
+                        hasRearLeeAssets = true;
+                    }
+                    if (!isCarrier && !isService && !isFwdRecon
+                            && !(d == myGroup.reserveDivision && !myGroup.reserveCommitted)
+                            && dMis != DivisionMissionType.RESERVE) {
+                        mainBodySurfaceCount++;
+                        mainBodyCogX += cx * anvilW;
+                        mainBodyCogY += cy * anvilW;
+                        mainBodyWeightSum += anvilW;
+                    }
+                }
                 fCount++;
 
                 fCogX += cx * tsf;
@@ -1811,6 +1930,13 @@ public class OtcAI {
                 SCRATCH_BZ_IS_FAST[fCount] = false;
                 SCRATCH_BZ_NEEDS_SCREEN[fCount] = false;
                 SCRATCH_BZ_IS_FWD_SCREEN[fCount] = false;
+                if (!isAlly) {
+                    hasRearLeeAssets = true;
+                    mainBodySurfaceCount++;
+                    mainBodyCogX += cx * anvilW;
+                    mainBodyCogY += cy * anvilW;
+                    mainBodyWeightSum += anvilW;
+                }
                 fCount++;
 
                 fCogX += cx * tsf;
@@ -1837,6 +1963,16 @@ public class OtcAI {
             anvilCogX = fCogX;
             anvilCogY = fCogY;
         }
+        if (mainBodyWeightSum > 1f) {
+            mainBodyCogX /= mainBodyWeightSum;
+            mainBodyCogY /= mainBodyWeightSum;
+        } else {
+            mainBodyCogX = anvilCogX;
+            mainBodyCogY = anvilCogY;
+        }
+        zAnvil.isMainBodyPresent = (mainBodySurfaceCount > 0);
+        zRear.hasRearLeeAssets = hasRearLeeAssets;
+        zVan.hasCarrierReconSupport = hasCarrierArmedRecon;
 
         // 2. Gather FoW-visible Enemy divisions (100% Fog-of-War symmetric; zero position leakage!)
         int eCount = 0;
@@ -1931,6 +2067,25 @@ public class OtcAI {
                 ay = myGroup.battleZoneAxisY;
             }
         }
+        // Hemisphere-stabilize battleZoneAxis against sideways 70..90 deg flips when enemy remnants split left/right
+        // along the far map edge (prevents far-edge enemies from projecting behind s < -420 as a phantom "REAR SECTOR").
+        if (!isPursuitBattle(engine, myGroup) && eCount > 0 && eWeightSum > 1f) {
+            float fwdY = getBattleGroupForwardDirY(myGroup);
+            float refOy = myGroup.echelonFrameInitialized ? myGroup.echelonAnchor.y : anvilCogY;
+            if ((eCogY - refOy) * fwdY >= -600f * rScale) {
+                float fwdDeg = CombatPhysicsProfile.fastAtan2Deg(fwdY, 0f);
+                float curDeg = CombatPhysicsProfile.fastAtan2Deg(ay, ax);
+                float tilt = curDeg - fwdDeg;
+                while (tilt > 180f) tilt -= 360f;
+                while (tilt < -180f) tilt += 360f;
+                float maxBzTilt = 52.0f;
+                if (Math.abs(tilt) > maxBzTilt) {
+                    float clampedDeg = fwdDeg + Math.signum(tilt) * maxBzTilt;
+                    ax = CombatPhysicsProfile.fastCosDeg(clampedDeg);
+                    ay = CombatPhysicsProfile.fastSinDeg(clampedDeg);
+                }
+            }
+        }
         myGroup.battleZoneAxisX = ax;
         myGroup.battleZoneAxisY = ay;
         myGroup.battleZoneAxisInitialized = true;
@@ -1943,6 +2098,62 @@ public class OtcAI {
         // Spec 01 C2-INV-21: one centreline for every port/starboard decision after contact (anchor -> enemy CoG).
         float latOx = bzLineFrame ? ox : anvilCogX;
         float latOy = bzLineFrame ? oy : anvilCogY;
+
+        // Build ordered port-to-starboard Recon Screen Blanket across ALL active forward-recon divisions
+        // (zero-allocation primitive sort so the entire scouting blanket resolves as one unified frontier rather than
+        // snapping onto whichever single frigate happens to be foremost or nearest a grid sample).
+        boolean preContactPlumes = !myGroup.mainBodyContactDeveloped;
+        int reconCount = 0;
+        if (preContactPlumes) {
+            for (int fi = 0; fi < fCount && reconCount < DivisionModel.OtcBattleZone.MAX_RECON_NODES; fi++) {
+                if (!SCRATCH_BZ_IS_FWD_SCREEN[fi]) continue;
+                float rx = SCRATCH_BZ_FX[fi];
+                float ry = SCRATCH_BZ_FY[fi];
+                float ru = (rx - latOx) * px + (ry - latOy) * py;
+                float rs = (rx - latOx) * ax + (ry - latOy) * ay;
+                float rRad = Math.max(960f * rScale, SCRATCH_BZ_GUN_R[fi] * 1.18f);
+                zVan.reconNodeX[reconCount] = rx;
+                zVan.reconNodeY[reconCount] = ry;
+                zVan.reconNodeRadius[reconCount] = rRad;
+                SCRATCH_RECON_U[reconCount] = ru;
+                SCRATCH_RECON_S[reconCount] = rs;
+                reconCount++;
+            }
+            // Insertion-sort recon nodes port-to-starboard (u ascending)
+            for (int i = 1; i < reconCount; i++) {
+                float ku = SCRATCH_RECON_U[i];
+                float ks = SCRATCH_RECON_S[i];
+                float kx = zVan.reconNodeX[i];
+                float ky = zVan.reconNodeY[i];
+                float kr = zVan.reconNodeRadius[i];
+                int j = i - 1;
+                while (j >= 0 && SCRATCH_RECON_U[j] > ku) {
+                    SCRATCH_RECON_U[j + 1] = SCRATCH_RECON_U[j];
+                    SCRATCH_RECON_S[j + 1] = SCRATCH_RECON_S[j];
+                    zVan.reconNodeX[j + 1] = zVan.reconNodeX[j];
+                    zVan.reconNodeY[j + 1] = zVan.reconNodeY[j];
+                    zVan.reconNodeRadius[j + 1] = zVan.reconNodeRadius[j];
+                    j--;
+                }
+                SCRATCH_RECON_U[j + 1] = ku;
+                SCRATCH_RECON_S[j + 1] = ks;
+                zVan.reconNodeX[j + 1] = kx;
+                zVan.reconNodeY[j + 1] = ky;
+                zVan.reconNodeRadius[j + 1] = kr;
+            }
+            zVan.reconNodeCount = reconCount;
+            if (reconCount >= 2) {
+                zVan.reconSpanWidth = Math.max(0f, SCRATCH_RECON_U[reconCount - 1] - SCRATCH_RECON_U[0]);
+            } else if (reconCount == 1) {
+                zVan.reconSpanWidth = zVan.reconNodeRadius[0] * 1.4f;
+            }
+            float fwdProj = 360f * rScale;
+            for (int ri = 0; ri < reconCount; ri++) {
+                SCRATCH_RECON_PX[ri] = zVan.reconNodeX[ri] + ax * fwdProj;
+                SCRATCH_RECON_PY[ri] = zVan.reconNodeY[ri] + ay * fwdProj;
+                SCRATCH_RECON_RAD[ri] = zVan.reconNodeRadius[ri];
+            }
+        }
         // Enemy body lateral reach on each side of the centreline (significant visible enemy divisions only).
         float enemyHalfPort = 400f * rScale;
         float enemyHalfStbd = 400f * rScale;
@@ -2065,20 +2276,9 @@ public class OtcAI {
         }
 
         float normTsfRef = Math.max(24f, (fWeightSum + eWeightSum) * 0.24f);
-        boolean preContactPlumes = !myGroup.mainBodyContactDeveloped;
         float hwPlume = Math.max(900f * rScale, myGroup.echelonHalfWidth > 400f ? myGroup.echelonHalfWidth : 1650f * rScale);
-        PermanentDivisionManager.FleetWideFormation gForm = myGroup.activeFleetWideFormation != null
-                ? myGroup.activeFleetWideFormation
-                : PermanentDivisionManager.FleetWideFormation.GRAND_LINE_ABREAST;
-        float wingShiftS = 0f;
-        if (preContactPlumes && gForm != PermanentDivisionManager.FleetWideFormation.NONE) {
-            if (gForm == PermanentDivisionManager.FleetWideFormation.GRAND_WEDGE_SPEARHEAD) {
-                wingShiftS = -240f * rScale;
-            } else if (gForm == PermanentDivisionManager.FleetWideFormation.CRESCENT_HORNS
-                    || gForm == PermanentDivisionManager.FleetWideFormation.REVERSE_WEDGE) {
-                wingShiftS = 220f * rScale;
-            }
-        }
+        float reconBridgeMaxDistSq = (6400f * rScale) * (6400f * rScale);
+        float reconBridgeRad = 920f * rScale;
 
         float maxClash = 0f, maxPort = 0f, maxStbd = 0f, maxScreen = 0f, maxSanc = 0f;
         Vector2f gatePos = myGroup.enemySpawnGateCenter;
@@ -2125,19 +2325,22 @@ public class OtcAI {
                         ownFastTimeReach += SCRATCH_BZ_TSF[fi] * Math.max(0f, 1.0f - dist / tmLim);
                     }
                     // Rear wind-shadow lee behind durable friendly + allied anvils (clear of stern collision footprint: s < -380u)
-                    float sFromAnvil = dx * ax + dy * ay;
-                    float uFromAnvil = dx * px + dy * py;
-                    float leeDepth = 2150f * rScale;
-                    float leeWidth = 1450f * rScale;
-                    if (sFromAnvil < -380f * rScale && sFromAnvil > -leeDepth && Math.abs(uFromAnvil) < leeWidth) {
-                        float ds = (-sFromAnvil - 860f * rScale) / (leeDepth * 0.56f);
-                        float du = uFromAnvil / leeWidth;
-                        float leeKernel = Math.max(0f, 1.0f - 0.65f * ds * ds - 0.85f * du * du);
-                        anvilLee += SCRATCH_BZ_ANVIL_W[fi] * leeKernel;
+                    if (hasRearLeeAssets) {
+                        float sFromAnvil = dx * ax + dy * ay;
+                        float uFromAnvil = dx * px + dy * py;
+                        float leeDepth = 2150f * rScale;
+                        float leeWidth = 1450f * rScale;
+                        if (sFromAnvil < -380f * rScale && sFromAnvil > -leeDepth && Math.abs(uFromAnvil) < leeWidth) {
+                            float ds = (-sFromAnvil - 860f * rScale) / (leeDepth * 0.56f);
+                            float du = uFromAnvil / leeWidth;
+                            float leeKernel = Math.max(0f, 1.0f - 0.65f * ds * ds - 0.85f * du * du);
+                            anvilLee += SCRATCH_BZ_ANVIL_W[fi] * leeKernel;
+                        }
                     }
                     // Forward screen chord ahead of carriers / missile standoffs / adrift capitals
                     if (SCRATCH_BZ_NEEDS_SCREEN[fi]) {
                         float sAhead = dx * ax + dy * ay;
+                        float uFromAnvil = dx * px + dy * py;
                         if (sAhead > 180f * rScale && sAhead < 1450f * rScale && Math.abs(uFromAnvil) < 1250f * rScale) {
                             float ks = 1.0f - Math.abs(sAhead - 720f * rScale) / (760f * rScale);
                             float ku = 1.0f - Math.abs(uFromAnvil) / (1250f * rScale);
@@ -2146,20 +2349,48 @@ public class OtcAI {
                             }
                         }
                     }
-                    // Pre-contact Forward Screen / Recon envelope anchored to REAL forward screen/scout/vanguard units
-                    // (never a synthetic empty slab glued 1,420u ahead of the battleships when scouts fly far forward!)
-                    if (preContactPlumes && SCRATCH_BZ_IS_FWD_SCREEN[fi]) {
-                        float sUnitFromMain = (SCRATCH_BZ_FX[fi] - anvilCogX) * ax + (SCRATCH_BZ_FY[fi] - anvilCogY) * ay;
-                        if (sUnitFromMain > 160f * rScale) {
-                            float fdx = wx - (SCRATCH_BZ_FX[fi] + ax * 240f * rScale);
-                            float fdy = wy - (SCRATCH_BZ_FY[fi] + ay * 240f * rScale);
-                            float fd2 = fdx * fdx + fdy * fdy;
-                            float fwdRad = Math.max(820f * rScale, gunR * 1.15f);
-                            if (fd2 < fwdRad * fwdRad) {
-                                float fd = (float) Math.sqrt(fd2);
-                                fwdUnitEnvelope = Math.max(fwdUnitEnvelope, 0.72f * (1.0f - fd / fwdRad));
+                }
+
+                // Pre-contact cohesive Recon Screen Blanket across ALL scouting/screening divisions:
+                // connects adjacent recon nodes within <= 6,400u into ONE sweeping frontier ribbon so the entire
+                // blanket of divisions scouting resolves as a unified Recon Screen instead of disconnected dots!
+                if (preContactPlumes && reconCount > 0) {
+                    for (int ri = 0; ri < reconCount; ri++) {
+                        float fdx = wx - SCRATCH_RECON_PX[ri];
+                        float fdy = wy - SCRATCH_RECON_PY[ri];
+                        float fd2 = fdx * fdx + fdy * fdy;
+                        float rRad = SCRATCH_RECON_RAD[ri];
+                        if (fd2 < rRad * rRad) {
+                            float fd = (float) Math.sqrt(fd2);
+                            float v = 0.72f * (1.0f - fd / rRad);
+                            if (v > fwdUnitEnvelope) fwdUnitEnvelope = v;
+                        }
+                        if (ri + 1 < reconCount) {
+                            float bx = SCRATCH_RECON_PX[ri + 1] - SCRATCH_RECON_PX[ri];
+                            float by = SCRATCH_RECON_PY[ri + 1] - SCRATCH_RECON_PY[ri];
+                            float spanSq = bx * bx + by * by;
+                            if (spanSq <= reconBridgeMaxDistSq) {
+                                float segD2 = distSqPointToSegment(
+                                        wx, wy,
+                                        SCRATCH_RECON_PX[ri], SCRATCH_RECON_PY[ri],
+                                        SCRATCH_RECON_PX[ri + 1], SCRATCH_RECON_PY[ri + 1]);
+                                if (segD2 < reconBridgeRad * reconBridgeRad) {
+                                    float segD = (float) Math.sqrt(segD2);
+                                    float spanFade = 1.0f - 0.18f * (float) Math.sqrt(spanSq / reconBridgeMaxDistSq);
+                                    float v = 0.62f * spanFade * (1.0f - segD / reconBridgeRad);
+                                    if (v > fwdUnitEnvelope) fwdUnitEnvelope = v;
+                                }
                             }
                         }
+                    }
+                } else if (preContactPlumes && hasCarrierArmedRecon) {
+                    // Carrier-only Armed Recon frontier ahead of the task force when zero surface scouts exist
+                    float sCar = (wx - anvilCogX) * ax + (wy - anvilCogY) * ay;
+                    float uCar = (wx - anvilCogX) * px + (wy - anvilCogY) * py;
+                    float ks = 1.0f - Math.abs(sCar - 1450f * rScale) / (950f * rScale);
+                    float ku = 1.0f - Math.abs(uCar) / Math.max(1200f * rScale, hwPlume * 0.95f);
+                    if (ks > 0f && ku > 0f) {
+                        fwdUnitEnvelope = 0.56f * ks * ku;
                     }
                 }
 
@@ -2243,25 +2474,28 @@ public class OtcAI {
                 }
 
                 float combinedFriendFp = ownSpaceFp + allySpaceFp;
-                float sGlobal = (wx - anvilCogX) * ax + (wy - anvilCogY) * ay;
-                float uGlobal = (wx - anvilCogX) * px + (wy - anvilCogY) * py;
+                float sMain = (wx - mainBodyCogX) * ax + (wy - mainBodyCogY) * ay;
+                float uMain = (wx - mainBodyCogX) * px + (wy - mainBodyCogY) * py;
 
                 // Channel 1: Clash / Anvil Front = sqrt((Own + Allied) * Enemy)
+                // Pre-contact: only project an advancing Main Body envelope when non-recon main-body surface divisions
+                // actually exist (never fabricate a fake "CENTER LINE" battleline blob in an all-frigate scout sweep!).
                 float clashVal = 0f;
                 if (eCount > 0 && combinedFriendFp > 0.5f && enemySpaceFp > 0.5f) {
                     clashVal = (float) Math.sqrt(combinedFriendFp * enemySpaceFp) / normTsfRef;
                     clashVal *= (1.0f - 0.42f * gatePenalty);
                 }
-                if (preContactPlumes) {
-                    float ks = 1.0f - Math.abs(sGlobal - 320f * rScale) / (920f * rScale);
-                    float ku = 1.0f - Math.abs(uGlobal) / Math.max(480f, hwPlume * 0.42f);
+                if (preContactPlumes && mainBodySurfaceCount > 0) {
+                    float ks = 1.0f - Math.abs(sMain - 140f * rScale) / (860f * rScale);
+                    float ku = 1.0f - Math.abs(uMain) / Math.max(680f * rScale, hwPlume * 0.62f);
                     if (ks > 0f && ku > 0f) {
-                        clashVal = Math.max(clashVal, 0.72f * ks * ku);
+                        clashVal = Math.max(clashVal, 0.68f * ks * ku);
                     }
                 }
                 clashVal = Math.max(0f, Math.min(1f, clashVal));
 
                 // Channel 2 & 3: Port / Starboard Exploitation Seam Lobes (Time_own ∩ Enemy_Shoulder \ Cordon \ Allied_Saturation)
+                // Strictly driven by real visible enemy shoulders (zero phantom empty-space wing smudges in pure FoW!).
                 float timeAccess = Math.min(1.25f, 0.42f + (ownFastTimeReach + ownSpaceFp * 0.32f) / normTsfRef);
                 float allySatDiscount = 1.0f / (1.0f + (allySpaceFp / Math.max(12f, normTsfRef)) * 1.65f);
                 float seamOverlap = enemyCrossfireOverlap;
@@ -2282,23 +2516,10 @@ public class OtcAI {
                 if (enemyStbdShoulder > 0.5f) {
                     stbdVal = (enemyStbdShoulder / normTsfRef) * timeAccess * cordonKeep * allySatDiscount;
                 }
-                if (preContactPlumes && myGroup.unspottedEnemyReserveDemandTsf > 4f && !isPursuitBattle(engine, myGroup)) {
-                    float ksW = 1.0f - Math.abs(sGlobal - (380f * rScale + wingShiftS)) / (920f * rScale);
-                    if (ksW > 0f) {
-                        if (myGroup.divisions.size() >= 2 && uGlobal < -hwPlume * 0.24f && uGlobal > -hwPlume * 1.08f) {
-                            float kuP = 1.0f - Math.abs(uGlobal + hwPlume * 0.64f) / (hwPlume * 0.46f);
-                            if (kuP > 0f) portVal = Math.max(portVal, 0.62f * ksW * kuP);
-                        }
-                        if (myGroup.divisions.size() >= 3 && uGlobal > hwPlume * 0.24f && uGlobal < hwPlume * 1.08f) {
-                            float kuS = 1.0f - Math.abs(uGlobal - hwPlume * 0.64f) / (hwPlume * 0.46f);
-                            if (kuS > 0f) stbdVal = Math.max(stbdVal, 0.62f * ksW * kuS);
-                        }
-                    }
-                }
                 portVal = Math.max(0f, Math.min(1f, portVal));
                 stbdVal = Math.max(0f, Math.min(1f, stbdVal));
 
-                // Channel 4: Forward Screen / Interdiction Lens (threat chord into Carriers/Adrift) OR live pre-contact Forward Units
+                // Channel 4: Forward Screen / Interdiction Lens (threat chord into Carriers/Adrift) OR live pre-contact Recon Blanket
                 float screenVal = 0f;
                 if (screenAssetPull > 0.5f && enemyFastThreat > 0.5f) {
                     screenVal = ((float) Math.sqrt(screenAssetPull * enemyFastThreat) / (normTsfRef * 0.72f));
@@ -2310,7 +2531,7 @@ public class OtcAI {
 
                 // Channel 5: Sanctuary / Wind-Shadow Lee behind (Own + Allied) Anvils where Anvil hulls occlude Enemy fire
                 float sancVal = 0f;
-                if (anvilLee > 0.5f) {
+                if (hasRearLeeAssets && anvilLee > 0.5f) {
                     float leeShielding = 1.0f / (1.0f + anvilLee / Math.max(10f, normTsfRef * 0.50f));
                     float occludedEnemyFp = enemySpaceFp * leeShielding;
                     float rawLee = (anvilLee * 1.15f + combinedFriendFp * 0.25f - occludedEnemyFp * 1.55f) / (normTsfRef * 0.95f);
@@ -2353,19 +2574,70 @@ public class OtcAI {
             extractBattleZoneLobeFromField(field, field.screenField, maxScreen, 0.18f, ox, oy, ax, ay, px, py, now, eCount > 0, false, zVan);
             extractBattleZoneLobeFromField(field, field.sanctuaryField, maxSanc, 0.15f, ox, oy, ax, ay, px, py, now, eCount > 0, false, zRear);
         }
-        // Always ensure at least CENTER_ANVIL and REAR_SANCTUARY have valid fallback anchors if field was ultra-sparse
-        if (!zAnvil.active) {
+
+        // Rationalize pre-contact Recon Screen Blanket center/peakPoint: anchor cleanly to the CENTER of the entire
+        // scouting blanket (never snapping onto whichever single wingtip frigate happened to align with a grid cell!).
+        if (preContactPlumes && reconCount > 0) {
+            float sumU = 0f, sumS = 0f, maxS = -Float.MAX_VALUE;
+            for (int ri = 0; ri < reconCount; ri++) {
+                sumU += SCRATCH_RECON_U[ri];
+                sumS += SCRATCH_RECON_S[ri];
+                if (SCRATCH_RECON_S[ri] > maxS) maxS = SCRATCH_RECON_S[ri];
+            }
+            float meanU = sumU / reconCount;
+            float meanS = sumS / reconCount;
+            // Ride cleanly on the forward face of the entire scouting blanket
+            float blanketS = meanS * 0.65f + maxS * 0.35f + 340f * rScale;
+            float bCx = latOx + ax * blanketS + px * meanU;
+            float bCy = latOy + ay * blanketS + py * meanU;
+            zVan.active = true;
+            zVan.lastActiveTime = now;
+            zVan.peakIntensity = Math.max(zVan.peakIntensity, 0.65f);
+            zVan.center.set(bCx, bCy);
+            zVan.peakPoint.set(bCx, bCy);
+            zVan.effectiveRadius = Math.max(760f * rScale, Math.min(3400f * rScale, zVan.reconSpanWidth * 0.45f));
+        } else if (preContactPlumes && hasCarrierArmedRecon && zVan.active) {
+            // Smooth center anchor for carrier-only Armed Recon frontier
+            zVan.peakPoint.set(zVan.center);
+        }
+
+        // Pre-contact Main Body: only active when real non-recon main-body surface divisions exist; smooth centroid anchor
+        if (preContactPlumes && eCount == 0) {
+            if (mainBodySurfaceCount > 0) {
+                zAnvil.active = true;
+                zAnvil.lastActiveTime = now;
+                zAnvil.center.set(mainBodyCogX + ax * 120f * rScale, mainBodyCogY + ay * 120f * rScale);
+                zAnvil.peakPoint.set(zAnvil.center);
+                zAnvil.effectiveRadius = Math.max(780f * rScale, zAnvil.effectiveRadius);
+            } else {
+                zAnvil.active = false;
+                zAnvil.peakIntensity = 0f;
+            }
+            // No phantom wing zones in pure FoW
+            zPort.active = false;
+            zPort.peakIntensity = 0f;
+            zStbd.active = false;
+            zStbd.peakIntensity = 0f;
+        } else if (!zAnvil.active) {
             zAnvil.active = true;
             zAnvil.center.set(eCount > 0 ? (0.5f * (anvilCogX + eCogX)) : (anvilCogX + ax * 320f * rScale),
                     eCount > 0 ? (0.5f * (anvilCogY + eCogY)) : (anvilCogY + ay * 320f * rScale));
             zAnvil.peakPoint.set(zAnvil.center);
             zAnvil.effectiveRadius = 900f * rScale;
         }
-        if (!zRear.active) {
+
+        // Rear Sanctuary: only active when real rear-lee assets exist (anvils, carriers, reserves, or venting units),
+        // and anchored smoothly on the weighted sanctuary pool centroid (zero grid-cell jitter).
+        if (!hasRearLeeAssets) {
+            zRear.active = false;
+            zRear.peakIntensity = 0f;
+        } else if (!zRear.active) {
             zRear.active = true;
             zRear.center.set(anvilCogX - ax * 950f * rScale, anvilCogY - ay * 950f * rScale);
             zRear.peakPoint.set(zRear.center);
             zRear.effectiveRadius = 850f * rScale;
+        } else {
+            zRear.peakPoint.set(zRear.center);
         }
         zAnvil.primaryEnemyInZone = bestCenterEnemy;
 
@@ -2396,9 +2668,18 @@ public class OtcAI {
                     zVan.scoutDirectVisionContact = true;
                 }
 
-                if (s < -360f * rScale) {
+                boolean rearHemisphere = s < -360f * rScale
+                        && (ep.y - latOy) * getBattleGroupForwardDirY(myGroup) < -240f * rScale;
+                if (rearHemisphere) {
                     zRear.hostileTsfDemand += visTsf;
                     zRear.spottedHostileTsfDemand += visTsf;
+                    if (zRear.spottedHostileTsfDemand >= 8f && !zRear.active) {
+                        zRear.active = true;
+                        zRear.hasRearLeeAssets = true;
+                        zRear.center.set(ep);
+                        zRear.peakPoint.set(ep);
+                        zRear.effectiveRadius = Math.max(850f * rScale, zRear.effectiveRadius);
+                    }
                     if (visTsf > bestRearE) {
                         bestRearE = visTsf;
                         zRear.primaryEnemyInZone = ed;
@@ -2487,20 +2768,25 @@ public class OtcAI {
                     || activeMis == DivisionMissionType.RESERVE;
 
             DivisionModel.OtcBattleZoneType assigned;
+            boolean isFwdRecon = isDivisionInForwardReconScreen(d, myGroup, now);
             if (zKill.active && myGroup.strikePlan != null && myGroup.strikePlan.participants.contains(d)) {
                 assigned = DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX;
             } else if (isCarrierOrService || isActivelyRotatingRear || (lst == PermanentDivisionManager.LineStation.REAR && isGuidedMissileStandoff)) {
                 assigned = DivisionModel.OtcBattleZoneType.REAR_SANCTUARY;
+            } else if (zVan.active && preContactPlumes && isFwdRecon) {
+                assigned = DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN;
             } else if (d == myGroup.mainEffortDivision) {
                 assigned = DivisionModel.OtcBattleZoneType.CENTER_ANVIL;
-            } else if (zVan.active
-                    && ((!myGroup.mainBodyContactDeveloped && (lst == PermanentDivisionManager.LineStation.VAN || activeMis == DivisionMissionType.SCOUTING))
-                            || activeMis == DivisionMissionType.SCREEN
-                            || d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.LIGHT_SCREEN_RECON && zVan.hostileTsfDemand >= 6f)) {
+            } else if (zVan.active && isFwdRecon
+                    && (activeMis == DivisionMissionType.SCREEN
+                            || d.currentIntent == DivisionModel.DivisionIntentType.TAKE_SCREENING_STATION
+                            || zVan.hostileTsfDemand >= 6f)) {
                 assigned = DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN;
-            } else if ((d.consentedWingSide < 0 || u < -180f) && zPort.active && (preContactPlumes || zPort.hostileTsfDemand > 1f || zPort.peakIntensity >= 0.24f)) {
+            } else if ((d.consentedWingSide < 0 || u < -560f * rScale)
+                    && (preContactPlumes || (zPort.active && (zPort.hostileTsfDemand > 1f || zPort.peakIntensity >= 0.24f)))) {
                 assigned = DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR;
-            } else if ((d.consentedWingSide > 0 || u > 180f) && zStbd.active && (preContactPlumes || zStbd.hostileTsfDemand > 1f || zStbd.peakIntensity >= 0.24f)) {
+            } else if ((d.consentedWingSide > 0 || u > 560f * rScale)
+                    && (preContactPlumes || (zStbd.active && (zStbd.hostileTsfDemand > 1f || zStbd.peakIntensity >= 0.24f)))) {
                 assigned = DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR;
             } else if (zPort.active && zPort.hostileTsfDemand > (zPort.friendlyTsfSupply + zPort.alliedTsfSupply)
                     && d.fleetRelativeRole == DivisionModel.FleetRelativeDivisionRole.INNER_EXPLOITATION) {
@@ -2558,8 +2844,13 @@ public class OtcAI {
     private static final float[] SCRATCH_EZ_PREV_Y = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
     private static final int[] SCRATCH_EZ_PREV_ID = new int[DivisionModel.OtcEngagementZone.MAX_ZONES];
     private static final String[] SCRATCH_EZ_PREV_TITLE = new String[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final com.fs.starfarer.api.combat.BattleObjectiveAPI[] SCRATCH_EZ_PREV_OBJ =
+            new com.fs.starfarer.api.combat.BattleObjectiveAPI[DivisionModel.OtcEngagementZone.MAX_ZONES];
     private static final boolean[] SCRATCH_EZ_PREV_USED = new boolean[DivisionModel.OtcEngagementZone.MAX_ZONES];
     private static final int[] SCRATCH_EZ_SORT_IDX = new int[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_OBJ_DIST = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final boolean[] SCRATCH_EZ_OBJ_INCUMBENT = new boolean[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final String[] SCRATCH_EZ_USED_TITLES = new String[DivisionModel.OtcEngagementZone.MAX_ZONES];
 
     /**
      * Computes physical Time-to-Action (seconds) for {@code div} to bring its effective weapons to bear on {@code targetPos}.
@@ -2878,7 +3169,7 @@ public class OtcAI {
             float now) {
         if (myGroup == null || myGroup.engagementZones == null) return;
 
-        // Snapshot previous active engagement zones for sticky persistentId continuity
+        // Snapshot previous active engagement zones for sticky persistentId & objective continuity
         int prevCount = 0;
         for (int i = 0; i < DivisionModel.OtcEngagementZone.MAX_ZONES; i++) {
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[i];
@@ -2887,6 +3178,7 @@ public class OtcAI {
                 SCRATCH_EZ_PREV_Y[prevCount] = ez.center.y;
                 SCRATCH_EZ_PREV_ID[prevCount] = ez.persistentId;
                 SCRATCH_EZ_PREV_TITLE[prevCount] = ez.zoneTitle;
+                SCRATCH_EZ_PREV_OBJ[prevCount] = ez.anchorObjective;
                 SCRATCH_EZ_PREV_USED[prevCount] = false;
                 prevCount++;
             }
@@ -3104,14 +3396,23 @@ public class OtcAI {
                 float rawTsf = Math.max(0f, d.getLiveTsfPower());
                 float tsf = isCarrier ? (rawTsf * 0.45f) : rawTsf;
 
+                int targetClusterSlot = -1;
+                if (d.targetEnemyDivision != null) {
+                    for (int ei = 0; ei < eCnt; ei++) {
+                        if (SCRATCH_EZ_EDIV[ei] == d.targetEnemyDivision) {
+                            targetClusterSlot = SCRATCH_EZ_ROOT_TO_SLOT[findEzRoot(ei)];
+                            break;
+                        }
+                    }
+                }
                 int bestSlot = -1;
                 float bestTta = 999f;
                 for (int s = 0; s < rawClusters; s++) {
                     DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
                     float tta = computeDivisionTimeToActionSec(d, ez.enemyCog, ez.radius, rScale);
-                    // Bias slightly toward the cluster containing d's explicit targetEnemyDivision
-                    boolean targetsCluster = d.targetEnemyDivision != null && d.targetEnemyDivision == ez.primaryEnemyDivision;
-                    float scoreTta = targetsCluster ? Math.max(0f, tta - 2.0f) : tta;
+                    // Bias toward the cluster containing d's explicit targetEnemyDivision (any member, not just primary!)
+                    boolean targetsCluster = (s == targetClusterSlot);
+                    float scoreTta = targetsCluster ? Math.max(0f, tta - 2.5f) : tta;
                     if (scoreTta < bestTta) {
                         bestTta = scoreTta;
                         bestSlot = s;
@@ -3126,6 +3427,9 @@ public class OtcAI {
                     d.activeEngagementZoneTtaSec = trueTta;
                 }
 
+                boolean isHeavyMain = !isCarrier && (d.isDurableLineAnvil()
+                        || (d.archetype != null && (d.archetype.isHeavyLineArchetype()
+                                || d.archetype == DivisionArchetype.CRUISER_DIVISION)));
                 if (trueTta <= 3.5f) {
                     float eff = tsf * computeEngagedNowWeight(d);
                     bestEz.engagedFriendlyTsfNow += eff;
@@ -3143,13 +3447,26 @@ public class OtcAI {
                     if (trueTta <= 15.0f) {
                         bestEz.inboundFriendlyTsf15s += tsf * computeHorizon15sInboundDiscount(trueTta);
                     }
-                    boolean isHeavyMain = !isCarrier && (d.isDurableLineAnvil()
-                            || (d.archetype != null && (d.archetype.isHeavyLineArchetype()
-                                    || d.archetype == DivisionArchetype.CRUISER_DIVISION)));
                     if (isOwn && isHeavyMain && trueTta <= 90.0f
                             && (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec)) {
                         bestEz.mainBodyArrivalEtaSec = trueTta;
                         bestEz.inboundMainBodyDivision = d;
+                    }
+                }
+
+                // Also evaluate closing heavy main-body ETA against secondary clusters so a major enemy formation
+                // never blinks out of the Battle Zones overlay purely because our heavy line nudged closer to a neighbor!
+                if (isOwn && isHeavyMain && rawClusters > 1) {
+                    for (int s = 0; s < rawClusters; s++) {
+                        if (s == bestSlot) continue;
+                        DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
+                        if (isDivisionHeldOrUnavailableForImmediateArrival(grp, d, ez.enemyCog, rScale, now)) continue;
+                        float sTta = computeDivisionTimeToActionSec(d, ez.enemyCog, ez.radius, rScale);
+                        if (sTta > 3.5f && sTta <= 45.0f
+                                && (ez.mainBodyArrivalEtaSec < 0f || sTta < ez.mainBodyArrivalEtaSec)) {
+                            ez.mainBodyArrivalEtaSec = sTta;
+                            ez.inboundMainBodyDivision = d;
+                        }
                     }
                 }
             }
@@ -3251,15 +3568,53 @@ public class OtcAI {
             }
         }
 
-        // 5. Filter to genuinely contested / closing clashes, compute Clash Center, match sticky IDs, and assign clean military titles
+        // 5. Filter to genuinely contested / closing clashes (with sticky-ID exit hysteresis), compute Clash Center,
+        //    enforce 1-to-1 objective ownership with hysteresis, and assign clean unique military titles.
         List<com.fs.starfarer.api.combat.BattleObjectiveAPI> objectives = (engine != null) ? engine.getObjectives() : null;
         int activeCount = 0;
         for (int s = 0; s < rawClusters; s++) {
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[s];
-            boolean contestedOrClosing = (ez.engagedFriendlyTsfNow >= 2.5f)
-                    || (ez.inboundFriendlyTsf15s >= 5.0f)
-                    || (myGroup.mainBodyContactDeveloped && ez.engagedHostileTsfNow >= 12f
-                            && ez.mainBodyArrivalEtaSec > 0f && ez.mainBodyArrivalEtaSec <= 22f);
+            // Compute provisional center first so sticky persistentId matching works before exit-hysteresis gating
+            if (SCRATCH_EZ_SUM_FW[s] > 1f) {
+                ez.friendlyCog.set(SCRATCH_EZ_SUM_FX[s] / SCRATCH_EZ_SUM_FW[s], SCRATCH_EZ_SUM_FY[s] / SCRATCH_EZ_SUM_FW[s]);
+                ez.center.set(ez.friendlyCog.x * 0.42f + ez.enemyCog.x * 0.58f,
+                        ez.friendlyCog.y * 0.42f + ez.enemyCog.y * 0.58f);
+            } else {
+                ez.friendlyCog.set(frameOx, frameOy);
+                ez.center.set(ez.enemyCog);
+            }
+
+            // Match sticky persistentId from previous tick
+            int matchedPrevIdx = -1;
+            float bestPrevD = 2200f * rScale;
+            for (int p = 0; p < prevCount; p++) {
+                if (SCRATCH_EZ_PREV_USED[p]) continue;
+                float dx = ez.center.x - SCRATCH_EZ_PREV_X[p];
+                float dy = ez.center.y - SCRATCH_EZ_PREV_Y[p];
+                float d = (float) Math.sqrt(dx * dx + dy * dy);
+                if (d <= bestPrevD) {
+                    bestPrevD = d;
+                    matchedPrevIdx = p;
+                }
+            }
+            boolean wasActive = (matchedPrevIdx >= 0);
+            float totalHostileTsf = ez.engagedHostileTsfNow + ez.inboundHostileTsf15s;
+            boolean tinyRemnant = totalHostileTsf < 6.0f;
+            boolean contestedOrClosing;
+            if (tinyRemnant) {
+                contestedOrClosing = (ez.engagedFriendlyTsfNow >= 2.5f)
+                        || (ez.inboundFriendlyTsf15s >= (wasActive ? 4.0f : 8.0f));
+            } else if (wasActive) {
+                contestedOrClosing = (ez.engagedFriendlyTsfNow >= 1.5f)
+                        || (ez.inboundFriendlyTsf15s >= 2.5f)
+                        || (myGroup.mainBodyContactDeveloped && totalHostileTsf >= 12f
+                                && ez.mainBodyArrivalEtaSec > 0f && ez.mainBodyArrivalEtaSec <= 32f);
+            } else {
+                contestedOrClosing = (ez.engagedFriendlyTsfNow >= 2.5f)
+                        || (ez.inboundFriendlyTsf15s >= 5.0f)
+                        || (myGroup.mainBodyContactDeveloped && ez.engagedHostileTsfNow >= 18f
+                                && ez.mainBodyArrivalEtaSec > 0f && ez.mainBodyArrivalEtaSec <= 24f);
+            }
             if (!contestedOrClosing) {
                 ez.reset();
                 continue;
@@ -3268,15 +3623,11 @@ public class OtcAI {
             ez.lastActiveTime = now;
 
             if (SCRATCH_EZ_SUM_FW[s] > 1f) {
-                ez.friendlyCog.set(SCRATCH_EZ_SUM_FX[s] / SCRATCH_EZ_SUM_FW[s], SCRATCH_EZ_SUM_FY[s] / SCRATCH_EZ_SUM_FW[s]);
-                // Clash center sits along the line of contact weighted slightly toward the enemy front
-                ez.center.set(ez.friendlyCog.x * 0.42f + ez.enemyCog.x * 0.58f,
-                        ez.friendlyCog.y * 0.42f + ez.enemyCog.y * 0.58f);
                 float halfSpan = 0.5f * DivisionUiWidgets.distance(ez.friendlyCog, ez.enemyCog) + 420f * rScale;
-                ez.radius = Math.min(2600f * rScale, Math.max(ez.radius, halfSpan));
-            } else {
-                ez.friendlyCog.set(frameOx, frameOy);
-                ez.center.set(ez.enemyCog);
+                float maxCap = (totalHostileTsf < 8.0f) ? (1450f * rScale) : (2600f * rScale);
+                ez.radius = Math.min(maxCap, Math.max(ez.radius, halfSpan));
+            } else if (totalHostileTsf < 8.0f) {
+                ez.radius = Math.min(1350f * rScale, ez.radius);
             }
 
             float relX = ez.center.x - frameOx;
@@ -3302,50 +3653,64 @@ public class OtcAI {
                     && horRatio < 0.85f
                     && (leadIsLight || ez.mainBodyArrivalEtaSec > 10.0f);
 
-            // Match nearby objective if this fight is anchored around one
-            if (objectives != null) {
-                float bestObjD = Math.max(1350f * rScale, ez.radius * 1.05f);
-                for (int oi = 0, on = objectives.size(); oi < on; oi++) {
-                    com.fs.starfarer.api.combat.BattleObjectiveAPI obj = objectives.get(oi);
-                    if (obj == null || obj.getLocation() == null) continue;
-                    float dObj = DivisionUiWidgets.distance(ez.center, obj.getLocation());
-                    if (dObj <= bestObjD) {
-                        bestObjD = dObj;
-                        ez.anchorObjective = obj;
-                    }
-                }
-            }
-
-            // Match sticky persistentId from previous tick
-            int matchedId = 0;
-            float bestPrevD = 2200f * rScale;
-            for (int p = 0; p < prevCount; p++) {
-                if (SCRATCH_EZ_PREV_USED[p]) continue;
-                float dx = ez.center.x - SCRATCH_EZ_PREV_X[p];
-                float dy = ez.center.y - SCRATCH_EZ_PREV_Y[p];
-                float d = (float) Math.sqrt(dx * dx + dy * dy);
-                if (d <= bestPrevD) {
-                    bestPrevD = d;
-                    matchedId = SCRATCH_EZ_PREV_ID[p];
-                }
-            }
-            if (matchedId > 0) {
-                String prevTitle = "";
-                for (int p = 0; p < prevCount; p++) {
-                    if (SCRATCH_EZ_PREV_ID[p] == matchedId) {
-                        SCRATCH_EZ_PREV_USED[p] = true;
-                        prevTitle = SCRATCH_EZ_PREV_TITLE[p];
-                        break;
-                    }
-                }
-                ez.persistentId = matchedId;
+            com.fs.starfarer.api.combat.BattleObjectiveAPI prevObj = null;
+            if (matchedPrevIdx >= 0) {
+                SCRATCH_EZ_PREV_USED[matchedPrevIdx] = true;
+                ez.persistentId = SCRATCH_EZ_PREV_ID[matchedPrevIdx];
+                String prevTitle = SCRATCH_EZ_PREV_TITLE[matchedPrevIdx];
                 ez.zoneTitle = prevTitle != null ? prevTitle : "";
+                prevObj = SCRATCH_EZ_PREV_OBJ[matchedPrevIdx];
             } else {
                 ez.persistentId = myGroup.nextEngagementZonePersistentId++;
                 ez.zoneTitle = "";
             }
 
+            // Match nearby objective with enter/keep hysteresis so a continuous clash over an objective never flips
+            // back and forth between the objective name and PORT/STBD FLANK!
+            SCRATCH_EZ_OBJ_DIST[s] = Float.MAX_VALUE;
+            SCRATCH_EZ_OBJ_INCUMBENT[s] = false;
+            if (objectives != null) {
+                float enterObjD = Math.max(1250f * rScale, Math.min(2050f * rScale, ez.radius * 0.95f));
+                float keepObjD = Math.max(1750f * rScale, Math.min(2550f * rScale, ez.radius * 1.25f));
+                float bestObjD = Float.MAX_VALUE;
+                for (int oi = 0, on = objectives.size(); oi < on; oi++) {
+                    com.fs.starfarer.api.combat.BattleObjectiveAPI obj = objectives.get(oi);
+                    if (obj == null || obj.getLocation() == null) continue;
+                    float dObj = DivisionUiWidgets.distance(ez.center, obj.getLocation());
+                    boolean isIncumbent = (obj == prevObj);
+                    float lim = isIncumbent ? keepObjD : enterObjD;
+                    if (dObj <= lim && (dObj < bestObjD || (isIncumbent && dObj <= bestObjD + 220f * rScale))) {
+                        bestObjD = dObj;
+                        ez.anchorObjective = obj;
+                        SCRATCH_EZ_OBJ_DIST[s] = dObj;
+                        SCRATCH_EZ_OBJ_INCUMBENT[s] = isIncumbent;
+                    }
+                }
+            }
+
             SCRATCH_EZ_SORT_IDX[activeCount++] = s;
+        }
+
+        // Enforce strict 1-to-1 objective ownership across active Engagement Zones (closest/incumbent zone wins;
+        // strong 650u incumbent stickiness prevents a brief peripheral skirmish from stealing an objective's name!).
+        for (int a = 0; a < activeCount; a++) {
+            int sa = SCRATCH_EZ_SORT_IDX[a];
+            DivisionModel.OtcEngagementZone za = myGroup.engagementZones[sa];
+            if (za.anchorObjective == null) continue;
+            for (int b = a + 1; b < activeCount; b++) {
+                int sb = SCRATCH_EZ_SORT_IDX[b];
+                DivisionModel.OtcEngagementZone zb = myGroup.engagementZones[sb];
+                if (zb.anchorObjective == za.anchorObjective) {
+                    float effDa = SCRATCH_EZ_OBJ_DIST[sa] - (SCRATCH_EZ_OBJ_INCUMBENT[sa] ? 650f * rScale : 0f);
+                    float effDb = SCRATCH_EZ_OBJ_DIST[sb] - (SCRATCH_EZ_OBJ_INCUMBENT[sb] ? 650f * rScale : 0f);
+                    if (effDa <= effDb) {
+                        zb.anchorObjective = null;
+                    } else {
+                        za.anchorObjective = null;
+                        break;
+                    }
+                }
+            }
         }
 
         // Compact active zones into [0..activeCount-1] sorted port-to-starboard (frameU ascending) and assign unique titles
@@ -3374,11 +3739,10 @@ public class OtcAI {
                 }
                 d.activeEngagementZoneIndex = newIdx;
             }
+            float fwdY = getBattleGroupForwardDirY(myGroup);
+            assignEngagementZoneTitles(myGroup, SCRATCH_EZ_SORT_IDX, activeCount, frameOy, fwdY, rScale);
             // In-place compaction when slots had inactive gaps or reordered
             if (activeCount < rawClusters || (activeCount > 1)) {
-                // Copy active fields via lightweight swap only if indices differ
-                // Since MAX_ZONES = 6 is tiny, assign titles directly on sorted order first, then compact active slots
-                assignEngagementZoneTitles(myGroup, SCRATCH_EZ_SORT_IDX, activeCount, rScale);
                 for (int targetIdx = 0; targetIdx < activeCount; targetIdx++) {
                     int srcSlot = SCRATCH_EZ_SORT_IDX[targetIdx];
                     if (srcSlot == targetIdx) continue;
@@ -3391,57 +3755,77 @@ public class OtcAI {
                         }
                     }
                 }
-            } else {
-                assignEngagementZoneTitles(myGroup, SCRATCH_EZ_SORT_IDX, activeCount, rScale);
             }
         }
         myGroup.activeEngagementZoneCount = activeCount;
     }
 
+    private static boolean isEzTitleAlreadyUsed(String title, int usedCount) {
+        if (title == null) return false;
+        for (int i = 0; i < usedCount; i++) {
+            if (title.equals(SCRATCH_EZ_USED_TITLES[i])) return true;
+        }
+        return false;
+    }
+
     private static void assignEngagementZoneTitles(
-            BattleGroupState myGroup, int[] sortedSlots, int count, float rScale) {
+            BattleGroupState myGroup, int[] sortedSlots, int count, float frameOy, float fwdY, float rScale) {
         boolean usedCenter = false;
         boolean usedPort = false;
         boolean usedStbd = false;
         boolean usedRear = false;
+        int usedTitleCount = 0;
         float flankBand = 620f * rScale;
 
         for (int k = 0; k < count; k++) {
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[sortedSlots[k]];
             String prevSpatialTitle = ez.zoneTitle;
             if (ez.anchorObjective != null && ez.anchorObjective.getDisplayName() != null) {
-                String objName = ez.anchorObjective.getDisplayName().trim();
-                if (!objName.isEmpty()) {
-                    ez.zoneTitle = objName.toUpperCase(java.util.Locale.ROOT);
+                String objName = ez.anchorObjective.getDisplayName().trim().toUpperCase(java.util.Locale.ROOT);
+                if (!objName.isEmpty() && !isEzTitleAlreadyUsed(objName, usedTitleCount)) {
+                    ez.zoneTitle = objName;
+                    SCRATCH_EZ_USED_TITLES[usedTitleCount++] = objName;
                     continue;
                 }
             }
+            // Genuine rear-sector check: clash must be BOTH clearly astern along the battle-zone axis AND well astern
+            // of our battle-line anchor toward our own deployment edge (with hysteresis so flanking battles ~250u off
+            // our beam never flicker into "REAR SECTOR"!).
+            boolean wasRear = "REAR SECTOR".equals(prevSpatialTitle);
+            float rearSMin = wasRear ? (-400f * rScale) : (-580f * rScale);
+            float rearYMin = wasRear ? (-420f * rScale) : (-650f * rScale);
+            boolean genuinelyInOurRear = ez.frameS < rearSMin
+                    && (ez.center.y - frameOy) * fwdY < rearYMin;
+
             // Apply +/- 320u * rScale angular hysteresis so a persistent clash does not rename mid-wheel
             if ("CENTER LINE".equals(prevSpatialTitle)
                     && !usedCenter
-                    && ez.frameS >= -420f * rScale
+                    && !genuinelyInOurRear
                     && Math.abs(ez.frameU) <= flankBand + 320f * rScale) {
                 ez.zoneTitle = "CENTER LINE";
                 usedCenter = true;
+                SCRATCH_EZ_USED_TITLES[usedTitleCount++] = ez.zoneTitle;
                 continue;
             }
             if ("PORT FLANK".equals(prevSpatialTitle)
                     && !usedPort
-                    && ez.frameS >= -420f * rScale
+                    && !genuinelyInOurRear
                     && ez.frameU < -(flankBand - 280f * rScale)) {
                 ez.zoneTitle = "PORT FLANK";
                 usedPort = true;
+                SCRATCH_EZ_USED_TITLES[usedTitleCount++] = ez.zoneTitle;
                 continue;
             }
             if ("STBD FLANK".equals(prevSpatialTitle)
                     && !usedStbd
-                    && ez.frameS >= -420f * rScale
+                    && !genuinelyInOurRear
                     && ez.frameU > (flankBand - 280f * rScale)) {
                 ez.zoneTitle = "STBD FLANK";
                 usedStbd = true;
+                SCRATCH_EZ_USED_TITLES[usedTitleCount++] = ez.zoneTitle;
                 continue;
             }
-            if (ez.frameS < -420f * rScale && !usedRear) {
+            if (genuinelyInOurRear && !usedRear) {
                 ez.zoneTitle = "REAR SECTOR";
                 usedRear = true;
             } else if (count == 1 && Math.abs(ez.frameU) <= flankBand * 1.35f) {
@@ -3451,15 +3835,19 @@ public class OtcAI {
                 if (!usedPort) {
                     ez.zoneTitle = "PORT FLANK";
                     usedPort = true;
-                } else {
+                } else if (!isEzTitleAlreadyUsed("OUTER PORT FLANK", usedTitleCount)) {
                     ez.zoneTitle = "OUTER PORT FLANK";
+                } else {
+                    ez.zoneTitle = "PORT SECTOR " + (k + 1);
                 }
             } else if (ez.frameU > flankBand) {
                 if (!usedStbd) {
                     ez.zoneTitle = "STBD FLANK";
                     usedStbd = true;
-                } else {
+                } else if (!isEzTitleAlreadyUsed("OUTER STBD FLANK", usedTitleCount)) {
                     ez.zoneTitle = "OUTER STBD FLANK";
+                } else {
+                    ez.zoneTitle = "STBD SECTOR " + (k + 1);
                 }
             } else if (!usedCenter) {
                 ez.zoneTitle = "CENTER LINE";
@@ -3473,6 +3861,7 @@ public class OtcAI {
             } else {
                 ez.zoneTitle = "SECTOR " + (k + 1);
             }
+            SCRATCH_EZ_USED_TITLES[usedTitleCount++] = ez.zoneTitle;
         }
     }
 
@@ -3504,17 +3893,7 @@ public class OtcAI {
         FogOfWarAPI fog = (engine != null) ? engine.getFogOfWar(myGroup.side) : null;
         for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
             DivisionState d = myGroup.divisions.get(i);
-            if (d == null || !d.isCombatEffective() || d == myGroup.mainEffortDivision) continue;
-            if (d.archetype != null && (d.archetype.isCarrierArchetype()
-                    || d.archetype.isMissileArchetype()
-                    || d.archetype == DivisionArchetype.SERVICE_GROUP)) {
-                continue;
-            }
-            DivisionMissionType dMis = DivisionCommanderAI.resolveActiveMission(d, now);
-            boolean isForwardScoutOrScreen = dMis == DivisionMissionType.SCOUTING
-                    || dMis == DivisionMissionType.SCREEN
-                    || d.lineStation == PermanentDivisionManager.LineStation.VAN;
-            if (!isForwardScoutOrScreen) continue;
+            if (!isDivisionInForwardReconScreen(d, myGroup, now)) continue;
             List<ShipAPI> scouts = d.members;
             for (int si = 0, sn = scouts.size(); si < sn; si++) {
                 ShipAPI sc = scouts.get(si);

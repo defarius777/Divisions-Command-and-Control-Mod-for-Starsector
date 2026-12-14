@@ -1093,6 +1093,16 @@ public final class ShipSystemCoordinator {
             boolean syncSkills = (div.shipSkillCoordination == ShipSkillCoordinationMode.SYNCHRONIZED);
             boolean outOfCombatMarch = DivisionFormationNavigator.isDivisionInOutOfCombatMarch(engine, div);
 
+            // Spec 01 C2-INV-38: 10 Hz zero-allocation granular TSFC kill-window calculus
+            BattlefieldFirepowerEvaluator.evaluateGranularTsfcKillWindow(engine, div, myGroup, now);
+            boolean divKillWindowActive = div.killWindowActive
+                    && div.killWindowTarget != null
+                    && div.killWindowTarget.isAlive()
+                    && !div.killWindowTarget.isHulk()
+                    && !div.killWindowTarget.isExpired()
+                    && div.killWindowTarget.getLocation() != null
+                    && OtcAI.isShipVisibleToSide(engine, div.side, div.killWindowTarget);
+
             ShipAPI focusEnemy = div.designatedFocusShip;
             if (focusEnemy != null
                     && (!focusEnemy.isAlive()
@@ -1101,6 +1111,9 @@ public final class ShipSystemCoordinator {
                     || focusEnemy.getLocation() == null
                     || !OtcAI.isShipVisibleToSide(engine, div.side, focusEnemy))) {
                 focusEnemy = null;
+            }
+            if (divKillWindowActive && !div.underDirectEnemyOrder) {
+                focusEnemy = div.killWindowTarget;
             }
             if (focusEnemy == null && div.targetEnemyDivision != null) {
                 focusEnemy = DivisionCommanderAI.pickFocusEnemyShip(
@@ -1232,6 +1245,45 @@ public final class ShipSystemCoordinator {
                 applyVariablePhysicsShipAiAssist(
                         engine, div, ship, flags, focusEnemy, prof, ramMode, shipDirectObjectiveMarch || captainEscaping);
 
+                boolean hasDoNotPursue = flags != null && flags.hasFlag(AIFlags.DO_NOT_PURSUE);
+                boolean hasBackOff = flags != null && flags.hasFlag(AIFlags.BACK_OFF);
+                boolean hasRunQuickly = flags != null && flags.hasFlag(AIFlags.RUN_QUICKLY);
+                boolean delayStrikeFire = flags != null && flags.hasFlag(AIFlags.DELAY_STRIKE_FIRE);
+
+                // Spec 01 C2-INV-38: Synchronize target override & release strike-fire hold immediately on active TSFC
+                // kill window for ALL fit ships in the division (including ships without an active combat system!).
+                boolean preExtractForKw = captainBreakOffOrIsolated
+                        || div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                        || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                        || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                        || (!shipDirectObjectiveMarch && (hasRunQuickly
+                        || (hasBackOff && (ship.getFluxLevel() >= 0.45f || ship.getHullLevel() < 0.72f || div.localForceRatio < 0.82f))));
+                boolean killWindowLiveForShip = divKillWindowActive
+                        && !captainEscaping
+                        && !negationVetoActive
+                        && !preExtractForKw
+                        && ship.getFluxLevel() < 0.62f
+                        && ship.getHullLevel() >= 0.36f;
+                if (killWindowLiveForShip) {
+                    if (flags != null) {
+                        if (delayStrikeFire) {
+                            flags.unsetFlag(AIFlags.DELAY_STRIKE_FIRE);
+                            delayStrikeFire = false;
+                        }
+                        if (hasDoNotPursue) {
+                            flags.unsetFlag(AIFlags.DO_NOT_PURSUE);
+                            hasDoNotPursue = false;
+                        }
+                        ShipCaptainAI.setFlagSafe(flags, AIFlags.HARASS_MOVE_IN, 0.25f, null);
+                    }
+                    try {
+                        if (ship.getShipAI() != null) {
+                            ship.getShipAI().setTargetOverride(div.killWindowTarget);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
                 if (prof.category == ShipSkillCategory.NONE) continue;
 
                 ShipSystemAPI sys = ship.getSystem();
@@ -1245,10 +1297,6 @@ public final class ShipSystemCoordinator {
                 Vector2f movDest = (flags != null && flags.getCustom(AIFlags.MOVEMENT_DEST) instanceof Vector2f)
                         ? (Vector2f) flags.getCustom(AIFlags.MOVEMENT_DEST)
                         : null;
-                boolean hasDoNotPursue = flags != null && flags.hasFlag(AIFlags.DO_NOT_PURSUE);
-                boolean hasBackOff = flags != null && flags.hasFlag(AIFlags.BACK_OFF);
-                boolean hasRunQuickly = flags != null && flags.hasFlag(AIFlags.RUN_QUICKLY);
-                boolean delayStrikeFire = flags != null && flags.hasFlag(AIFlags.DELAY_STRIKE_FIRE);
                 boolean activeOrChargingRam = !captainEscaping
                         && !negationVetoActive
                         && prof.isDesignedToRam
@@ -1262,10 +1310,16 @@ public final class ShipSystemCoordinator {
                         || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
                         || (!shipDirectObjectiveMarch && !activeOrChargingRam && (hasRunQuickly
                         || (hasBackOff && (ship.getFluxLevel() >= 0.45f || ship.getHullLevel() < 0.72f || div.localForceRatio < 0.82f))));
+                killWindowLiveForShip = divKillWindowActive
+                        && !captainEscaping
+                        && !negationVetoActive
+                        && !isShipExtracting
+                        && ship.getFluxLevel() < 0.62f
+                        && ship.getHullLevel() >= 0.36f;
 
                 // Spec 01 C2-INV-37 Wave 3.3: Coordinate TARGET_FOR_SHIP_SYSTEM onto the division's focusEnemy for
                 // offensive/debuff/missile-salvo systems (clearing it on break-off/rescue and respecting DELAY_STRIKE_FIRE).
-                if (syncSkills || captainBreakOffOrIsolated) {
+                if (syncSkills || captainBreakOffOrIsolated || killWindowLiveForShip) {
                     applyTargetForShipSystemCoordination(
                             engine, div, ship, prof, sys, flags, focusEnemy, captainBreakOffOrIsolated, delayStrikeFire);
                 }
@@ -1363,6 +1417,7 @@ public final class ShipSystemCoordinator {
 
                 if (prof.category == ShipSkillCategory.LINEAR_THRUST_DRIVE
                         && !stage2SyncCharge
+                        && !killWindowLiveForShip
                         && !isShipExtracting
                         && aliveCount >= 3
                         && ship.isCapital()
@@ -1377,14 +1432,15 @@ public final class ShipSystemCoordinator {
                     }
                 }
 
-                if (!syncSkills) continue;
+                if (!syncSkills && !killWindowLiveForShip) continue;
 
-                // B. SYNCHRONIZED LINEAR SKILL DISCIPLINE & TRIGGERING
+                // B. SYNCHRONIZED LINEAR SKILL DISCIPLINE & TRIGGERING (incl. C2-INV-38 Kill-Window Burst Closing)
                 if (prof.category.isLinearVector()) {
                     if (handleSynchronizedLinearSkill(
                             engine, div, ship, sIdx, members, aliveCount, myGroup, prof, flags, ramMode,
                             underFire, scoutingOrStandoffPosture, stage1Marshaling, stage2SyncCharge,
-                            hasDoNotPursue, hasBackOff, isShipExtracting, campLoc, assignedSlotTarget, effTarget, now)) {
+                            hasDoNotPursue, hasBackOff, isShipExtracting, killWindowLiveForShip,
+                            campLoc, assignedSlotTarget, effTarget, now)) {
                         anyActiveLinear = true;
                     }
                     continue;
@@ -1399,7 +1455,30 @@ public final class ShipSystemCoordinator {
                 // D. SYNCHRONIZED OFFENSIVE AMPLIFIER (Ammo Feed / High Energy Focus / Lidar)
                 if (prof.category == ShipSkillCategory.OFFENSIVE_AMP && focusEnemy != null) {
                     handleSynchronizedOffensiveAmplifier(
-                            engine, div, ship, prof, flags, focusEnemy, stage1Marshaling, delayStrikeFire);
+                            engine, div, ship, prof, flags, focusEnemy, stage1Marshaling, delayStrikeFire, killWindowLiveForShip);
+                    continue;
+                }
+
+                // E. SYNCHRONIZED OMNI AGILITY JETS & TEMPORAL SHELL (Kill-Window Pounce, Outmaneuver Slower Enemy, Superior-Force Harassment)
+                if (prof.category == ShipSkillCategory.OMNI_AGILITY_JETS && effTarget != null) {
+                    handleSynchronizedOmniAgilityJets(
+                            engine, div, ship, prof, effTarget, activelyAttackingIntent, outOfCombatMarch, killWindowLiveForShip);
+                    continue;
+                }
+
+                // F. SYNCHRONIZED BLINK / PHASE DISPLACER (Kill-Window Snap-Close & Slow-Heavy Arc Jump)
+                if (prof.category == ShipSkillCategory.BLINK_DISPLACER && effTarget != null) {
+                    handleSynchronizedBlinkDisplacer(
+                            engine, div, ship, prof, effTarget, activelyAttackingIntent, outOfCombatMarch, killWindowLiveForShip);
+                    continue;
+                }
+
+                // G. SYNCHRONIZED TARGETED TACTICAL DEBUFF (Interdictor / Acausal Disruptor / EMP on active Kill Window)
+                if (prof.category == ShipSkillCategory.TACTICAL_DEPLOYABLE
+                        && prof.acceptsShipSystemTarget
+                        && killWindowLiveForShip
+                        && div.killWindowTarget != null) {
+                    handleSynchronizedTacticalDebuff(engine, div, ship, prof, sys, div.killWindowTarget);
                 }
             }
 
@@ -1679,16 +1758,29 @@ public final class ShipSystemCoordinator {
             }
         } else if (!prof.isDesignedToRam && effTarget != null) {
             float distE = DivisionCommanderAI.distance(ship.getLocation(), effTarget.getLocation());
-            float brakeLead = CombatPhysicsProfile.hasExtremeInertia(ship)
-                    ? Math.min(5200f, brakeDist * 0.92f)
-                    : Math.min(340f, brakeDist * 0.55f);
-            float stopBand = Math.max(540f, div.standoffRange * 0.88f) + brakeLead;
-            if (distE <= stopBand) {
-                shouldCutToggle = true;
+            boolean killWindowBurn = div.killWindowActive && effTarget == div.killWindowTarget;
+            if (killWindowBurn) {
+                float ownDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+                float brakeLead = CombatPhysicsProfile.hasExtremeInertia(ship)
+                        ? Math.min(4800f, brakeDist * 0.85f)
+                        : Math.min(240f, brakeDist * 0.45f);
+                float stopBand = Math.max(360f, ownDirectReach * 0.72f) + brakeLead;
+                if (distE <= stopBand) {
+                    shouldCutToggle = true;
+                }
+            } else {
+                float brakeLead = CombatPhysicsProfile.hasExtremeInertia(ship)
+                        ? Math.min(5200f, brakeDist * 0.92f)
+                        : Math.min(340f, brakeDist * 0.55f);
+                float stopBand = Math.max(540f, div.standoffRange * 0.88f) + brakeLead;
+                if (distE <= stopBand) {
+                    shouldCutToggle = true;
+                }
             }
         }
 
-        if (!stage2SyncCharge && !prof.isDesignedToRam && campLoc != null) {
+        if (!stage2SyncCharge && !(div.killWindowActive && effTarget == div.killWindowTarget)
+                && !prof.isDesignedToRam && campLoc != null) {
             float distSlot = DivisionCommanderAI.distance(ship.getLocation(), campLoc);
             float slotBrakeCut = CombatPhysicsProfile.hasExtremeInertia(ship)
                     ? Math.max(220f, Math.min(4800f, brakeDist * 0.90f))
@@ -1792,10 +1884,33 @@ public final class ShipSystemCoordinator {
             boolean hasDoNotPursue,
             boolean hasBackOff,
             boolean isShipExtracting,
+            boolean killWindowLiveForShip,
             Vector2f campLoc,
             ShipAPI assignedSlotTarget,
             ShipAPI effTarget,
             float now) {
+        // Spec 01 C2-INV-38: Synchronized Kill-Window Burst Closing for non-ramming linear drives
+        // (Burn Drive, Plasma Burn, Micro Burn, Orion, Nova Burst) to seize a 2-6s TSFC kill window!
+        if (killWindowLiveForShip
+                && !prof.isDesignedToRam
+                && !scoutingOrStandoffPosture
+                && div.killWindowTarget != null
+                && div.killWindowTarget.getLocation() != null
+                && isShipSystemReady(ship, prof)
+                && (!prof.dropsShield || div.killWindowExposureRisk < 0.38f)) {
+            ShipAPI kwTgt = div.killWindowTarget;
+            float ownDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+            float distE = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), kwTgt.getLocation())
+                    - ship.getCollisionRadius() - kwTgt.getCollisionRadius());
+            if (distE > Math.max(360f, ownDirectReach * 0.78f)
+                    && distE <= ownDirectReach + Math.max(450f, prof.estimatedBurstDistance * 1.35f)
+                    && isShipAlignedToPoint(ship, kwTgt.getLocation(), 26f)
+                    && isForwardCorridorClearOfFleetFriendlies(engine, ship, alive, myGroup, 420f)) {
+                ship.useSystem();
+                return true;
+            }
+        }
+
         float distFromCentroid = div.centroid != null
                 ? DivisionCommanderAI.distance(ship.getLocation(), div.centroid)
                 : 0f;
@@ -2151,9 +2266,11 @@ public final class ShipSystemCoordinator {
             ShipwideAIFlags flags,
             ShipAPI focusEnemy,
             boolean stage1Marshaling,
-            boolean delayStrikeFire) {
+            boolean delayStrikeFire,
+            boolean killWindowLiveForShip) {
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float distE = DivisionCommanderAI.distance(ship.getLocation(), focusEnemy.getLocation());
+        float distToFocusOnly = distE;
         if (ship.getShipTarget() != null && ship.getShipTarget().isAlive()
                 && !ship.getShipTarget().isHulk() && ship.getShipTarget().getOwner() != ship.getOwner()) {
             distE = Math.min(distE, DivisionCommanderAI.distance(ship.getLocation(), ship.getShipTarget().getLocation()));
@@ -2168,6 +2285,25 @@ public final class ShipSystemCoordinator {
                 if (de < distE) distE = de;
             }
         }
+        // Spec 01 C2-INV-38: Synchronized Kill-Window offensive amplifier timing — hold briefly while closing into
+        // direct-fire reach on the kill-window target, then fire simultaneously across the whole division on entry!
+        float shipDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+        if (killWindowLiveForShip && focusEnemy == div.killWindowTarget) {
+            float edgeDistToWindow = Math.max(0f, distToFocusOnly - ship.getCollisionRadius() - focusEnemy.getCollisionRadius());
+            if (edgeDistToWindow <= Math.max(shipDirectReach * 1.12f, div.avgEngageRange * 1.05f)) {
+                if (isShipSystemReady(ship, prof)
+                        && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))
+                        && ship.getFluxLevel() < 0.78f) {
+                    ship.useSystem();
+                }
+                return;
+            } else if (div.killWindowRequiresSystems
+                    && edgeDistToWindow <= shipDirectReach * 1.55f
+                    && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))) {
+                ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
+                return;
+            }
+        }
         // Spec 01 C2-INV-37 Wave 3.3: Hold synchronized offensive burst amplifiers while DELAY_STRIKE_FIRE holds
         // the division's strike release (except emergency point-blank self-defense <= 550u * rScale).
         if (delayStrikeFire
@@ -2176,7 +2312,6 @@ public final class ShipSystemCoordinator {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
             return;
         }
-        float shipDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
         float maxGunRange = Math.max(1350f * rScale, Math.max(div.avgEngageRange * 1.15f, shipDirectReach * 1.15f));
         if (stage1Marshaling && distE > Math.min(1150f * rScale, maxGunRange)) {
             ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);
@@ -2185,6 +2320,173 @@ public final class ShipSystemCoordinator {
         } else if (isShipSystemReady(ship, prof)
                 && (!prof.isToggle || (ship.getSystem() != null && !ship.getSystem().isActive()))
                 && ship.getFluxLevel() < 0.72f) {
+            ship.useSystem();
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-38: Coordinates omnidirectional agility jets & Temporal Shell at 60 Hz (zero allocation) for:
+     * (1) closing/bursting inside a 2-6s TSFC kill window, (2) sweeping across a slower heavy's strong firing arc
+     * into its blind spot when {@code angularOutmaneuverRatio >= 0.90}, and (3) preserving harassment standoff
+     * against a superior slower force when {@code harassmentTimeAdvantage >= 0.35}.
+     */
+    private static void handleSynchronizedOmniAgilityJets(
+            CombatEngineAPI engine,
+            DivisionState div,
+            ShipAPI ship,
+            ShipSkillProfile prof,
+            ShipAPI target,
+            boolean activelyAttackingIntent,
+            boolean outOfCombatMarch,
+            boolean killWindowLiveForShip) {
+        if (target == null || target.getLocation() == null || ship.getLocation() == null) return;
+        if (!isShipSystemReady(ship, prof)) return;
+        if (prof.isToggle && ship.getSystem() != null && ship.getSystem().isActive()) return;
+        if (ship.getFluxLevel() >= 0.68f) return;
+
+        float ownDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+        float edgeDist = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), target.getLocation())
+                - ship.getCollisionRadius() - target.getCollisionRadius());
+        boolean isTemporal = prof.systemIdLower.contains("temporal");
+
+        // 1. Active TSFC Kill-Window Impulse: snap-close into lethal range, or pop Temporal Shell for 3x burst DPS!
+        if (killWindowLiveForShip && div.killWindowTarget != null && div.killWindowTarget.getLocation() != null) {
+            ShipAPI kwTgt = div.killWindowTarget;
+            float kwEdgeDist = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), kwTgt.getLocation())
+                    - ship.getCollisionRadius() - kwTgt.getCollisionRadius());
+            if (isTemporal && kwEdgeDist <= ownDirectReach * 1.25f) {
+                ship.useSystem();
+                return;
+            }
+            if (kwEdgeDist > ownDirectReach * 0.72f
+                    && kwEdgeDist <= ownDirectReach + Math.max(380f, prof.estimatedBurstDistance * 1.25f)) {
+                ship.useSystem();
+                return;
+            }
+            // Also ignite agility jets to snap laterally onto target's weak sector if currently in its strong arc
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose eRose = BattlefieldFirepowerEvaluator.getShipRose(kwTgt);
+            if (eRose != null && eRose.initialized && eRose.peakSectorShortDot > 15f && kwEdgeDist <= ownDirectReach * 1.15f) {
+                float brgFromE = CombatPhysicsProfile.fastAtan2Deg(
+                        ship.getLocation().y - kwTgt.getLocation().y,
+                        ship.getLocation().x - kwTgt.getLocation().x);
+                if (eRose.sampleShortDotAtWorldAngle(brgFromE) >= eRose.peakSectorShortDot * 0.68f) {
+                    ship.useSystem();
+                    return;
+                }
+            }
+        }
+
+        if (outOfCombatMarch) return;
+
+        // 2. Outmaneuver Slower Force: cross a slower heavy's strong arc rapidly into its un-turnable flank/stern
+        if (activelyAttackingIntent
+                && div.angularOutmaneuverRatio >= 0.90f
+                && ship.getFluxLevel() < 0.54f
+                && edgeDist <= ownDirectReach * 1.35f) {
+            BattlefieldFirepowerEvaluator.ShipFirepowerRose eRose = BattlefieldFirepowerEvaluator.getShipRose(target);
+            if (eRose != null && eRose.initialized && eRose.peakSectorShortDot > 15f) {
+                float brgFromE = CombatPhysicsProfile.fastAtan2Deg(
+                        ship.getLocation().y - target.getLocation().y,
+                        ship.getLocation().x - target.getLocation().x);
+                if (eRose.sampleShortDotAtWorldAngle(brgFromE) >= eRose.peakSectorShortDot * 0.70f) {
+                    ship.useSystem();
+                    return;
+                }
+            }
+        }
+
+        // 3. Harass Superior Slower Force: maintain exact safe standoff when a superior enemy surges into gun reach
+        if (div.harassmentTimeAdvantage >= 0.35f && ship.getFluxLevel() < 0.58f) {
+            float enemyDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(target, null);
+            if (edgeDist <= enemyDirectReach * 1.04f && edgeDist >= ownDirectReach * 0.45f) {
+                ship.useSystem();
+            }
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-38: Coordinates Blink / Phase Skimmer / Displacer systems at 60 Hz (zero allocation) for
+     * instantaneous 4-second kill-window range closing and slow-heavy firing-arc jumps.
+     */
+    private static void handleSynchronizedBlinkDisplacer(
+            CombatEngineAPI engine,
+            DivisionState div,
+            ShipAPI ship,
+            ShipSkillProfile prof,
+            ShipAPI target,
+            boolean activelyAttackingIntent,
+            boolean outOfCombatMarch,
+            boolean killWindowLiveForShip) {
+        if (target == null || target.getLocation() == null || ship.getLocation() == null) return;
+        if (!isShipSystemReady(ship, prof)) return;
+        if (ship.getFluxLevel() >= 0.56f) return;
+
+        float ownDirectReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+        float blinkReach = Math.max(220f, prof.estimatedBurstDistance);
+
+        // 1. Kill-Window Instant Intercept Blink: teleport directly into lethal weapon reach during the window!
+        if (killWindowLiveForShip
+                && div.killWindowTarget != null
+                && div.killWindowTarget.getLocation() != null
+                && div.killWindowExposureRisk < 0.48f) {
+            ShipAPI kwTgt = div.killWindowTarget;
+            float kwEdgeDist = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), kwTgt.getLocation())
+                    - ship.getCollisionRadius() - kwTgt.getCollisionRadius());
+            if (kwEdgeDist > Math.max(280f, ownDirectReach * 0.68f)
+                    && kwEdgeDist <= ownDirectReach + blinkReach * 1.18f
+                    && isShipAlignedToPoint(ship, kwTgt.getLocation(), 35f)) {
+                ship.useSystem();
+                return;
+            }
+        }
+
+        // 2. Outmaneuver Slower Heavy: blink laterally out of a slow heavy's bow firing cone
+        if (!outOfCombatMarch
+                && activelyAttackingIntent
+                && div.angularOutmaneuverRatio >= 0.95f
+                && ship.getFluxLevel() < 0.46f) {
+            float edgeDist = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), target.getLocation())
+                    - ship.getCollisionRadius() - target.getCollisionRadius());
+            if (edgeDist <= ownDirectReach * 1.18f && !isShipAlignedToPoint(ship, target.getLocation(), 30f)) {
+                BattlefieldFirepowerEvaluator.ShipFirepowerRose eRose = BattlefieldFirepowerEvaluator.getShipRose(target);
+                if (eRose != null && eRose.initialized && eRose.peakSectorShortDot > 15f) {
+                    float brgFromE = CombatPhysicsProfile.fastAtan2Deg(
+                            ship.getLocation().y - target.getLocation().y,
+                            ship.getLocation().x - target.getLocation().x);
+                    if (eRose.sampleShortDotAtWorldAngle(brgFromE) >= eRose.peakSectorShortDot * 0.72f) {
+                        ship.useSystem();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-38: Fires targeted offensive debuff deployables (Interdictor Array / Acausal Disruptor / EMP)
+     * in lockstep onto an active TSFC kill-window target within system range.
+     */
+    private static void handleSynchronizedTacticalDebuff(
+            CombatEngineAPI engine,
+            DivisionState div,
+            ShipAPI ship,
+            ShipSkillProfile prof,
+            ShipSystemAPI sys,
+            ShipAPI kwTarget) {
+        if (kwTarget == null || kwTarget.getLocation() == null || ship.getLocation() == null) return;
+        if (!isShipSystemReady(ship, prof) || ship.getFluxLevel() >= 0.72f) return;
+        float sysRange = 0f;
+        try {
+            if (sys != null && sys.getSpecAPI() != null && ship.getMutableStats() != null) {
+                sysRange = sys.getSpecAPI().getRange(ship.getMutableStats());
+            }
+        } catch (Throwable ignored) {
+        }
+        if (sysRange <= 50f) {
+            sysRange = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+        }
+        float edgeDist = Math.max(0f, DivisionCommanderAI.distance(ship.getLocation(), kwTarget.getLocation())
+                - ship.getCollisionRadius() - kwTarget.getCollisionRadius());
+        if (edgeDist <= sysRange * 1.02f) {
             ship.useSystem();
         }
     }

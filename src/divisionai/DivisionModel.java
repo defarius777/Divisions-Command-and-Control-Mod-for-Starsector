@@ -289,6 +289,34 @@ public class DivisionModel {
     }
 
     /**
+     * Spec 01 / Wave 4: Structured origin tag for committed division intents (replaces fragile
+     * string-matching on log reason prose inside {@code DivisionCommanderAI.commitIntent}).
+     */
+    public enum IntentSource {
+        DOCTRINE,
+        OTC_ORDER,
+        SURVIVAL_OR_VENT,
+        ENDGAME_MOP_UP,
+        FULL_ASSAULT,
+        PLAYER_DIRECT_OBJECTIVE,
+        PLAYER_WAYPOINT,
+        PLAYER_COMBAT_ORDER;
+
+        public boolean isPlayerDirectOrder() {
+            return this == PLAYER_DIRECT_OBJECTIVE
+                    || this == PLAYER_WAYPOINT
+                    || this == PLAYER_COMBAT_ORDER;
+        }
+
+        public boolean isExemptFromRapidFlipAudit() {
+            return this == SURVIVAL_OR_VENT
+                    || this == ENDGAME_MOP_UP
+                    || this == FULL_ASSAULT
+                    || isPlayerDirectOrder();
+        }
+    }
+
+    /**
      * Kind of task the OTC hands a division while orchestrating the battle.
      */
     public enum OtcOrderType {
@@ -390,6 +418,8 @@ public class DivisionModel {
      * (zero per-tick heap allocation; divorced from Fleet-Wide Formation echelon boxes).
      */
     public static class OtcBattleZone {
+        public static final int MAX_RECON_NODES = 16;
+
         public final OtcBattleZoneType type;
         public boolean active = false;
         public float lastActiveTime = -100f;
@@ -414,6 +444,18 @@ public class DivisionModel {
         public boolean timeHorizonEvaluated = false;
         /** True only when a friendly forward-screen / scouting surface hull has a visible enemy inside its vision circle. */
         public boolean scoutDirectVisionContact = false;
+        /** True on CENTER_ANVIL when non-recon main-body surface combat divisions exist (prevents fake battleline cards in all-scout forces). */
+        public boolean isMainBodyPresent = false;
+        /** True on REAR_SANCTUARY when durable anvils, carriers, reserves, or venting divisions justify a Rear Lee envelope. */
+        public boolean hasRearLeeAssets = false;
+        /** Ordered port-to-starboard Recon Screen blanket nodes (zero-allocation primitive buffers for VAN_RECON_SCREEN). */
+        public int reconNodeCount = 0;
+        public final float[] reconNodeX = new float[MAX_RECON_NODES];
+        public final float[] reconNodeY = new float[MAX_RECON_NODES];
+        public final float[] reconNodeRadius = new float[MAX_RECON_NODES];
+        public float reconSpanWidth = 0f;
+        /** True when carrier ARMED_RECONNAISSANCE strike craft are also actively reconnoitering ahead. */
+        public boolean hasCarrierReconSupport = false;
         public float seamOpportunityScore = 0f;
         public DivisionState primaryEnemyInZone = null;
 
@@ -518,8 +560,6 @@ public class DivisionModel {
     public static class OtcTsfcBattleZoneField {
         public static final int GRID_N = 32;
         public static final int GRID_CELLS = GRID_N * GRID_N;
-        public static final float ISO_OUTER_THRESHOLD = 0.22f;
-        public static final float ISO_INNER_THRESHOLD = 0.54f;
 
         public boolean valid = false;
         public boolean hasHistory = false;
@@ -704,7 +744,6 @@ public class DivisionModel {
                 PermanentDivisionManager.MultiDivisionSetpiece.NONE;
         public final List<DivisionState> participants = new ArrayList<>();
         public final Map<String, Vector2f> marshalOffsets = new HashMap<>();
-        public final Map<String, Vector2f> passTargetOffsets = new HashMap<>();
         public final Map<String, PermanentDivisionManager.DivisionSetpieceAttack> participantSetpieces = new HashMap<>();
         public final Map<String, PermanentDivisionManager.DivisionFormation> participantFormations = new HashMap<>();
         public float createdTime;
@@ -748,7 +787,6 @@ public class DivisionModel {
         public final PersonAPI person;
         public final String commanderName;
         public final String personalityId;
-        public final int level;
 
         public float aggressionBias;      // 0.3 (timid) .. 1.6 (reckless)
         public float stationKeepingStrictness;  // higher = tighter spacing & stricter pursuit leash
@@ -775,7 +813,6 @@ public class DivisionModel {
             if (person != null && person.getStats() != null) {
                 lvl = Math.max(1, person.getStats().getLevel());
             }
-            this.level = lvl;
 
             float skillBonus = Math.min(0.25f, (lvl - 1) * 0.035f);
             switch (pId) {
@@ -916,6 +953,21 @@ public class DivisionModel {
         public float focusTargetLockedSince = -100f;
         public int focusTargetBearingShips = 0;
         public float focusTargetKillPress = 0f;
+
+        // Spec 01 C2-INV-38: Granular 10 Hz TSFC Kill-Window Calculus, Angular Outmaneuver & Superior-Force Harassment
+        public ShipAPI killWindowTarget = null;
+        public boolean killWindowActive = false;
+        public boolean killWindowRequiresSystems = false;
+        public float killWindowDurationSec = 0f;
+        public float killWindowTtkBaseSec = 999f;
+        public float killWindowTtkSysSec = 999f;
+        public float killWindowExposureRisk = 0f;
+        public float killWindowDetectedAt = -100f;
+        public float killWindowExpiresAt = -100f;
+        public float killWindowLastEvalTime = -100f;
+        public float killWindowPreferredBearingDeg = 0f;
+        public float angularOutmaneuverRatio = 0f;
+        public float harassmentTimeAdvantage = 0f;
 
         // Spec 01 C2-INV-32: Division-Leader-owned 3-band Engagement Envelope, whole-division commitment sensor,
         // synchronized short-range AMB/Strike pack-wave cycle, and peer-negotiated firing-lane sector claim
@@ -1190,8 +1242,12 @@ public class DivisionModel {
         public Boolean forceConvergenceOverride = null;
         public float convergenceScore = 0f;
         public final Vector2f convergenceFocalPoint = new Vector2f();
+        public float convergenceEnvelopeRadius = 0f;
+        public float convergenceMinCardinalRadius = 0f;
+        public final float[] directionalConvergenceRadii = new float[TIME_DIRECTIONS];
+        public boolean directionalConvergenceInitialized = false;
 
-        // 0.10s TSFC Keyframe Interpolation State (keyframes older than 2.0s are binned/discarded)
+        // 0.10s TSFC Keyframe Interpolation State (for smooth 60+ FPS Warroom animations; keyframes > 2.0s old are binned)
         public float prevTsfcKeyframeTime = -100f;
         public float currTsfcKeyframeTime = -100f;
         public boolean tsfcKeyframesInitialized = false;
@@ -1205,11 +1261,14 @@ public class DivisionModel {
         public float prevCrossfireCordonIndex = 0f;
         public float prevConvergenceScore = 0f;
         public final Vector2f prevConvergenceFocalPoint = new Vector2f();
+        public float prevConvergenceEnvelopeRadius = 0f;
+        public float prevConvergenceMinCardinalRadius = 0f;
         public final float[] prevDirectionalTimeRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpaceInnerRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpaceDominatedRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpacePotentialRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalFirepowerRadii = new float[TIME_DIRECTIONS];
+        public final float[] prevDirectionalConvergenceRadii = new float[TIME_DIRECTIONS];
 
         // Current C2 orders, station endpoint, and out-of-contact wide-arc route waypoint
         public DivisionIntentType currentIntent = DivisionIntentType.CLOSE_UP;
@@ -1261,6 +1320,7 @@ public class DivisionModel {
         public CombatAssignmentType directEscortOrderType = null;
         public ShipAPI directEscortTargetShip = null;
         public boolean lastCommittedIntentFromPlayerOrder = false;
+        public IntentSource lastIntentSource = IntentSource.DOCTRINE;
         public boolean isDesignatedMainEffort = false;
 
         public boolean isAssaultObjectiveOrder() {

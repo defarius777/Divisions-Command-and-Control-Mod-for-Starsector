@@ -94,6 +94,8 @@ public class DivisionAITestSuite {
         testReplayLossAuditCauses();
         testJsonExternalizedNomenclatureAndSubmodOverrides();
         testDeploymentBriefingWingsLayoutAndProjections();
+        testOtcBattleZonesReconBlanketAndEngagementZoneResolution();
+        testGranularTsfcKillWindowAndSystemCoordination();
         testDivisionTuningRegistryAndHarnessOnlyWrites();
         testZeroReflectionInCompiledJar();
         testCompiledJarC2MathSafetyAndRc8Linkage();
@@ -2869,6 +2871,42 @@ public class DivisionAITestSuite {
                 && "graphics/portraits/portrait_ai2b.png".equals(
                 divisionai.DivisionOtcCommandManager.resolveDynamicOtcPortrait(null, null, null, null, true));
 
+        // Verify Derelict/Explorarium -> EXPLORARIUM AUTOCOMMAND, vanilla/derived Alpha Core -> ORDO COGITATOR/MASTER
+        // (even inside Explorarium/Domain hulls like Guardian), and Alpha Core in Onslaught Mk. I -> DOMAIN ARMADA COMMAND.
+        com.fs.starfarer.api.characters.PersonAPI vanillaAlpha = createMockAiCorePerson(
+                "alpha_core", "Alpha Core", "graphics/portraits/portrait_ai2b.png", "player", 8);
+        com.fs.starfarer.api.characters.PersonAPI derivedAlpha = createMockAiCorePerson(
+                "mod_alpha_core_v2", "Modified Alpha Core", "graphics/portraits/portrait_ai2b.png", "player", 8);
+        com.fs.starfarer.api.fleet.FleetMemberAPI guardianMember = createMockFleetMemberWithHullSpec(
+                "guardian_test", "guardian", "Guardian", "Domain Explorarium");
+        com.fs.starfarer.api.fleet.FleetMemberAPI onslaughtMk1Member = createMockFleetMemberWithHullSpec(
+                "mk1_test", "onslaught_mk1", "Onslaught Mk.I", "Domain Restricted");
+        BattleGroupState derelictGrp = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        derelictGrp.factionId = "derelict";
+        derelictGrp.nomenclatureCategory = DivisionNomenclature.NomenclatureCategory.DERELICT_EXPLORARIUM;
+        BattleGroupState playerAlphaGrp = new BattleGroupState(0, new CommanderProfile(vanillaAlpha, "reckless"));
+        playerAlphaGrp.factionId = "player";
+        playerAlphaGrp.useConvergence = true;
+
+        boolean explorariumAndAlphaRulesOk =
+                "EXPLORARIUM AUTOCOMMAND".equals(DivisionNomenclature.getDerelictOtcTitle())
+                && "EXPLORARIUM AUTOCOMMAND".equals(DivisionNomenclature.resolveBattleGroupOtcTitle(derelictGrp))
+                && "EXPLORARIUM AUTOCOMMAND".equals(DivisionNomenclature.ConvergenceOrigin.DERELICT_WARDEN.fullHeaderPrefix())
+                && DivisionNomenclature.resolveConvergenceOrigin(null, guardianMember, null, derelictGrp)
+                        == DivisionNomenclature.ConvergenceOrigin.DERELICT_WARDEN
+                && DivisionNomenclature.resolveConvergenceOrigin(vanillaAlpha, guardianMember, null, playerAlphaGrp)
+                        == DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR
+                && "ORDO COGITATOR/MASTER".equals(
+                        DivisionNomenclature.resolveConvergenceHeaderPair(vanillaAlpha, guardianMember, null, playerAlphaGrp)[0]
+                        + DivisionNomenclature.resolveConvergenceHeaderPair(vanillaAlpha, guardianMember, null, playerAlphaGrp)[1])
+                && DivisionNomenclature.resolveConvergenceOrigin(derivedAlpha, guardianMember, null, playerAlphaGrp)
+                        == DivisionNomenclature.ConvergenceOrigin.REMNANT_COGITATOR
+                && DivisionNomenclature.resolveConvergenceOrigin(vanillaAlpha, onslaughtMk1Member, null, playerAlphaGrp)
+                        == DivisionNomenclature.ConvergenceOrigin.DOMAIN_ARMADA
+                && "DOMAIN ARMADA COMMAND".equals(
+                        DivisionNomenclature.resolveConvergenceHeaderPair(vanillaAlpha, onslaughtMk1Member, null, playerAlphaGrp)[0]
+                        + DivisionNomenclature.resolveConvergenceHeaderPair(vanillaAlpha, onslaughtMk1Member, null, playerAlphaGrp)[1]);
+
         boolean originsOk = divisionai.DivisionNomenclature.resolveConvergenceOrigin(sierra, null, null, null)
                 == divisionai.DivisionNomenclature.ConvergenceOrigin.PHASE_CONCORD
                 && divisionai.DivisionNomenclature.resolveConvergenceOrigin(barrow, null, null, null)
@@ -2884,7 +2922,8 @@ public class DivisionAITestSuite {
                 && divisionai.DivisionNomenclature.resolveConvergenceOrigin(crownNeuko, null, null, null)
                 == divisionai.DivisionNomenclature.ConvergenceOrigin.AURORAN_SYNCORE
                 && divisionai.DivisionNomenclature.resolveConvergenceOrigin(smsAlpha, null, null, null)
-                == divisionai.DivisionNomenclature.ConvergenceOrigin.GENERIC_CONVERGENCE;
+                == divisionai.DivisionNomenclature.ConvergenceOrigin.GENERIC_CONVERGENCE
+                && explorariumAndAlphaRulesOk;
 
         float defaultAspect = divisionai.DivisionAISettings.getConvergencePortraitAspectRatio();
         divisionai.DivisionAISettings.testConvergencePortraitAspectOverride =
@@ -3371,6 +3410,43 @@ public class DivisionAITestSuite {
                     if ("getPortraitSprite".equals(n)) return portrait;
                     if ("getFaction".equals(n)) return fac;
                     if ("getStats".equals(n)) return stats;
+                    Class<?> rt = m.getReturnType();
+                    if (rt == boolean.class) return false;
+                    if (rt == int.class) return 0;
+                    if (rt == float.class) return 0f;
+                    return null;
+                });
+    }
+
+    private static com.fs.starfarer.api.fleet.FleetMemberAPI createMockFleetMemberWithHullSpec(
+            final String memberId,
+            final String hullId,
+            final String hullName,
+            final String manufacturer) {
+        final com.fs.starfarer.api.combat.ShipHullSpecAPI hullSpec =
+                (com.fs.starfarer.api.combat.ShipHullSpecAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        DivisionAITestSuite.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ShipHullSpecAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("getHullId".equals(n) || "getBaseHullId".equals(n)) return hullId;
+                            if ("getHullName".equals(n) || "getHullNameWithDashClass".equals(n)) return hullName;
+                            if ("getManufacturer".equals(n)) return manufacturer;
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
+        return (com.fs.starfarer.api.fleet.FleetMemberAPI) java.lang.reflect.Proxy.newProxyInstance(
+                DivisionAITestSuite.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
+                (p, m, a) -> {
+                    String n = m.getName();
+                    if ("getId".equals(n)) return memberId;
+                    if ("getHullId".equals(n)) return hullId;
+                    if ("getHullSpec".equals(n)) return hullSpec;
+                    if ("getShipName".equals(n)) return hullName;
                     Class<?> rt = m.getReturnType();
                     if (rt == boolean.class) return false;
                     if (rt == int.class) return 0;
@@ -4286,6 +4362,83 @@ public class DivisionAITestSuite {
                     && "Mess Swarm".equals(DivisionNomenclature.resolveBattleGroupOtcTitle(messGrp))
                     && DivisionNomenclature.getThreatFrameCount() == 6;
 
+            // 1b. AI-to-Player Nomenclature Synchronization check:
+            //     Verify every synced player preset matches its corresponding AI faction across all 24 archetypes,
+            //     battleship numbering / dot-Roman rules, OTC title, voidstrike term, summary length (<= 105),
+            //     and requiresFactions gating.
+            String[][] aiToPresetPairs = {
+                    {"hegemony", "HEGEMONY_NAVY"},
+                    {"ironshell", "HEGEMONY_NAVY"},
+                    {"tritachyon", "TRITACHYON_CORPORATE"},
+                    {"sindrian_diktat", "SINDRIAN_DIKTAT"},
+                    {"lions_guard", "SINDRIAN_GUARD"},
+                    {"luddic_church", "LUDDIC_ARMADA"},
+                    {"knights_of_ludd", "KNIGHTS_OF_LUDD"},
+                    {"mayasuran_guard", "MAYASURAN_NAVY"},
+                    {"diktat_achilles", "DIKTAT_REFORMER"},
+                    {"uaf", "UAF_AURORAN"},
+                    {"uaf_november", "UAF_NOVEMBER"},
+                    {"interstellarimperium", "INTERSTELLAR_IMPERIUM"},
+                    {"ii_imperial_guard", "IMPERIAL_GUARD"},
+                    {"tahlan_legioinfernalis", "LEGIO_INFERNALIS"},
+                    {"armaarmatura", "ARMA_ARMATURA"},
+                    {"diableavionics", "DIABLE_AVIONICS"},
+            };
+            boolean aiSyncOk = selectablePresets.size() == 14 && allPresets.size() >= 27;
+            StringBuilder aiSyncErr = new StringBuilder();
+            for (DivisionNomenclature.NamingPresetDef def : allPresets) {
+                if (def.summary != null && def.summary.length() > 105) {
+                    aiSyncOk = false;
+                    aiSyncErr.append("summary>105:").append(def.id).append("; ");
+                }
+            }
+            for (String[] pair : aiToPresetPairs) {
+                String fid = pair[0];
+                String pid = pair[1];
+                DivisionNomenclature.NamingPresetDef pdef = DivisionNomenclature.getNamingPresetDefExact(pid);
+                if (pdef == null || !pdef.playerSelectable) {
+                    aiSyncOk = false;
+                    aiSyncErr.append("missingPreset:").append(pid).append("; ");
+                    continue;
+                }
+                DivisionNomenclature.PlayerNamingConfig pCfg = new DivisionNomenclature.PlayerNamingConfig();
+                pCfg.setPresetById(pid);
+                for (DivisionArchetype arch : DivisionArchetype.values()) {
+                    String aiName = DivisionNomenclature.formatFactionDivisionName(fid, null, arch, 1);
+                    String plName = DivisionNomenclature.formatDivisionNameWithConfig(pCfg, arch, 1);
+                    if (!aiName.equals(plName)) {
+                        aiSyncOk = false;
+                        aiSyncErr.append(fid).append("/").append(arch.name())
+                                .append(":ai='").append(aiName).append("'!=pl='").append(plName).append("'; ");
+                        break;
+                    }
+                }
+            }
+            // Also verify Persean Navarchy cleaned of retired Mora/Lochos + Pirate Warbands / Path / Indie / Merc exist
+            DivisionNomenclature.PlayerNamingConfig perCfg = new DivisionNomenclature.PlayerNamingConfig();
+            perCfg.setPresetById("PERSEAN_NAVARCHY");
+            String perCa = DivisionNomenclature.formatDivisionNameWithConfig(perCfg, DivisionArchetype.CRUISER_DIVISION, 1);
+            String perDd = DivisionNomenclature.formatDivisionNameWithConfig(perCfg, DivisionArchetype.DESTROYER_DIVISION, 1);
+            String migMora = DivisionNomenclature.migrateLegacyDivisionName("Cruiser Mora I", DivisionArchetype.CRUISER_DIVISION);
+            String migLochos = DivisionNomenclature.migrateLegacyDivisionName("Destroyer Lochos II", DivisionArchetype.DESTROYER_DIVISION);
+            if (!"Cruiser Squadron I".equals(perCa)
+                    || !"Destroyer Flotilla I".equals(perDd)
+                    || !"Cruiser Squadron I".equals(migMora)
+                    || !"Destroyer Flotilla II".equals(migLochos)
+                    || !"League Navarchy".equals(perCfg.getPresetDef().defaultOtcTitle)
+                    || DivisionNomenclature.getNamingPresetDefExact("LUDDIC_PATH") == null
+                    || DivisionNomenclature.getNamingPresetDefExact("INDEPENDENT_FREE_CAPTAIN") == null
+                    || DivisionNomenclature.getNamingPresetDefExact("MERCENARY_COMPANY") == null) {
+                aiSyncOk = false;
+                aiSyncErr.append("perseanOrCoreMismatch(").append(perCa).append(",").append(perDd)
+                        .append(",").append(migMora).append(",").append(migLochos).append(")");
+            }
+
+            check(aiSyncOk,
+                    "Player-selectable nomenclatures synchronized 1:1 with live AI faction nomenclatures (14 core + 9 modded auto-unlocked, zero drift)",
+                    String.format(Locale.ROOT, "coreSelectable=%d, totalPresets=%d, err=[%s]",
+                            selectablePresets.size(), allPresets.size(), aiSyncErr.toString()));
+
             // 2. Apply simulated submod JSON overlay adding a custom player-selectable preset, custom faction,
             //    custom Convergence origin, custom phonetic callsigns, and custom special nomenclatures.
             String overlayJson = "{"
@@ -4745,6 +4898,538 @@ public class DivisionAITestSuite {
         @Override public void setTargetOverride(com.fs.starfarer.api.combat.ShipAPI target) {}
     }
 
+
+    /**
+     * Scenario 85: OTC Battle Zones Unified Recon Screen Blanket, Heavy Vanguard Exclusion,
+     * Presence-Gated Main Body & Rear Lee, 1-to-1 Objective Ownership, Far-Edge Rear Guard & Side-1 Parity.
+     */
+    private static void testOtcBattleZonesReconBlanketAndEngagementZoneResolution() {
+        System.out.println("\n--- Scenario 85: OTC Battle Zones Recon Blanket, Presence Gating & Engagement Zone Stability ---");
+        // 1. Opening phase all-frigate scout blanket + light carrier (Battle 17 pattern): 5 scouting frigates across x=[-5200..+6800]
+        BattleGroupState pGroup = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState eGroup = new BattleGroupState(1, new CommanderProfile(null, "aggressive"));
+        pGroup.authority = PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION;
+        SimArena arena = new SimArena("BZ Recon Blanket", "test", pGroup, eGroup);
+        arena.mapWidth = 18000f;
+        arena.mapHeight = 18000f;
+        arena.elapsedTime = 25.0f;
+        arena.enableFogOfWar();
+
+        float[] scoutXs = {-5200f, -2100f, 350f, 3400f, 6800f};
+        float[] scoutYs = {-1600f, -2100f, -2400f, -2000f, -1550f};
+        List<DivisionState> scouts = new ArrayList<DivisionState>();
+        for (int i = 0; i < scoutXs.length; i++) {
+            DivisionState d = new DivisionState("p_frg_" + i, 0, i + 1,
+                    DivisionArchetype.FRIGATE_DIVISION, "Frigate Div " + (i + 1), new CommanderProfile(null, "steady"));
+            d.openingMission = PermanentDivisionManager.DivisionMissionType.SCOUTING;
+            d.mainMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+            d.lineStation = PermanentDivisionManager.LineStation.VAN;
+            arena.addShip(d, "s_frg_" + i, "HSS Scout " + i, "tempest", HullSize.FRIGATE,
+                    scoutXs[i], scoutYs[i], 130f, 700f, 0, 0);
+            pGroup.divisions.add(d);
+            scouts.add(d);
+        }
+        DivisionState cvDiv = new DivisionState("p_cv_1", 0, 10,
+                DivisionArchetype.LIGHT_CARRIER_DIVISION, "Light Carrier Div 1", new CommanderProfile(null, "steady"));
+        cvDiv.openingMission = PermanentDivisionManager.DivisionMissionType.CARRIER_STANDOFF;
+        cvDiv.mainMission = PermanentDivisionManager.DivisionMissionType.CARRIER_STANDOFF;
+        cvDiv.strikeCraftOpeningMission = PermanentDivisionManager.StrikeCraftMissionType.ARMED_RECONNAISSANCE;
+        cvDiv.lineStation = PermanentDivisionManager.LineStation.REAR;
+        arena.addShip(cvDiv, "s_cv_1", "HSS Heron", "heron", HullSize.CRUISER, 0f, -5200f, 65f, 800f, 0, 3);
+        pGroup.divisions.add(cvDiv);
+
+        // Unspotted distant enemy far north (outside FoW)
+        DivisionState eDiv0 = new DivisionState("e_line_1", 1, 1,
+                DivisionArchetype.CRUISER_DIVISION, "Enemy Line 1", new CommanderProfile(null, "aggressive"));
+        arena.addShip(eDiv0, "es_1", "HSS Dominator", "dominator", HullSize.CRUISER, 0f, 6500f, 55f, 1000f, 0, 0);
+        eGroup.divisions.add(eDiv0);
+
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, eGroup);
+        divisionai.OtcAI.updateOtcBattleZones(arena.engineProxy, pGroup, eGroup, 25.0f);
+
+        divisionai.DivisionModel.OtcBattleZone zVan = pGroup.battleZones[divisionai.DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN.ordinal()];
+        divisionai.DivisionModel.OtcBattleZone zAnv = pGroup.battleZones[divisionai.DivisionModel.OtcBattleZoneType.CENTER_ANVIL.ordinal()];
+        divisionai.DivisionModel.OtcBattleZone zPort = pGroup.battleZones[divisionai.DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR.ordinal()];
+        divisionai.DivisionModel.OtcBattleZone zStbd = pGroup.battleZones[divisionai.DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR.ordinal()];
+        divisionai.DivisionModel.OtcBattleZone zRear = pGroup.battleZones[divisionai.DivisionModel.OtcBattleZoneType.REAR_SANCTUARY.ordinal()];
+
+        boolean sortedAsc = zVan.reconNodeCount == 5;
+        for (int i = 1; i < zVan.reconNodeCount; i++) {
+            if (zVan.reconNodeX[i] < zVan.reconNodeX[i - 1]) sortedAsc = false;
+        }
+        boolean allScoutsAssignedVan = true;
+        for (DivisionState sc : scouts) {
+            if (sc.assignedBattleZone != divisionai.DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) {
+                allScoutsAssignedVan = false;
+            }
+        }
+        String vanActionText = TsfcWarroomRenderer.describeBattleZoneOtcAction(zVan, pGroup, 25.0f);
+        boolean blanketOk = zVan.active && sortedAsc && zVan.reconSpanWidth >= 10000f
+                && Math.abs(zVan.center.x - 650f) < 1200f
+                && zVan.hasCarrierReconSupport
+                && allScoutsAssignedVan
+                && vanActionText.contains("5 scouting divisions + strike craft")
+                && !zAnv.active && !zAnv.isMainBodyPresent
+                && !zPort.active && !zStbd.active
+                && zRear.active && zRear.hasRearLeeAssets;
+
+        // Remove carrier -> no rear-lee assets left -> Rear Sanctuary must deactivate cleanly
+        pGroup.divisions.remove(cvDiv);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateOtcBattleZones(arena.engineProxy, pGroup, eGroup, 26.0f);
+        boolean noPhantomRearLee = !zRear.active && !zRear.hasRearLeeAssets;
+
+        // 2. Mixed Fleet (Battle 16 pattern): Battlecruiser on CLOSE_ACTION + LineStation.VAN must NEVER be in VAN_RECON_SCREEN
+        DivisionState bcDiv = new DivisionState("p_bc_1", 0, 20,
+                DivisionArchetype.BATTLECRUISER_DIVISION, "Battlecruiser Div 1", new CommanderProfile(null, "steady"));
+        bcDiv.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        bcDiv.mainMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        bcDiv.lineStation = PermanentDivisionManager.LineStation.VAN;
+        arena.addShip(bcDiv, "s_bc_1", "HSS Conquest", "conquest", HullSize.CAPITAL_SHIP, -400f, -3500f, 65f, 1100f, 0, 0);
+        pGroup.divisions.add(bcDiv);
+        divisionai.OtcAI.updateTelemetry(arena.engineProxy, pGroup);
+        divisionai.OtcAI.updateOtcBattleZones(arena.engineProxy, pGroup, eGroup, 27.0f);
+        boolean heavyExcludedOk = zVan.reconNodeCount == 5
+                && bcDiv.assignedBattleZone != divisionai.DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
+                && zAnv.active && zAnv.isMainBodyPresent;
+
+        // 3. Contested Engagement Zones: 1-to-1 Objective Ownership + Far-Edge Anti-Phantom-REAR-SECTOR + Zero-Engaged CLOSING
+        BattleGroupState p2 = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState e2 = new BattleGroupState(1, new CommanderProfile(null, "aggressive"));
+        p2.mainBodyContactDeveloped = true;
+        SimArena arena2 = new SimArena("EZ Resolution", "test", p2, e2);
+        arena2.mapWidth = 18000f;
+        arena2.mapHeight = 18000f;
+        arena2.elapsedTime = 140.0f;
+
+        final org.lwjgl.util.vector.Vector2f relayLoc = new org.lwjgl.util.vector.Vector2f(-2000f, 7500f);
+        com.fs.starfarer.api.combat.BattleObjectiveAPI commRelayBeta = (com.fs.starfarer.api.combat.BattleObjectiveAPI)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        com.fs.starfarer.api.combat.BattleObjectiveAPI.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.BattleObjectiveAPI.class},
+                        (p, m, a) -> {
+                            String n = m.getName();
+                            if ("getType".equals(n)) return "comm_relay";
+                            if ("getDisplayName".equals(n)) return "Comm Relay Beta";
+                            if ("getLocation".equals(n)) return relayLoc;
+                            if ("getOwner".equals(n)) return Integer.valueOf(0);
+                            if ("equals".equals(n)) return Boolean.valueOf(p == a[0]);
+                            if ("hashCode".equals(n)) return Integer.valueOf(System.identityHashCode(p));
+                            Class<?> rt = m.getReturnType();
+                            return rt == boolean.class ? Boolean.FALSE : (rt == int.class ? 0 : (rt == float.class ? 0f : null));
+                        });
+        arena2.objectives.add(commRelayBeta);
+
+        DivisionState pfA = new DivisionState("pf_a", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Cruiser A", new CommanderProfile(null, "steady"));
+        DivisionState pfB = new DivisionState("pf_b", 0, 2, DivisionArchetype.CRUISER_DIVISION, "Cruiser B", new CommanderProfile(null, "steady"));
+        arena2.addShip(pfA, "pfa1", "HSS Eagle A", "eagle", HullSize.CRUISER, -2600f, 7000f, 75f, 1000f, 0, 0);
+        arena2.addShip(pfB, "pfb1", "HSS Eagle B", "eagle", HullSize.CRUISER, 1800f, 6800f, 75f, 1000f, 0, 0);
+        p2.divisions.add(pfA);
+        p2.divisions.add(pfB);
+
+        // Two enemy clusters near the far north edge, both within range of Comm Relay Beta if not 1-to-1 gated,
+        // plus one far-port north remnant that previously triggered a phantom "REAR SECTOR" when axis tilted sideways!
+        DivisionState efA = new DivisionState("ef_a", 1, 1, DivisionArchetype.CRUISER_DIVISION, "Enemy A", new CommanderProfile(null, "aggressive"));
+        DivisionState efB = new DivisionState("ef_b", 1, 2, DivisionArchetype.CRUISER_DIVISION, "Enemy B", new CommanderProfile(null, "aggressive"));
+        DivisionState efC = new DivisionState("ef_c", 1, 3, DivisionArchetype.BATTLESHIP_DIVISION, "Enemy C", new CommanderProfile(null, "aggressive"));
+        arena2.addShip(efA, "efa1", "HSS Enforcer A", "enforcer", HullSize.DESTROYER, -2500f, 7950f, 65f, 900f, 0, 0);
+        arena2.addShip(efB, "efb1", "HSS Enforcer B", "enforcer", HullSize.DESTROYER, -950f, 7650f, 65f, 900f, 0, 0);
+        arena2.addShip(efC, "efc1", "HSS Onslaught C", "onslaught", HullSize.CAPITAL_SHIP, 2500f, 7600f, 45f, 1100f, 0, 0);
+        e2.divisions.add(efA);
+        e2.divisions.add(efB);
+        e2.divisions.add(efC);
+
+        divisionai.OtcAI.updateTelemetry(arena2.engineProxy, p2);
+        divisionai.OtcAI.updateTelemetry(arena2.engineProxy, e2);
+        divisionai.OtcAI.updateOtcBattleZones(arena2.engineProxy, p2, e2, 140.0f);
+
+        java.util.Set<String> ezTitles = new java.util.HashSet<String>();
+        boolean uniqueTitlesOk = p2.activeEngagementZoneCount >= 2;
+        boolean noPhantomNorthRear = true;
+        for (int i = 0; i < p2.activeEngagementZoneCount; i++) {
+            divisionai.DivisionModel.OtcEngagementZone ez = p2.engagementZones[i];
+            if (!ezTitles.add(ez.zoneTitle)) uniqueTitlesOk = false;
+            if ("REAR SECTOR".equals(ez.zoneTitle)) noPhantomNorthRear = false;
+        }
+
+        // Verify closing zero-engaged Engagement Zone reports CLOSING (never FIRE INFERIORITY)
+        divisionai.DivisionModel.OtcEngagementZone closingProbe = new divisionai.DivisionModel.OtcEngagementZone();
+        closingProbe.active = true;
+        closingProbe.engagedFriendlyTsfNow = 0f;
+        closingProbe.inboundFriendlyTsf15s = 0f;
+        closingProbe.engagedHostileTsfNow = 180f;
+        closingProbe.mainBodyArrivalEtaSec = 18f;
+        closingProbe.inboundMainBodyDivision = bcDiv;
+        String closingStatus = TsfcWarroomRenderer.describeEngagementZoneForceStatus(closingProbe);
+        String closingAction = TsfcWarroomRenderer.describeEngagementZoneOtcAction(closingProbe, 0, p2, 140.0f);
+        boolean closingStatusOk = "CLOSING".equals(closingStatus) && closingAction.contains("Battlecruiser Div 1");
+
+        // 4. Symmetric Side-1 (Enemy OTC, facing -Y) Recon Screen Blanket parity
+        BattleGroupState s1 = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        BattleGroupState s0 = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        SimArena arena3 = new SimArena("BZ Side-1 Parity", "test", s0, s1);
+        arena3.mapWidth = 18000f;
+        arena3.mapHeight = 18000f;
+        arena3.elapsedTime = 20.0f;
+        arena3.enableFogOfWar();
+        for (int i = 0; i < 3; i++) {
+            DivisionState d = new DivisionState("e_sc_" + i, 1, i + 1,
+                    DivisionArchetype.FRIGATE_DIVISION, "Enemy Scout " + (i + 1), new CommanderProfile(null, "steady"));
+            d.openingMission = PermanentDivisionManager.DivisionMissionType.SCOUTING;
+            d.lineStation = PermanentDivisionManager.LineStation.VAN;
+            arena3.addShip(d, "esc_" + i, "HSS Wolf " + i, "wolf", HullSize.FRIGATE,
+                    -3000f + i * 3000f, 3200f, 130f, 700f, 0, 0);
+            s1.divisions.add(d);
+        }
+        DivisionState dummyP0 = new DivisionState("p_dummy", 0, 1,
+                DivisionArchetype.CRUISER_DIVISION, "Player Line", new CommanderProfile(null, "steady"));
+        arena3.addShip(dummyP0, "pd1", "HSS Eagle", "eagle", HullSize.CRUISER, 0f, -6500f, 70f, 950f, 0, 0);
+        s0.divisions.add(dummyP0);
+        divisionai.OtcAI.updateTelemetry(arena3.engineProxy, s1);
+        divisionai.OtcAI.updateTelemetry(arena3.engineProxy, s0);
+        divisionai.OtcAI.updateOtcBattleZones(arena3.engineProxy, s1, s0, 20.0f);
+        divisionai.DivisionModel.OtcBattleZone eVan = s1.battleZones[divisionai.DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN.ordinal()];
+        boolean side1ParityOk = eVan.active && eVan.reconNodeCount == 3
+                && eVan.reconSpanWidth >= 5000f
+                && Math.abs(eVan.center.x) < 600f;
+
+        check(blanketOk && noPhantomRearLee && heavyExcludedOk && uniqueTitlesOk
+                        && noPhantomNorthRear && closingStatusOk && side1ParityOk,
+                "OTC Battle Zones Recon Screen Blanket, Heavy Exclusion, Presence Gating, 1-to-1 Objective Titles, Far-Edge Rear Guard & Side-1 Parity",
+                String.format(Locale.ROOT,
+                        "blanket=%b(nodes=%d,span=%.0f,ctrX=%.0f,'%s'), noPhantomRearLee=%b, heavyExcl=%b, uniqueTitles=%b(ez=%d,%s), noNorthRear=%b, closing=%b('%s'), side1=%b",
+                        blanketOk, zVan.reconNodeCount, zVan.reconSpanWidth, zVan.center.x, vanActionText,
+                        noPhantomRearLee, heavyExcludedOk, uniqueTitlesOk, p2.activeEngagementZoneCount, ezTitles,
+                        noPhantomNorthRear, closingStatusOk, closingStatus, side1ParityOk));
+    }
+
+    /**
+     * Scenario 86: Spec 01 C2-INV-38 Granular TSFC 4-Second Kill-Window Calculus,
+     * Synchronized 5-Ship System Execution, Exposure Veto, Superior-Force Harassment
+     * & Slow-Heavy Angular Outmaneuvering (Player + Side-1 Parity).
+     */
+    private static void testGranularTsfcKillWindowAndSystemCoordination() {
+        System.out.println("\n--- Scenario 86: Granular TSFC 4-Second Kill-Window Calculus & Ship-System Coordination (C2-INV-38) ---");
+        divisionai.BattlefieldFirepowerEvaluator.resetForNewBattle();
+
+        // Helper for uniform direct-fire mounts on SimShipState
+        // Subtest A: 5-ship destroyer division at 1,200u from an enemy cruiser overloaded for 4.0s.
+        // Without ship systems: gap ~200-350u at 90 su/s -> ~3.5s closing leaves <0.6s firing -> TTK_base > 4.0s (safe).
+        // With synchronized ship systems (burn/jets/skimmer/offensive amp): TTK_sys <= 4.0s -> window opens & fires systems!
+        BattleGroupState pGrpA = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState eGrpA = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        SimArena arenaA = new SimArena("TSFC 5-Ship 4s Window", "c2_inv_38_a", pGrpA, eGrpA);
+        arenaA.elapsedTime = 60.0f;
+        DivisionState pDivA = new DivisionState("p_wolf_5", 0, 1, DivisionArchetype.DESTROYER_DIVISION,
+                "Destroyer Div 1", new CommanderProfile(null, "steady"));
+        pDivA.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        DivisionState eDivA = new DivisionState("e_cru_1", 1, 1, DivisionArchetype.CRUISER_DIVISION,
+                "Enemy Cruiser Div 1", new CommanderProfile(null, "steady"));
+        eDivA.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+
+        String[] sysIds = new String[]{"burndrive", "plasmaburn", "maneuveringjets", "phaseskimmer", "highenergyfocus"};
+        String[] sysNames = new String[]{"Burn Drive", "Plasma Burn", "Maneuvering Jets", "Phase Skimmer", "High Energy Focus"};
+        float[] xs = new float[]{-240f, -120f, 0f, 120f, 240f};
+        SimArena.SimShipState[] packA = new SimArena.SimShipState[5];
+        for (int i = 0; i < 5; i++) {
+            SimArena.SimShipState st = arenaA.addShip(pDivA, "pd_" + i, "HSS Raider " + (i + 1),
+                    "hammerhead", HullSize.DESTROYER, xs[i], -1240f, 90f, 800f, 0, 0);
+            st.detailedCombatModel = true;
+            st.maxHullHp = 4500f;
+            st.hullLevel = 1.0f;
+            st.fluxLevel = 0.12f;
+            st.maxFluxCap = 5000f;
+            st.gunDps = 620f;
+            st.facing = 90f;
+            st.collisionRadius = 80f;
+            st.systemId = sysIds[i];
+            st.systemName = sysNames[i];
+            st.systemOnOff = "burndrive".equals(sysIds[i]);
+            st.systemAmmo = 3;
+            st.systemMaxAmmo = 3;
+            st.addWeaponMount(new SimArena.SimWeaponMount("heavyac_" + i,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                    com.fs.starfarer.api.combat.DamageType.KINETIC,
+                    800f, 90f, 0f, 620f, 620f, 240f, 1.0f, false, 0, false, false, false));
+            st.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE, 1.0f);
+            st.aiFlags.setFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DELAY_STRIKE_FIRE, 1.0f);
+            packA[i] = st;
+        }
+        SimArena.SimShipState targetCruA = arenaA.addShip(eDivA, "ec_0", "TTS Eagle", "eagle",
+                HullSize.CRUISER, 0f, 0f, 70f, 950f, 0, 0);
+        targetCruA.detailedCombatModel = true;
+        targetCruA.maxHullHp = 11000f;
+        targetCruA.hullLevel = 0.72f;
+        targetCruA.armorRating = 900f;
+        targetCruA.maxFluxCap = 9000f;
+        targetCruA.fluxLevel = 0.96f;
+        targetCruA.overloadTimer = 4.0f;
+        targetCruA.collisionRadius = 125f;
+        targetCruA.gunDps = 550f;
+        targetCruA.addWeaponMount(new SimArena.SimWeaponMount("graviton_e",
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY,
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                com.fs.starfarer.api.combat.DamageType.ENERGY,
+                950f, 180f, 0f, 550f, 550f, 220f, 1.0f, false, 0, false, false, false));
+
+        pGrpA.divisions.add(pDivA);
+        eGrpA.divisions.add(eDivA);
+        pDivA.targetEnemyDivision = eDivA;
+        pDivA.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+        pDivA.localForceRatio = 1.10f;
+        divisionai.OtcAI.updateTelemetry(arenaA.engineProxy, pGrpA);
+        divisionai.OtcAI.updateTelemetry(arenaA.engineProxy, eGrpA);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                arenaA.engineProxy, 60.0f, pGrpA, null, eGrpA, eGrpA, pGrpA);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateGranularTsfcKillWindow(arenaA.engineProxy, pDivA, pGrpA, 60.0f);
+
+        boolean aWindowOpen = pDivA.killWindowActive && pDivA.killWindowTarget == targetCruA.proxy;
+        float aTtkBase = pDivA.killWindowTtkBaseSec;
+        float aTtkSys = pDivA.killWindowTtkSysSec;
+        float aWinSec = pDivA.killWindowDurationSec;
+        boolean aSysUnlocked = pDivA.killWindowRequiresSystems
+                && aTtkBase > aWinSec
+                && aTtkSys <= aWinSec;
+
+        // Run 60 Hz ShipSystemCoordinator across the 5-ship pack to confirm synchronized system execution + flag release!
+        divisionai.ShipSystemCoordinator.advanceEveryFrame(arenaA.engineProxy, pGrpA, null, eGrpA, 0.016f);
+        int activatedCount = 0;
+        boolean flagsReleased = true;
+        for (int i = 0; i < 5; i++) {
+            if (packA[i].systemActive) activatedCount++;
+            if (packA[i].aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DO_NOT_PURSUE)
+                    || packA[i].aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.DELAY_STRIKE_FIRE)
+                    || !packA[i].aiFlags.hasFlag(com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags.HARASS_MOVE_IN)) {
+                flagsReleased = false;
+            }
+        }
+        // Offensive amp ship (index 4) holds briefly while outside reach, then fires once inside direct reach
+        packA[4].location.set(0f, -860f);
+        arenaA.elapsedTime = 60.05f;
+        divisionai.ShipSystemCoordinator.advanceEveryFrame(arenaA.engineProxy, pGrpA, null, eGrpA, 0.016f);
+        boolean ampFiredInRange = packA[4].systemActive;
+        boolean aSystemsCoordinated = activatedCount >= 4 && ampFiredInRange && flagsReleased;
+
+        // Subtest B: Covered target -> 3 fresh heavy enemy battleships screening overloaded cruiser must VETO the dive!
+        SimArena.SimShipState guard1 = arenaA.addShip(eDivA, "eg_1", "HSS Onslaught 1", "onslaught",
+                HullSize.CAPITAL_SHIP, -260f, -220f, 45f, 1150f, 0, 0);
+        SimArena.SimShipState guard2 = arenaA.addShip(eDivA, "eg_2", "HSS Onslaught 2", "onslaught",
+                HullSize.CAPITAL_SHIP, 260f, -220f, 45f, 1150f, 0, 0);
+        SimArena.SimShipState guard3 = arenaA.addShip(eDivA, "eg_3", "HSS Onslaught 3", "onslaught",
+                HullSize.CAPITAL_SHIP, 0f, -300f, 45f, 1150f, 0, 0);
+        for (SimArena.SimShipState g : new SimArena.SimShipState[]{guard1, guard2, guard3}) {
+            g.detailedCombatModel = true;
+            g.maxHullHp = 22000f;
+            g.hullLevel = 1.0f;
+            g.fluxLevel = 0.05f;
+            g.gunDps = 2200f;
+            g.facing = -90f;
+            g.addWeaponMount(new SimArena.SimWeaponMount("tpc_" + g.id,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE,
+                    com.fs.starfarer.api.combat.DamageType.HIGH_EXPLOSIVE,
+                    1200f, 120f, 0f, 2200f, 2200f, 800f, 1.0f, false, 0, false, false, false));
+        }
+        divisionai.OtcAI.updateTelemetry(arenaA.engineProxy, eGrpA);
+        pDivA.localForceRatio = 0.50f;
+        arenaA.elapsedTime = 60.25f;
+        divisionai.BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                arenaA.engineProxy, 60.25f, pGrpA, null, eGrpA, eGrpA, pGrpA);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateGranularTsfcKillWindow(arenaA.engineProxy, pDivA, pGrpA, 60.25f);
+        boolean bCoveredVetoed = !pDivA.killWindowActive;
+
+        // Subtest C: Superior slow enemy force (far away) + 1 isolated straggler ahead -> harassment advantage AND isolation kill window!
+        BattleGroupState pGrpC = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState eGrpC = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        SimArena arenaC = new SimArena("TSFC Superior Harassment", "c2_inv_38_c", pGrpC, eGrpC);
+        arenaC.elapsedTime = 65.0f;
+        DivisionState pDivC = new DivisionState("p_harass_5", 0, 1, DivisionArchetype.DESTROYER_DIVISION,
+                "Harasser Div 1", new CommanderProfile(null, "steady"));
+        pDivC.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        DivisionState eDivC = new DivisionState("e_sup_1", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION,
+                "Enemy Battle Line", new CommanderProfile(null, "steady"));
+        eDivC.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        for (int i = 0; i < 5; i++) {
+            SimArena.SimShipState st = arenaC.addShip(pDivC, "ph_" + i, "HSS Sunder " + (i + 1),
+                    "sunder", HullSize.DESTROYER, (i - 2) * 140f, -950f, 125f, 1050f, 0, 0);
+            st.detailedCombatModel = true;
+            st.maxHullHp = 4000f;
+            st.hullLevel = 1.0f;
+            st.fluxLevel = 0.10f;
+            st.facing = 90f;
+            st.collisionRadius = 75f;
+            st.systemId = "highenergyfocus";
+            st.systemName = "High Energy Focus";
+            st.addWeaponMount(new SimArena.SimWeaponMount("hil_" + i,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE,
+                    com.fs.starfarer.api.combat.DamageType.ENERGY,
+                    1100f, 90f, 0f, 700f, 700f, 300f, 1.0f, false, 0, false, false, false));
+        }
+        SimArena.SimShipState straggler = arenaC.addShip(eDivC, "es_strag", "HSS Straggler", "enforcer",
+                HullSize.DESTROYER, 0f, 0f, 65f, 800f, 0, 0);
+        straggler.detailedCombatModel = true;
+        straggler.maxHullHp = 5500f;
+        straggler.hullLevel = 0.85f;
+        straggler.armorRating = 650f;
+        straggler.fluxLevel = 0.45f;
+        straggler.maxFluxCap = 5000f;
+        straggler.collisionRadius = 80f;
+        straggler.addWeaponMount(new SimArena.SimWeaponMount("hmg_s",
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                com.fs.starfarer.api.combat.DamageType.KINETIC,
+                800f, 90f, 0f, 420f, 420f, 160f, 1.0f, false, 0, false, false, false));
+        // 3 slow enemy battleships 1,650u behind the straggler (relief time > 16s, well inside LFR superior envelope!)
+        for (int i = 0; i < 3; i++) {
+            SimArena.SimShipState bb = arenaC.addShip(eDivC, "ebb_" + i, "HSS Invictus " + i, "onslaught",
+                    HullSize.CAPITAL_SHIP, (i - 1) * 420f, 1650f, 45f, 900f, 0, 0);
+            bb.detailedCombatModel = true;
+            bb.maxHullHp = 24000f;
+            bb.hullLevel = 1.0f;
+            bb.fluxLevel = 0.05f;
+            bb.facing = -90f;
+            bb.addWeaponMount(new SimArena.SimWeaponMount("mj_" + i,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE,
+                    com.fs.starfarer.api.combat.DamageType.HIGH_EXPLOSIVE,
+                    900f, 90f, 0f, 1500f, 1500f, 600f, 1.0f, false, 0, false, false, false));
+        }
+        pGrpC.divisions.add(pDivC);
+        eGrpC.divisions.add(eDivC);
+        pDivC.targetEnemyDivision = eDivC;
+        pDivC.localForceRatio = 0.58f;
+        pDivC.currentIntent = DivisionIntentType.TRADE_SPACE_FOR_TIME;
+        divisionai.OtcAI.updateTelemetry(arenaC.engineProxy, pGrpC);
+        divisionai.OtcAI.updateTelemetry(arenaC.engineProxy, eGrpC);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                arenaC.engineProxy, 65.0f, pGrpC, null, eGrpC, eGrpC, pGrpC);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateGranularTsfcKillWindow(arenaC.engineProxy, pDivC, pGrpC, 65.0f);
+        boolean cHarassAndIsolate = pDivC.harassmentTimeAdvantage > 0.25f
+                && pDivC.killWindowActive
+                && pDivC.killWindowTarget == straggler.proxy;
+
+        // Subtest D: Slow-heavy angular outmaneuver (omega_us > omega_enemy -> agility jets sweep bow arc!)
+        BattleGroupState pGrpD = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState eGrpD = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        SimArena arenaD = new SimArena("TSFC Angular Outmaneuver", "c2_inv_38_d", pGrpD, eGrpD);
+        arenaD.elapsedTime = 68.0f;
+        DivisionState pDivD = new DivisionState("p_flank_d", 0, 1, DivisionArchetype.FRIGATE_DIVISION,
+                "Flank Frigate Div 1", new CommanderProfile(null, "steady"));
+        pDivD.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        DivisionState eDivD = new DivisionState("e_slow_d", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION,
+                "Enemy Heavy", new CommanderProfile(null, "steady"));
+        eDivD.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        SimArena.SimShipState fastShip = arenaD.addShip(pDivD, "pf_0", "TTS Tempest", "tempest",
+                HullSize.FRIGATE, 0f, -720f, 155f, 750f, 0, 0);
+        fastShip.detailedCombatModel = true;
+        fastShip.maxHullHp = 2800f;
+        fastShip.hullLevel = 1.0f;
+        fastShip.fluxLevel = 0.10f;
+        fastShip.facing = 90f;
+        fastShip.collisionRadius = 55f;
+        fastShip.systemId = "maneuveringjets";
+        fastShip.systemName = "Maneuvering Jets";
+        fastShip.addWeaponMount(new SimArena.SimWeaponMount("ion_f",
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY,
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                com.fs.starfarer.api.combat.DamageType.ENERGY,
+                750f, 90f, 0f, 420f, 420f, 180f, 1.0f, false, 0, false, false, false));
+        SimArena.SimShipState slowBb = arenaD.addShip(eDivD, "eb_0", "HSS Invictus", "invictus",
+                HullSize.CAPITAL_SHIP, 0f, 0f, 35f, 1000f, 0, 0);
+        slowBb.detailedCombatModel = true;
+        slowBb.maxHullHp = 28000f;
+        slowBb.hullLevel = 1.0f;
+        slowBb.fluxLevel = 0.15f;
+        slowBb.facing = -90f; // Bow facing directly at our frigate!
+        slowBb.collisionRadius = 210f;
+        slowBb.addWeaponMount(new SimArena.SimWeaponMount("hb_bb",
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.LARGE,
+                com.fs.starfarer.api.combat.DamageType.HIGH_EXPLOSIVE,
+                1000f, 60f, 0f, 1400f, 1400f, 550f, 1.0f, false, 0, false, false, false));
+        pGrpD.divisions.add(pDivD);
+        eGrpD.divisions.add(eDivD);
+        pDivD.targetEnemyDivision = eDivD;
+        pDivD.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+        pDivD.localForceRatio = 0.70f;
+        divisionai.OtcAI.updateTelemetry(arenaD.engineProxy, pGrpD);
+        divisionai.OtcAI.updateTelemetry(arenaD.engineProxy, eGrpD);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                arenaD.engineProxy, 68.0f, pGrpD, null, eGrpD, eGrpD, pGrpD);
+        divisionai.ShipSystemCoordinator.advanceEveryFrame(arenaD.engineProxy, pGrpD, null, eGrpD, 0.016f);
+        boolean dAngularOutmaneuver = pDivD.angularOutmaneuverRatio >= 1.0f && fastShip.systemActive;
+
+        // Subtest E: Side-1 Enemy AI Symmetry for the exact 5-ship 4-second kill window!
+        BattleGroupState pGrpE = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        BattleGroupState eGrpE = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        SimArena arenaE = new SimArena("TSFC Side1 Parity", "c2_inv_38_e", pGrpE, eGrpE);
+        arenaE.elapsedTime = 70.0f;
+        DivisionState eDivE = new DivisionState("e_wolf_5", 1, 1, DivisionArchetype.DESTROYER_DIVISION,
+                "Enemy Wolfpack 1", new CommanderProfile(null, "steady"));
+        eDivE.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        DivisionState pDivE = new DivisionState("p_cru_1", 0, 1, DivisionArchetype.CRUISER_DIVISION,
+                "Player Cruiser Div 1", new CommanderProfile(null, "steady"));
+        pDivE.openingMission = PermanentDivisionManager.DivisionMissionType.CLOSE_ACTION;
+        for (int i = 0; i < 5; i++) {
+            SimArena.SimShipState st = arenaE.addShip(eDivE, "ed_" + i, "TT Raider " + (i + 1),
+                    "hammerhead", HullSize.DESTROYER, xs[i], 1240f, 90f, 800f, 0, 0);
+            st.detailedCombatModel = true;
+            st.maxHullHp = 4500f;
+            st.hullLevel = 1.0f;
+            st.fluxLevel = 0.12f;
+            st.facing = -90f;
+            st.collisionRadius = 80f;
+            st.systemId = sysIds[i];
+            st.systemName = sysNames[i];
+            st.addWeaponMount(new SimArena.SimWeaponMount("ehac_" + i,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponType.BALLISTIC,
+                    com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                    com.fs.starfarer.api.combat.DamageType.KINETIC,
+                    800f, 90f, 0f, 620f, 620f, 240f, 1.0f, false, 0, false, false, false));
+        }
+        SimArena.SimShipState pTargetCru = arenaE.addShip(pDivE, "pc_0", "HSS Eagle", "eagle",
+                HullSize.CRUISER, 0f, 0f, 70f, 950f, 0, 0);
+        pTargetCru.detailedCombatModel = true;
+        pTargetCru.maxHullHp = 11000f;
+        pTargetCru.hullLevel = 0.72f;
+        pTargetCru.armorRating = 900f;
+        pTargetCru.maxFluxCap = 9000f;
+        pTargetCru.fluxLevel = 0.96f;
+        pTargetCru.overloadTimer = 4.0f;
+        pTargetCru.collisionRadius = 125f;
+        pTargetCru.addWeaponMount(new SimArena.SimWeaponMount("pgrav_0",
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponType.ENERGY,
+                com.fs.starfarer.api.combat.WeaponAPI.WeaponSize.MEDIUM,
+                com.fs.starfarer.api.combat.DamageType.ENERGY,
+                950f, 180f, 0f, 550f, 550f, 220f, 1.0f, false, 0, false, false, false));
+        pGrpE.divisions.add(pDivE);
+        eGrpE.divisions.add(eDivE);
+        eDivE.targetEnemyDivision = pDivE;
+        eDivE.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+        eDivE.localForceRatio = 1.10f;
+        divisionai.OtcAI.updateTelemetry(arenaE.engineProxy, pGrpE);
+        divisionai.OtcAI.updateTelemetry(arenaE.engineProxy, eGrpE);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                arenaE.engineProxy, 70.0f, pGrpE, null, eGrpE, eGrpE, pGrpE);
+        divisionai.BattlefieldFirepowerEvaluator.evaluateGranularTsfcKillWindow(arenaE.engineProxy, eDivE, eGrpE, 70.0f);
+        boolean eSide1Parity = eDivE.killWindowActive
+                && eDivE.killWindowTarget == pTargetCru.proxy
+                && eDivE.killWindowRequiresSystems;
+
+        check(aWindowOpen && aSysUnlocked && aSystemsCoordinated && bCoveredVetoed
+                        && cHarassAndIsolate && dAngularOutmaneuver && eSide1Parity,
+                "Granular TSFC 4-Second Kill-Window Calculus, Synchronized 5-Ship System Execution, Exposure Veto, Superior-Force Harassment & Slow-Heavy Outmaneuvering (C2-INV-38)",
+                String.format(Locale.ROOT,
+                        "5ship4s=[open=%b,sysUnlock=%b,ttkBase=%.2fs,ttkSys=%.2fs,win=%.2fs,fired=%d/5+amp=%b,flags=%b], coveredVeto=%b, harassIsolate=%b(adv=%.2f,lfr=%.2f,kw=%b), angOutmaneuver=%b(ratio=%.2f,jets=%b), side1=%b(win=%.2f,req=%b)",
+                        aWindowOpen, aSysUnlocked, aTtkBase, aTtkSys,
+                        aWinSec, activatedCount, ampFiredInRange, flagsReleased,
+                        bCoveredVetoed, cHarassAndIsolate, pDivC.harassmentTimeAdvantage, pDivC.localForceRatio, pDivC.killWindowActive,
+                        dAngularOutmaneuver, pDivD.angularOutmaneuverRatio, fastShip.systemActive,
+                        eSide1Parity, eDivE.killWindowDurationSec, eDivE.killWindowRequiresSystems));
+    }
 
     private interface SimInternalEngineAiMarker {}
 

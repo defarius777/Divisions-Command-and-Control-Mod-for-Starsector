@@ -76,9 +76,12 @@ public final class DivisionNomenclature {
         public String summary;
         public NomenclatureCategory category = NomenclatureCategory.HUMAN_NAVAL;
         public NumberingStyle defaultNumbering = NumberingStyle.ARABIC;
+        public NumberingStyle battleshipNumbering = null;
+        public boolean battleshipDotRoman = false;
         public String defaultOtcTitle = "Fleet Command";
         public String defaultVoidstrikeTerm = DEFAULT_VOIDSTRIKE_TERM;
         public boolean playerSelectable = true;
+        public final List<String> requiresFactions = new ArrayList<>();
         public final Map<DivisionArchetype, String> prefixes = new java.util.EnumMap<>(DivisionArchetype.class);
 
         public NamingPresetDef(String id) {
@@ -111,7 +114,7 @@ public final class DivisionNomenclature {
     private static String cfgPostAiWarVoidstrikeTerm = "OpFor Space Strike";
     private static final Map<DivisionArchetype, String> POST_AI_WAR_TYPE_CODES = new java.util.EnumMap<>(DivisionArchetype.class);
 
-    private static String cfgDerelictOtcTitle = "DERELICT COMMAND/WARDEN";
+    private static String cfgDerelictOtcTitle = "EXPLORARIUM AUTOCOMMAND";
     private static String cfgDerelictVoidstrikeTerm = "Drone Strike";
     private static final Map<DivisionArchetype, String> DERELICT_IFF_CODES = new java.util.EnumMap<>(DivisionArchetype.class);
     private static final Map<DivisionArchetype, String> DERELICT_PREFIXES = new java.util.EnumMap<>(DivisionArchetype.class);
@@ -136,7 +139,8 @@ public final class DivisionNomenclature {
      */
     public enum ConvergenceOrigin {
         REMNANT_COGITATOR("ORDO COGITATOR/", "MASTER"),
-        DERELICT_WARDEN("DERELICT COMMAND/", "WARDEN"),
+        DERELICT_WARDEN("EXPLORARIUM ", "AUTOCOMMAND"),
+        DOMAIN_ARMADA("DOMAIN ARMADA ", "COMMAND"),
         OMEGA_NEXUS("OMEGA NEXUS/", "PRIME"),
         THREAT_PROACT("INTERDICTORATE PROACT/", "UNFABRICATE"),
         DUSTKEEPER_WARMIND("WARMIND NETWORK/", "ANNEX"),
@@ -287,12 +291,57 @@ public final class DivisionNomenclature {
         }
     }
 
+    /**
+     * Returns true when {@code def} is selectable by the player in the current Starsector installation:
+     * core/vanilla presets (empty {@code requiresFactions}) are always shown, while modded-faction presets
+     * appear automatically whenever any required faction ID is installed in the live Sector/Settings
+     * (or if the player's current save already uses that preset).
+     */
+    public static boolean isPresetAvailableToPlayer(NamingPresetDef def) {
+        if (def == null || !def.playerSelectable) return false;
+        if (def.requiresFactions.isEmpty()) return true;
+        SectorAPI sector = null;
+        try {
+            sector = Global.getSector();
+        } catch (Throwable ignored) {
+        }
+        for (String reqId : def.requiresFactions) {
+            if (reqId == null || reqId.trim().isEmpty()) continue;
+            String fid = reqId.trim();
+            if (sector != null) {
+                try {
+                    if (sector.getFaction(fid) != null) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                if (Global.getSettings() != null && Global.getSettings().getFactionSpec(fid) != null) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
     public static List<NamingPresetDef> getPlayerSelectablePresetDefs() {
         FactionLibrary.ensureLoaded();
+        String activePlayerPresetId = null;
+        try {
+            PlayerNamingConfig cur = cachedPlayerNamingConfig;
+            if (cur != null && cur.presetId != null) {
+                activePlayerPresetId = cur.presetId.trim().toUpperCase(Locale.ROOT);
+            }
+        } catch (Throwable ignored) {
+        }
         synchronized (DivisionNomenclature.class) {
             List<NamingPresetDef> out = new ArrayList<>();
             for (NamingPresetDef def : NAMING_PRESET_REGISTRY.values()) {
-                if (def != null && def.playerSelectable) {
+                if (def == null || !def.playerSelectable) continue;
+                if (isPresetAvailableToPlayer(def)
+                        || (activePlayerPresetId != null && activePlayerPresetId.equalsIgnoreCase(def.id))) {
                     out.add(def);
                 }
             }
@@ -300,12 +349,24 @@ public final class DivisionNomenclature {
         }
     }
 
+    static String normalizeConvergencePrefix(String raw) {
+        if (raw == null) return "";
+        String stripped = raw.trim();
+        if (stripped.isEmpty()) return "";
+        boolean hadTrailingSpace = raw.endsWith(" ") || raw.endsWith("\t");
+        if (hadTrailingSpace && !stripped.endsWith("/")) {
+            return stripped + " ";
+        }
+        return stripped;
+    }
+
     public static synchronized void registerConvergenceOriginHeader(String originId, String prefixWithSlash, String jitterWord) {
         if (originId == null || originId.trim().isEmpty()) return;
         String key = originId.trim().toUpperCase(Locale.ROOT);
         String[] cur = CONVERGENCE_ORIGIN_HEADERS.get(key);
-        String p = (prefixWithSlash != null && !prefixWithSlash.trim().isEmpty())
-                ? prefixWithSlash.trim()
+        String normP = normalizeConvergencePrefix(prefixWithSlash);
+        String p = !normP.isEmpty()
+                ? normP
                 : (cur != null ? cur[0] : "CONVERGENCE NEXUS/");
         String j = (jitterWord != null && !jitterWord.trim().isEmpty())
                 ? jitterWord.trim()
@@ -368,7 +429,7 @@ public final class DivisionNomenclature {
                     String jw = (attrs.convergenceJitterWord != null && !attrs.convergenceJitterWord.trim().isEmpty())
                             ? attrs.convergenceJitterWord.trim()
                             : "PRIME";
-                    return new String[]{attrs.convergencePrefix.trim(), jw};
+                    return new String[]{normalizeConvergencePrefix(attrs.convergencePrefix), jw};
                 }
                 if (attrs.convergenceOrigin != null && !attrs.convergenceOrigin.trim().isEmpty()) {
                     String[] byId = getConvergenceOriginHeaderPairById(attrs.convergenceOrigin);
@@ -529,6 +590,8 @@ public final class DivisionNomenclature {
 
         java.util.Collection<String> hullMods = null;
         String hullId = "";
+        String baseHullId = "";
+        String hullName = "";
         String hullManufacturer = "";
         try {
             if (member != null && member.getVariant() != null) {
@@ -547,6 +610,8 @@ public final class DivisionNomenclature {
             }
             if (hSpec != null) {
                 if (hSpec.getHullId() != null) hullId = hSpec.getHullId().trim().toLowerCase(Locale.ROOT);
+                if (hSpec.getBaseHullId() != null) baseHullId = hSpec.getBaseHullId().trim().toLowerCase(Locale.ROOT);
+                if (hSpec.getHullName() != null) hullName = hSpec.getHullName().trim().toLowerCase(Locale.ROOT);
                 if (hSpec.getManufacturer() != null) hullManufacturer = hSpec.getManufacturer().trim().toLowerCase(Locale.ROOT);
             }
         } catch (Throwable ignored) {
@@ -623,9 +688,48 @@ public final class DivisionNomenclature {
             return ConvergenceOrigin.NEURAL_IMPRINT;
         }
 
-        // 9. Domain Explorarium / Old-Guard Derelict Automated Warden (incl. Onslaught Mk.I & Guardian automated dreadnoughts)
-        boolean isDerelictHull = hullId.startsWith("onslaught_mk")
-                || hullId.startsWith("derelict")
+        // 9. Onslaught Mk. I & Vanilla / Vanilla-Derived Alpha Core rules:
+        //    - An Alpha Core commanding the Onslaught Mk. I gets DOMAIN ARMADA COMMAND.
+        //    - Any vanilla or vanilla-derived Alpha Core as player OTC ALWAYS gets ORDO COGITATOR/MASTER,
+        //      regardless of hull manufacturer (even in Explorarium or non-Remnant automated hulls).
+        boolean isEnemyDerelictFaction = "derelict".equals(personFaction) || "derelict".equals(groupFaction);
+        boolean isPlayerSide = (group != null && group.side == 0 && !group.isAlliedAi)
+                || "player".equals(personFaction)
+                || "player".equals(groupFaction);
+        boolean isOnslaughtMk1 = "onslaught_mk1".equals(hullId)
+                || hullId.startsWith("onslaught_mk1")
+                || "onslaught_mk1".equals(baseHullId)
+                || baseHullId.startsWith("onslaught_mk1")
+                || "onslaught mk.i".equals(hullName)
+                || "onslaught mk. i".equals(hullName);
+        boolean hasVanillaAlphaHullMod = false;
+        if (hullMods != null) {
+            for (String hm : hullMods) {
+                if (hm == null) continue;
+                String lowHm = hm.trim().toLowerCase(Locale.ROOT);
+                if (lowHm.contains("alpha_core") || lowHm.contains("aicore_alpha")
+                        || "et_alphasubcore".equals(lowHm) || "et_automatedalphasubcore".equals(lowHm)
+                        || "armaa_skymindalpha".equals(lowHm)) {
+                    hasVanillaAlphaHullMod = true;
+                    break;
+                }
+            }
+        }
+        boolean isVanillaOrDerivedAlphaCore = "alpha_core".equals(coreId)
+                || coreId.contains("alpha_core")
+                || portrait.contains("portrait_ai2")
+                || hasVanillaAlphaHullMod
+                || (isPlayerSide && coreId.isEmpty() && hasAnyHullMod(hullMods, "automated"));
+
+        if (isOnslaughtMk1 && !isEnemyDerelictFaction) {
+            return ConvergenceOrigin.DOMAIN_ARMADA;
+        }
+        if (isVanillaOrDerivedAlphaCore && !isEnemyDerelictFaction) {
+            return ConvergenceOrigin.REMNANT_COGITATOR;
+        }
+
+        // 10. Domain Explorarium Automated Probes (EXPLORARIUM AUTOCOMMAND)
+        boolean isExplorariumHull = hullId.startsWith("derelict")
                 || "guardian".equals(hullId)
                 || "rampart".equals(hullId)
                 || "berserker".equals(hullId)
@@ -634,16 +738,14 @@ public final class DivisionNomenclature {
                 || "sentry".equals(hullId)
                 || "picket".equals(hullId)
                 || "defender".equals(hullId);
-        if ("derelict".equals(personFaction)
-                || "derelict".equals(groupFaction)
-                || isDerelictHull
+        if (isEnemyDerelictFaction
+                || isExplorariumHull
                 || hullManufacturer.contains("explorarium")
                 || hullManufacturer.contains("domain")) {
             return ConvergenceOrigin.DERELICT_WARDEN;
         }
 
-        // 10. Tri-Tachyon / Remnant Ordo Cogitator (strictly Tri-Tachyon / [REDACTED] Remnant hulls & factions,
-        // or headless core-only checks where no non-TT hull is present)
+        // 11. Tri-Tachyon / Remnant Ordo Cogitator
         boolean isRemnantOrTriTachyonHull = hullManufacturer.contains("remnant")
                 || hullManufacturer.contains("tri-tachyon")
                 || "radiant".equals(hullId)
@@ -654,15 +756,13 @@ public final class DivisionNomenclature {
                 || "scintilla".equals(hullId)
                 || "glimmer".equals(hullId)
                 || "lumen".equals(hullId);
-        boolean hasNonRemnantHullContext = !hullId.isEmpty() && !isRemnantOrTriTachyonHull;
         if ("remnant".equals(personFaction) || "tritachyon".equals(personFaction)
                 || "remnant".equals(groupFaction) || "tritachyon".equals(groupFaction)
-                || isRemnantOrTriTachyonHull
-                || (!hasNonRemnantHullContext && ("alpha_core".equals(coreId) || portrait.contains("portrait_ai2")))) {
+                || isRemnantOrTriTachyonHull) {
             return ConvergenceOrigin.REMNANT_COGITATOR;
         }
 
-        // 11. Any other modded Convergence AI core/hullmod or non-Tri-Tachyon flagship running an AI core
+        // 12. Any other modded Convergence AI core/hullmod
         return ConvergenceOrigin.GENERIC_CONVERGENCE;
     }
 
@@ -735,7 +835,7 @@ public final class DivisionNomenclature {
                 "Space Strike",
                 true),
         DOMAIN_ARMADA(
-                "Domain / Hegemony Armada",
+                "Domain Armada",
                 "Battle Line, Carrier Wing, Cruiser Squadron, Destroyer Flotilla, Picket.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
@@ -747,39 +847,39 @@ public final class DivisionNomenclature {
                 "Capital Asset Group, Flight Group, Cruiser Security Unit, Special Phase Unit.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.PHONETIC,
-                "Corporate Command",
+                "Tri-Tachyon Command",
                 "Strike Package",
                 true),
         PERSEAN_NAVARCHY(
                 "Persean League Navarchy",
-                "Battle Phalanx, Carrier Mora, Cruiser Mora, Destroyer Lochos, Frigate Screen.",
+                "Battle Phalanx, Carrier Squadron, Cruiser Squadron, Destroyer Flotilla, Frigate Screen.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
-                "Navarch Command",
+                "League Navarchy",
                 "Space Strike",
                 true),
         SINDRIAN_GUARD(
-                "Sindrian Diktat / Lion's Guard",
-                "Guard Battle Line, State Carrier Wing, Guard Cruiser Squadron, Destroyer Flotilla.",
+                "Lion's Guard",
+                "Guard Battle Line, State Carrier Wing, Guard Cruiser Squadron, Guard Destroyer Flotilla.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Diktat Command",
                 "Space Strike",
                 true),
         LUDDIC_ARMADA(
-                "Luddic Armada",
-                "Armada Battle Line, Carrier Wing, Warden Cruiser Squadron, Vigil Frigate Picket.",
+                "Luddic Church Armada",
+                "Armada Battle Line, Armada Carrier Wing, Warden Cruiser Squadron, Vigil Frigate Picket.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ROMAN,
                 "Luddic Command",
                 "Space Strike",
                 true),
         PIRATE_WOLFPACK(
-                "Pirate / Free Captain",
-                "Capital Raider Pack, Carrier Raider Group, Cruiser Pack, Frigate Wolfpack.",
+                "Pirate Warbands",
+                "Battle Warband, Carrier Raider Group, Cruiser Warband, Destroyer Pack, Frigate Wolfpack.",
                 NomenclatureCategory.HUMAN_NAVAL,
                 NumberingStyle.ORDINAL_PREFIX,
-                "Raider Command",
+                "Pirate Warlord",
                 "Raider Strike",
                 true),
         REMNANT_ORDO(
@@ -1627,7 +1727,18 @@ public final class DivisionNomenclature {
             return formatThreatFrameText(archetype, sequenceNumber, computeInitialThreatFrame(archetype, sequenceNumber));
         }
         String prefix = effectiveCfg.getPrefixForArchetype(archetype);
-        return applyNumbering(prefix, sequenceNumber, effectiveCfg.getNumberingStyle());
+        NumberingStyle effectiveStyle = effectiveCfg.getNumberingStyle();
+        if (archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                && preset != null
+                && effectiveStyle == preset.defaultNumbering) {
+            if (preset.battleshipDotRoman && ("Battle Div".equals(prefix) || "Battle Div.".equals(prefix))) {
+                return "Battle Div. " + toRoman(sequenceNumber);
+            }
+            if (preset.battleshipNumbering != null) {
+                return applyNumbering(prefix, sequenceNumber, preset.battleshipNumbering);
+            }
+        }
+        return applyNumbering(prefix, sequenceNumber, effectiveStyle);
     }
 
     /**
@@ -1775,19 +1886,33 @@ public final class DivisionNomenclature {
             {"Reliquary Escort Flotilla", "Sanctuary Escort Flotilla"},
             {"Pilgrim Convoy", "Parish Supply Convoy"},
             {"Faithful Force", "Vigil Task Group"},
-            // Persean Navarchy pre-sweep prefixes
+            // Persean Navarchy pre-sweep prefixes -> synchronized with Persean League AI nomenclature
             {"Cataphract Phalanx", "Missile Battle Phalanx"},
-            {"Navarch Carrier Group", "Fleet Carrier Mora"},
-            {"Light Carrier Lochos", "Light Carrier Mora"},
-            {"Escort Carrier Lochos", "Escort Carrier Mora"},
-            {"Ballista Mora", "Missile Cruiser Mora"},
-            {"Strike Mora", "Strike Cruiser Mora"},
-            {"Javelin Lochos", "Torpedo Destroyer Lochos"},
+            {"Navarch Carrier Group", "Fleet Carrier Squadron"},
+            {"Light Carrier Lochos", "Light Carrier Squadron"},
+            {"Escort Carrier Lochos", "Escort Carrier Squadron"},
+            {"Ballista Mora", "Missile Cruiser Squadron"},
+            {"Strike Mora", "Strike Cruiser Squadron"},
+            {"Javelin Lochos", "Torpedo Destroyer Flotilla"},
             {"Frigate Peltast", "Frigate Screen"},
             {"Toxotes Missile Peltast", "Missile Frigate Screen"},
             {"Phase Krypteia", "Phase Recon Detachment"},
             {"Supply Hipparchy", "League Supply Convoy"},
             {"League Force", "League Task Group"},
+            {"Fleet Carrier Mora", "Fleet Carrier Squadron"},
+            {"Light Carrier Mora", "Light Carrier Squadron"},
+            {"Escort Carrier Mora", "Escort Carrier Squadron"},
+            {"Composite Carrier Mora", "Carrier Task Group"},
+            {"Cruiser Mora", "Cruiser Squadron"},
+            {"Missile Cruiser Mora", "Missile Cruiser Squadron"},
+            {"Strike Cruiser Mora", "Strike Cruiser Squadron"},
+            {"Phase Cruiser Mora", "Phase Cruiser Squadron"},
+            {"Aviation Cruiser Mora", "Aviation Cruiser Squadron"},
+            {"Destroyer Lochos", "Destroyer Flotilla"},
+            {"Strike Destroyer Lochos", "Strike Destroyer Flotilla"},
+            {"Torpedo Destroyer Lochos", "Torpedo Destroyer Flotilla"},
+            {"Aviation Destroyer Lochos", "Aviation Destroyer Flotilla"},
+            {"Outrider Frigate Lochos", "Outrider Frigate Screen"},
             // Sindrian Guard pre-sweep prefixes
             {"Executor Line", "Guard Battle Line"},
             {"Lion's Wrath Line", "Guard Missile Line"},
@@ -1814,14 +1939,14 @@ public final class DivisionNomenclature {
             {"Missile Picket Unit", "Missile Frigate Unit"},
             {"Phase Special Affairs", "Special Phase Unit"},
             {"Task Force Asset", "Security Task Group"},
-            // Pirate / Free Captain & Domain Armada pre-sweep prefixes
-            {"Dreadnought Pack", "Capital Raider Pack"},
-            {"Siegebreaker Pack", "Heavy Missile Pack"},
+            // Pirate Warbands & Domain Armada pre-sweep prefixes
+            {"Dreadnought Pack", "Battle Warband"},
+            {"Siegebreaker Pack", "Heavy Missile Warband"},
             {"Flattop Pack", "Carrier Raider Group"},
-            {"Heavy Raider Pack", "Cruiser Raider Pack"},
+            {"Heavy Raider Pack", "Cruiser Warband"},
             {"Salvo Raider Pack", "Missile Cruiser Pack"},
             {"Outrider Pack", "Strike Cruiser Pack"},
-            {"Hunter Pack", "Destroyer Raider Pack"},
+            {"Hunter Pack", "Destroyer Pack"},
             {"Boom-Runner Pack", "Torpedo Destroyer Pack"},
             {"Bottle-Rocket Pack", "Missile Frigate Pack"},
             {"Ghost Pack", "Phase Raider Pack"},
@@ -1845,8 +1970,8 @@ public final class DivisionNomenclature {
             {"Medium Battlecarrier Unit", "Aviation Cruiser Unit"},
             {"Light Battlecarrier Unit", "Aviation Destroyer Unit"},
             {"Heavy Battlecarrier Phalanx", "Battlecarrier Phalanx"},
-            {"Medium Battlecarrier Mora", "Aviation Cruiser Mora"},
-            {"Light Battlecarrier Lochos", "Aviation Destroyer Lochos"},
+            {"Medium Battlecarrier Mora", "Aviation Cruiser Squadron"},
+            {"Light Battlecarrier Lochos", "Aviation Destroyer Flotilla"},
             {"Guard Battlecarrier Squadron", "Guard Aviation Cruiser Squadron"},
             {"Guard Battlecarrier Flotilla", "Guard Aviation Destroyer Flotilla"},
             {"Warden Battlecarrier Squadron", "Warden Aviation Cruiser Squadron"},
@@ -3009,35 +3134,35 @@ public final class DivisionNomenclature {
                     case BATTLECARRIER_DIVISION:
                         return "Battlecarrier Phalanx";
                     case MEDIUM_BATTLECARRIER_DIVISION:
-                        return "Aviation Cruiser Mora";
+                        return "Aviation Cruiser Squadron";
                     case LIGHT_BATTLECARRIER_DIVISION:
-                        return "Aviation Destroyer Lochos";
+                        return "Aviation Destroyer Flotilla";
                     case FLEET_CARRIER_DIVISION:
-                        return "Fleet Carrier Mora";
+                        return "Fleet Carrier Squadron";
                     case LIGHT_CARRIER_DIVISION:
-                        return "Light Carrier Mora";
+                        return "Light Carrier Squadron";
                     case ESCORT_CARRIER_DIVISION:
-                        return "Escort Carrier Mora";
+                        return "Escort Carrier Squadron";
                     case CARRIER_GROUP:
-                        return "Composite Carrier Mora";
+                        return "Carrier Task Group";
                     case CRUISER_DIVISION:
-                        return "Cruiser Mora";
+                        return "Cruiser Squadron";
                     case MISSILE_CRUISER_DIVISION:
-                        return "Missile Cruiser Mora";
+                        return "Missile Cruiser Squadron";
                     case STRIKE_CRUISER_DIVISION:
-                        return "Strike Cruiser Mora";
+                        return "Strike Cruiser Squadron";
                     case PHASE_CRUISER_DIVISION:
-                        return "Phase Cruiser Mora";
+                        return "Phase Cruiser Squadron";
                     case DESTROYER_DIVISION:
-                        return "Destroyer Lochos";
+                        return "Destroyer Flotilla";
                     case STRIKE_DESTROYER_DIVISION:
-                        return "Strike Destroyer Lochos";
+                        return "Strike Destroyer Flotilla";
                     case MISSILE_DESTROYER_DIVISION:
-                        return "Torpedo Destroyer Lochos";
+                        return "Torpedo Destroyer Flotilla";
                     case FRIGATE_DIVISION:
                         return "Frigate Screen";
                     case STRIKE_FRIGATE_DIVISION:
-                        return "Outrider Frigate Lochos";
+                        return "Outrider Frigate Screen";
                     case MISSILE_FRIGATE_DIVISION:
                         return "Missile Frigate Screen";
                     case PHASE_DIVISION:
@@ -3159,13 +3284,13 @@ public final class DivisionNomenclature {
             case PIRATE_WOLFPACK:
                 switch (archetype) {
                     case BATTLESHIP_DIVISION:
-                        return "Capital Raider Pack";
+                        return "Battle Warband";
                     case BATTLECRUISER_DIVISION:
-                        return "Fast Capital Pack";
+                        return "Fast Capital Warband";
                     case MISSILE_BATTLESHIP_DIVISION:
-                        return "Heavy Missile Pack";
+                        return "Heavy Missile Warband";
                     case BATTLECARRIER_DIVISION:
-                        return "Battlecarrier Raider Pack";
+                        return "Battlecarrier Warband";
                     case MEDIUM_BATTLECARRIER_DIVISION:
                         return "Aviation Cruiser Pack";
                     case LIGHT_BATTLECARRIER_DIVISION:
@@ -3176,7 +3301,7 @@ public final class DivisionNomenclature {
                     case CARRIER_GROUP:
                         return "Carrier Raider Group";
                     case CRUISER_DIVISION:
-                        return "Cruiser Raider Pack";
+                        return "Cruiser Warband";
                     case MISSILE_CRUISER_DIVISION:
                         return "Missile Cruiser Pack";
                     case STRIKE_CRUISER_DIVISION:
@@ -3184,7 +3309,7 @@ public final class DivisionNomenclature {
                     case PHASE_CRUISER_DIVISION:
                         return "Phase Cruiser Pack";
                     case DESTROYER_DIVISION:
-                        return "Destroyer Raider Pack";
+                        return "Destroyer Pack";
                     case STRIKE_DESTROYER_DIVISION:
                         return "Hunter Destroyer Pack";
                     case MISSILE_DESTROYER_DIVISION:

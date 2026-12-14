@@ -846,12 +846,17 @@ public class UITestHarness {
         //    - Native ship previews must be advanced each frame via advance(float) so CombatEngine.cleanUpShipsInHolo()
         //      never destroys and rebuilds every Ship[] + GL display list every two frames.
         //    - Division cards, ship tiles, formation badges, and OTC pennant panels must cull against ScrollPanel viewport.
-        //    - Zero GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS) driver stalls in DivisionEditorDialog.
-        boolean noPushAttribAll = !edSrc.contains("glPushAttrib");
+        //    - Zero GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS) driver stalls in DivisionEditorDialog or shared preview renderer.
+        String prvSrc = new String(
+                Files.readAllBytes(new File("src/divisionai/FleetMemberPreviewRenderer.java").toPath()),
+                StandardCharsets.UTF_8);
+        boolean noPushAttribAll = !edSrc.contains("glPushAttrib") && !prvSrc.contains("glPushAttrib");
         boolean previewKeepAliveWired = edSrc.contains("advanceActiveShipPreviews(")
-                && edSrc.contains("advanceHandle")
-                && edSrc.contains("safeAdvance(")
-                && DivisionEditorDialog.verifyNativeShipPreviewBridgeForTests(null);
+                && edSrc.contains("shipPreviewRenderer.advanceAll(")
+                && prvSrc.contains("advanceHandle")
+                && prvSrc.contains("safeAdvance(")
+                && DivisionEditorDialog.verifyNativeShipPreviewBridgeForTests(null)
+                && divisionai.FleetMemberPreviewRenderer.verifyNativeShipPreviewBridgeForTests(null);
         boolean labelAndViewportCullingWired = edSrc.contains("isRectIntersectingViewport(")
                 && edSrc.contains("setLabelsOpacity(")
                 && !edSrc.contains("getPanelPosition()");
@@ -908,6 +913,59 @@ public class UITestHarness {
                 String.format(Locale.ROOT, "noPushAttrib=%b, previewAdvanceKeepAlive=%b, cullWired=%b, cullMath=[in=%b,edge=%b,below=%b,above=%b,right=%b]",
                         noPushAttribAll, previewKeepAliveWired, labelAndViewportCullingWired,
                         insideVisible, edgeVisible, belowCulled, aboveCulled, rightCulled));
+
+        // W4-C. Fleet Deployment Screen Optimized Ship Preview Rendering Gate:
+        //    - Deployment ship tiles render weapons, D-mods, modules, fighter wings & disabled effects via shared
+        //      FleetMemberPreviewRenderer while suppressing redundant static hull/weapon/module/hologram passes on FleetMemberIcon.
+        //    - Visible-only per-frame advance() keep-alive preserves compiled GL display lists across cleanUpShipsInHolo().
+        //    - Scroll viewport culling skips off-screen deployment tiles (58x58) before creating or rendering previews.
+        //    - Zero glPushAttrib in DivisionDeploymentDialogOrganizer & FleetMemberPreviewRenderer + cleanup on dialog close/switch.
+        String depOrgSrc = new String(
+                Files.readAllBytes(new File("src/divisionai/DivisionDeploymentDialogOrganizer.java").toPath()),
+                StandardCharsets.UTF_8);
+        boolean depNoPushAttrib = !depOrgSrc.contains("glPushAttrib") && !prvSrc.contains("glPushAttrib");
+        boolean depHandlesOk = DivisionDeploymentDialogOrganizer.verifyOptimizedShipPreviewHandles(
+                DivisionDeploymentDialogOrganizer.class.getClassLoader());
+        boolean depKeepAliveWired = depOrgSrc.contains("advanceActiveDeploymentShipPreviews(")
+                && depOrgSrc.contains("deploymentPreviewRenderer.advanceVisible(")
+                && depOrgSrc.contains("renderDeploymentRowShipPreviews(")
+                && depOrgSrc.contains("ensureVanillaIconHullSuppressed(");
+        boolean depCleanupWired = depOrgSrc.contains("clearDeploymentShipPreviewCache()")
+                && depOrgSrc.contains("deploymentPreviewRenderer.cleanupAll()");
+
+        java.util.function.BiFunction<Float, Float, com.fs.starfarer.api.ui.PositionAPI> makeDepTilePos = (tx, ty) ->
+                (com.fs.starfarer.api.ui.PositionAPI) java.lang.reflect.Proxy.newProxyInstance(
+                        com.fs.starfarer.api.ui.PositionAPI.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.ui.PositionAPI.class},
+                        (proxy, method, args) -> {
+                            switch (method.getName()) {
+                                case "getX": return tx;
+                                case "getY": return ty;
+                                case "getWidth": return 58f;
+                                case "getHeight": return 58f;
+                                default: return null;
+                            }
+                        });
+        boolean depInside = DivisionDeploymentDialogOrganizer.isDeploymentTileVisible(makeDepTilePos.apply(180f, 340f), vpPos);
+        boolean depEdge = DivisionDeploymentDialogOrganizer.isDeploymentTileVisible(makeDepTilePos.apply(180f, 80f), vpPos); // 80+58=138 > 120
+        boolean depBelowCulled = !DivisionDeploymentDialogOrganizer.isDeploymentTileVisible(makeDepTilePos.apply(180f, 40f), vpPos); // 40+58=98 < 116
+        boolean depAboveCulled = !DivisionDeploymentDialogOrganizer.isDeploymentTileVisible(makeDepTilePos.apply(180f, 740f), vpPos); // 740 > 724
+        boolean depRightCulled = !DivisionDeploymentDialogOrganizer.isDeploymentTileVisible(makeDepTilePos.apply(880f, 340f), vpPos); // 880 > 844
+        boolean depCullMathOk = depInside && depEdge && depBelowCulled && depAboveCulled && depRightCulled;
+
+        DivisionDeploymentDialogOrganizer depOrgInstance = new DivisionDeploymentDialogOrganizer();
+        depOrgInstance.clearDeploymentShipPreviewCache();
+        boolean depCleanupRuntimeOk = depOrgInstance.getDeploymentPreviewCacheSizeForTests() == 0
+                && depOrgInstance.getFrameVisibleDeploymentTilesRenderedForTests() == 0
+                && depOrgInstance.getFrameCulledDeploymentTilesSkippedForTests() == 0;
+
+        res.record(
+                depNoPushAttrib && depHandlesOk && depKeepAliveWired && depCleanupWired && depCullMathOk && depCleanupRuntimeOk,
+                "Item W4-C: Fleet Deployment Screen Optimized Ship Previews (Shared Native Preview Cache, Visible-Only advance() Keep-Alive, Scroll Culling, Zero glPushAttrib, Cleanup Lifecycle)",
+                String.format(Locale.ROOT,
+                        "noPushAttrib=%b, handles=%b, keepAlive=%b, cleanup=%b/%b, cullMath=[in=%b,edge=%b,below=%b,above=%b,right=%b]",
+                        depNoPushAttrib, depHandlesOk, depKeepAliveWired, depCleanupWired, depCleanupRuntimeOk,
+                        depInside, depEdge, depBelowCulled, depAboveCulled, depRightCulled));
     }
 
     private static void auditV068IconsReinitAndFlagshipStars(UIAuditResult res) throws Exception {

@@ -7,7 +7,7 @@ What is extracted dynamically on every build:
   1. Source file line counts & exact method declaration line numbers (`File.java:L<line>`)
      so every node in the 6-layer C2 tree links to live source coordinates.
   2. Every public field on `DivisionModel.DivisionState` and `DivisionModel.BattleGroupState`,
-     scanned across all 16 AI runtime classes, `BattlefieldFirepowerEvaluator.java`, and all
+     scanned across all AI runtime decision classes, `BattlefieldFirepowerEvaluator.java`, and all
      UI/Overlay/Music/Logging classes for exact read/write counts and `File.java:line` call sites.
   3. Automatic sensor status classification: as soon as an unwired sensor is read by an AI
      decision class in Java, re-running this script flips its badge from UNWIRED -> WIRED
@@ -41,6 +41,9 @@ AI_DECISION_FILES = [
     "OtcAI.java",
     "OtcBattlePlanner.java",
     "DivisionCommanderAI.java",
+    "DivisionPlayerOrderBridge.java",
+    "DivisionShipFlagDispatcher.java",
+    "DivisionFrontageAndStationPipeline.java",
     "DivisionFormationNavigator.java",
     "VoidstrikeCoordinator.java",
     "ShipCaptainAI.java",
@@ -437,22 +440,30 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                 "Physics Scaling: <code>CombatPhysicsProfile.getWeaponRangeScale()</code> &amp; <code>getMapScale()</code> dynamically adapt ranges/braking for Vanilla vs Better Combat"
             ],
             "upBus": [
-                "4-Stage Staggered C2 Tick (<code>runStaggeredC2Stage1..3</code>) spreads heavy telemetry/TSF math across frames while keeping <code>ShipCaptainAI</code> &amp; <code>ShipSystemCoordinator</code> at 60 Hz",
-                "<code>scrubPooledAutoAssignmentsEveryFrame</code> stops vanilla <code>CombatTaskManager</code> from hijacking division ships with random auto-escort tasks"
+                "7-Stage Staggered C2 Tick (<code>Stage 0..6</code>: <code>runPeriodicC2EvaluationTick</code> + <code>runStaggeredC2Stage1..6</code>) spreads telemetry, TSFC, OTC Battlezones, and Division C2 across frames (targeting <code>maxC2StageFrame &lt;= 6 ms</code>) while keeping <code>ShipCaptainAI</code>, <code>ShipSystemCoordinator</code>, and read-only <code>TsfcWarroomRenderer</code> at 60 Hz",
+                "<code>DivisionPlayerOrderBridge.scrubPooledAutoAssignmentsEveryFrame</code> stops vanilla <code>CombatTaskManager</code> from hijacking division ships with random auto-escort tasks"
             ],
             "nodes": [
                 {
                     "id": "orch-tick",
                     "step": "L0.1",
-                    "title": "Staggered C2 Evaluation Tick & Fog-of-War Opposing Views",
+                    "title": "7-Stage Staggered C2 Tick, 10 Hz TSFC Keyframes & FoW Opposing Views",
                     "loc": anchor([
                         ("DivisionAICombatPlugin.java", "runPeriodicC2EvaluationTick"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage1"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage2"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage3PlayerOtc"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage4EnemyOtc"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage5PlayerDivisions"),
+                        ("DivisionAICombatPlugin.java", "runStaggeredC2Stage6EnemyDivisionsAndVoidstrikes"),
                         ("DivisionAICombatPlugin.java", "buildSide1OpposingViewForPlayer"),
+                        ("BattlefieldFirepowerEvaluator.java", "computeDirectionalConvergenceEnvelope"),
+                        ("BattlefieldFirepowerEvaluator.java", "getCachedUnitsForTsfcRendering"),
                     ]),
-                    "desc": "Syncs alive ships into permanent/NPC divisions for Player, Allied AI, and Enemy AI; builds Fog-of-War filtered opposing contact views so neither OTC sees unspotted enemy divisions; runs TSF roses & convergence once per tick.",
-                    "code": "Stage 0: sync divisions + updateGroupTelemetry(player, allied)\nStage 1: updateGroupTelemetry(enemy) + buildSide0/Side1OpposingView (FoW clusters)\nStage 2: evaluateAllGroupsTimeSpaceConvergenceOncePerTick() + OtcAI.evaluateOtcStrategy()\nStage 3: DivisionCommanderAI.evaluateAndExecuteDivisions() (Player, Allied, Enemy)",
-                    "inheritsDown": "Feeds FoW-filtered opposing BattleGroupState into Layer 2 (OTC) and Layer 3 (Division Commander) for both sides.",
-                    "inheritsUp": "Records per-stage nanosecond telemetry & SDD runtime spec-compliance counters for BATTLE SUMMARY.",
+                    "desc": "Syncs alive ships into permanent/NPC divisions for Player, Allied AI, and Enemy AI; builds Fog-of-War filtered opposing contact views so neither OTC sees unspotted enemy divisions; staggers heavy 2 Hz C2 stages across 7 frames (reusing Stage 0 c2StaggerCycleNow so Warroom TSFC interpolation windows never collapse); precomputes 24-sector Time, Space, Firepower, and directional Convergence keyframes (plus shipStaticLiveMaxFpCache & shipStaticWeaponProfileCache) so 60 Hz TsfcWarroomRenderer is strictly read-only.",
+                    "code": "Stage 0: sync divisions + snapshot TSFC keyframes + updateGroupTelemetry(player, allied)\nStage 1: updateGroupTelemetry(enemy) + buildSide0/Side1OpposingView (FoW clusters)\nStage 2: evaluateAllGroupsTimeSpaceConvergenceOncePerTick() incl. directional Convergence (branches -> Stage 3 on 1.5s OTC tick, else Stage 5)\nStage 3: OtcAI.evaluateOtcStrategy() for Player & Allied AI (Battlezones + orders)\nStage 4: OtcAI.evaluateOtcStrategy() for Enemy AI (Battlezones + orders)\nStage 5: DivisionCommanderAI.evaluateAndExecuteDivisions() (Player & Allied AI)\nStage 6: DivisionCommanderAI.evaluateAndExecuteDivisions() (Enemy) + refreshConvergenceTargetsAndWatermarksAfterC2() + VoidstrikeCoordinator.updateVoidstrikes()\n10 Hz Idle-Gated Keyframe Tick (Warroom open + overlay ON): updateTsfcKeyframeTick() -> read-only 60 Hz TsfcWarroomRenderer",
+                    "inheritsDown": "Feeds FoW-filtered opposing BattleGroupState into Layer 2 (OTC) and Layer 3 (Division Commander) for both sides, and precomputed TSFC/Convergence keyframes into read-only TsfcWarroomRenderer.",
+                    "inheritsUp": "Records per-stage nanosecond telemetry (maxC2StageFrame) & SDD runtime spec-compliance counters for BATTLE SUMMARY.",
                     "wiredSensors": ["smoothedEngagementLevel"],
                     "missingSensors": []
                 },
@@ -543,8 +554,8 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "step": "L1.3",
                     "title": "Player Warroom Division, Single-Ship & Fighter Overrides",
                     "loc": anchor([
-                        ("DivisionCommanderAI.java", "syncPlayerObjectiveAssignmentsForGroup"),
-                        ("DivisionCommanderAI.java", "syncPlayerEnemyAndEscortAssignmentsForGroup"),
+                        ("DivisionPlayerOrderBridge.java", "syncPlayerObjectiveAssignmentsForGroup"),
+                        ("DivisionPlayerOrderBridge.java", "syncPlayerEnemyAndEscortAssignmentsForGroup"),
                         ("VoidstrikeCoordinator.java", "advancePlayerFighterControlCycle"),
                     ]),
                     "desc": "Binds player Tab/Warroom orders onto divisions (ASSAULT, CAPTURE, CONTROL=Contest, DEFEND, WAYPOINT, ENGAGE, INTERCEPT, STRIKE, HARASS, ESCORT), individual ships (directOrderShipIds), Full Assault, and Fighter Control Mode.",
@@ -693,7 +704,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
             "cls": "layer-div",
             "badge": "Layer 3",
             "title": "Division Commander — 13-Step Intent Cascade, Channel B Voidstrike & Navigation",
-            "classes": "DivisionCommanderAI.java · VoidstrikeCoordinator.java · DivisionFormationNavigator.java",
+            "classes": "DivisionCommanderAI.java · DivisionPlayerOrderBridge.java · DivisionFrontageAndStationPipeline.java · VoidstrikeCoordinator.java · DivisionFormationNavigator.java",
             "downBus": [
                 "<code>div.currentIntent</code> (26 <code>DivisionIntentType</code>s) + <code>div.currentStrikeCraftIntent</code> (independent Channel B air-wing intent)",
                 "<code>div.stationPoint</code> &rarr; <code>div.routeWaypoint</code> (out-of-contact bypass) &rarr; per-ship <code>slotPos</code> (with Double-Line Rank Relief / Cantabrian Circle)",
@@ -754,7 +765,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "step": "Steps 5–8",
                     "title": "Autonomous Objectives, Reserve Hold, Peer Relief & Out-of-Contact Cohesion",
                     "loc": anchor([
-                        ("DivisionCommanderAI.java", "canDivisionAutonomouslyCaptureObjective"),
+                        ("DivisionPlayerOrderBridge.java", "canDivisionAutonomouslyCaptureObjective"),
                     ]),
                     "desc": "(5) Unstationed light/flank divisions capture uncontested objectives; (6) Reserve divisions hold reserveStation; (7) Healthy divisions autonomously reinforce endangered or adrift-member peers (<0.72x); (8) Spread divisions reform (CLOSE_UP) strictly out of contact.",
                     "code": "Step 5: canDivisionAutonomouslyCaptureObjective() -> TAKE_AND_HOLD\nStep 6: RESERVE awaiting call-up -> HOLD_IN_RESERVE\nStep 7: endangeredFriendlyDiv != null -> REINFORCE_DIVISION\nStep 8: stationKeepingRatio > 1.48 && outOfEnemyContact -> CLOSE_UP",
@@ -799,13 +810,14 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "step": "Spatial Nav",
                     "title": "Station Modifiers, Zero-Uptime Flank Contraction, Route Bypass & Double-Line Slots",
                     "loc": anchor([
-                        ("DivisionCommanderAI.java", "refreshStationPoint"),
+                        ("DivisionFrontageAndStationPipeline.java", "refreshStationPoint"),
+                        ("DivisionFrontageAndStationPipeline.java", "negotiateDivisionFrontage"),
                         ("DivisionFormationNavigator.java", "computeStandoffStation"),
                         ("DivisionFormationNavigator.java", "computeFlankStation"),
                         ("DivisionFormationNavigator.java", "computeOutOfContactRoutePoint"),
                         ("DivisionFormationNavigator.java", "resolveDoubleLineReliefSlots"),
                     ]),
-                    "desc": "Pre-samples evaluatePoint + computeEnemyScreeningPocketDepth at standoff stations to clamp onto the outer lip of concave L/U pockets (C2-INV-16), contracts zero-uptime flank stations inward toward 0.80x weapon reach and live TSFC seam peaks when unengagedFlankDwellSec > 2.5s (C2-INV-19), interposes screens on rear-blink / adrift threats (C2-INV-17), and assigns Double-Line Rank Relief slots.",
+                    "desc": "Pre-samples evaluatePoint + computeEnemyScreeningPocketDepth at standoff stations to clamp onto the outer lip of concave L/U pockets (C2-INV-16), negotiates peer firing lanes & frontage slots (negotiateDivisionFrontage), contracts zero-uptime flank stations inward toward 0.80x weapon reach and live TSFC seam peaks when unengagedFlankDwellSec > 2.5s (C2-INV-19), interposes screens on rear-blink / adrift threats (C2-INV-17), and assigns Double-Line Rank Relief slots.",
                     "code": "computeStandoffStation(): pre-samples cordonIndex & pocketDepth to clamp outside concave salients\ncomputeFlankStation(): contracts flankRadius -> 0.80x weaponReach + clamps spawn-gate pushout as unengagedFlankDwellSec rises\nassignDoubleLineReliefSlots(): front engagementZoneShipCount vs rear safeZoneShipCount relief rank",
                     "inheritsDown": "Outputs per-ship world slotPos and formation heading.",
                     "inheritsUp": "On-station gate (holdingNearFlankStation && detachedStragglerIds.isEmpty()) preserves wide out-of-contact sweeps while pulling parked idle flankers into gun range.",
@@ -819,7 +831,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
             "cls": "layer-cap",
             "badge": "Layer 4",
             "title": "Ship Captain Wrapper & Synchronized System Coordinator (60 Hz)",
-            "classes": "ShipCaptainAI.java · ShipSystemCoordinator.java · DivisionCommanderAI.java · ObfuscatedBytecodeBridge.java",
+            "classes": "ShipCaptainAI.java · ShipSystemCoordinator.java · DivisionShipFlagDispatcher.java · DivisionCommanderAI.java · ObfuscatedBytecodeBridge.java",
             "downBus": [
                 "Pre-Advance <code>ShipAIConfig</code> + Naval Engine Order Telegraph speed cap (<code>1/3</code>, <code>1/2</code>, <code>FULL</code>, <code>FLANK</code>) + anti-blink <code>FACING_OVERRIDE</code> bow/broadside bearing",
                 "<code>ShipwideAIFlags</code> + inner <code>BasicShipAI</code> target override (<code>ObfuscatedBytecodeBridge</code>) + Wingman <code>Clear-My-Six</code> focus",
@@ -835,9 +847,9 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "step": "L4.1",
                     "title": "Personal Crisis Extraction, Adrift FRONT-Shield Protection & Sister Chord Cover",
                     "loc": anchor([
-                        ("DivisionCommanderAI.java", "applyDivisionFlagsToShips"),
-                        ("DivisionCommanderAI.java", "applyZoneVentingAndRankReliefFlags"),
-                        ("DivisionCommanderAI.java", "isShipInPersonalCrisis"),
+                        ("DivisionShipFlagDispatcher.java", "applyDivisionFlagsToShips"),
+                        ("DivisionShipFlagDispatcher.java", "applyZoneVentingAndRankReliefFlags"),
+                        ("DivisionShipFlagDispatcher.java", "isShipInPersonalCrisis"),
                         ("ShipCaptainAI.java", "isSurvivalBreakOffActive"),
                     ]),
                     "desc": "Detects personal flux/hull crises and engine flameouts (isShipEnginesAdriftOrCrippled: isFlamedOut() || disabled >= 50%), retains adrift hulls in the Core Cluster, forbids suicidal tail-turn RUN_QUICKLY sprints on slow-turn ShieldType.FRONT or adrift hulls (keeping MANEUVER_TARGET + FACING_OVERRIDE on the threat while backing out to safeZonePoint), and anchors healthy sister ships on the interposing shield-cover chord.",
@@ -868,9 +880,9 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "step": "L4.3",
                     "title": "Intent-to-AIFlags Translator, Pocket Discipline & Clear-My-Six Focus",
                     "loc": anchor([
-                        ("DivisionCommanderAI.java", "applyIntentFlagsToShip"),
-                        ("DivisionCommanderAI.java", "resolveShipAntiBlinkFocusOverride"),
-                        ("DivisionCommanderAI.java", "applyBasicShipAiTargetOverride"),
+                        ("DivisionShipFlagDispatcher.java", "applyIntentFlagsToShip"),
+                        ("DivisionShipFlagDispatcher.java", "resolveShipAntiBlinkFocusOverride"),
+                        ("DivisionShipFlagDispatcher.java", "applyBasicShipAiTargetOverride"),
                     ]),
                     "desc": "Maps all 26 division intents into ShipwideAIFlags, enforces hull-size-agnostic DO_NOT_PURSUE pocket discipline when isPursuitIntoEnemySpacePermissible is false (C2-INV-16), and runs Wingman 'Clear-My-Six' anti-blink cross-cover (resolveShipAntiBlinkFocusOverride, C2-INV-17) so adjacent line ships snap fire onto blinkers behind a neighbor's unshielded stern.",
                     "code": "!isPursuitIntoEnemySpacePermissible -> keeps DO_NOT_PURSUE on Capitals/BCs/Cruisers & clears target lock >1.03x reach\nresolveShipAntiBlinkFocusOverride() -> wingman snaps target lock onto blinker inside neighbor's unshielded stern cone",
@@ -933,7 +945,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                     "title": "Underlying ShipAIPlugin.advance(dt) & Physics Integration",
                     "loc": anchor([
                         ("ShipCaptainAI.java", "advance"),
-                        ("DivisionCommanderAI.java", "applyBasicShipAiTargetOverride"),
+                        ("DivisionShipFlagDispatcher.java", "applyBasicShipAiTargetOverride"),
                         ("ObfuscatedBytecodeBridge.java", "resolveClassOrMethodReturn"),
                     ]),
                     "desc": "Executes vanilla BasicShipAI (or third-party ShipAIPlugin like AI Tweaks) with ship.setShipAI(delegate) temporarily exposed so vanilla's `this.ship.getAI() == this` invariant and internal maneuvers execute natively, then restores ShipCaptainAI.",
@@ -1092,6 +1104,12 @@ TSFC_FIELD_DOMAINS: dict[str, str] = {
     "activeNegationVetoTag": "C",
     "negationVetoTarget": "S",
     "fireSectorDeconflictDeg": "C",
+    "claimedSectorInnerRadius": "S",
+    "claimedSectorOuterRadius": "S",
+    "frontageSlotBearingDeg": "S",
+    "frontageExtensionCount": "S",
+    "preferredConvergenceBearingDeg": "C",
+    "lastIntentSource": "C",
     # Firepower (F)
     "liveFirepowerScore": "F",
     "maxFirepowerScore": "F",
@@ -1130,6 +1148,13 @@ TSFC_FIELD_DOMAINS: dict[str, str] = {
     "prevConvergenceScore": "C",
     "convergenceFocalPoint": "C",
     "prevConvergenceFocalPoint": "C",
+    "convergenceEnvelopeRadius": "C",
+    "prevConvergenceEnvelopeRadius": "C",
+    "convergenceMinCardinalRadius": "C",
+    "prevConvergenceMinCardinalRadius": "C",
+    "directionalConvergenceRadii": "C",
+    "prevDirectionalConvergenceRadii": "C",
+    "directionalConvergenceInitialized": "C",
     "tsfCombatPower": "C",
     "targetTsfRatio": "C",
     "localForceRatio": "C",
@@ -1615,8 +1640,8 @@ def build_tsfc_relationships_data(sources: dict[str, list[str]], missing_anchors
         "orch-tick": {
             "domains": ["T", "S", "F", "C"],
             "operators": ["updateBattlefieldRoses", "evaluateAllGroupsTimeSpaceConvergenceOncePerTick", "isShipVisibleStickyForSide"],
-            "summary": "Runs the 10 Hz / staggered TSFC evaluation pipeline (`updateBattlefieldRoses` -> `updateDivisionFirepowerTelemetry` -> `updateDivisionBaseTimeSpace` -> `updateCrossGroupTimeSpaceConvergence`) over FoW-filtered opposing views for Player, Allied, and Enemy battle groups.",
-            "gap": "None at orchestrator level; sticky 2.75s FoW visibility (`observerSide:shipId`) prevents 1-frame TSFC collapse.",
+            "summary": "Runs the 7-stage staggered 2 Hz C2 cycle (`Stage 0..6`: `runPeriodicC2EvaluationTick` + `runStaggeredC2Stage1..6`) and idle-gated 10 Hz `updateTsfcKeyframeTick` pipeline (`updateBattlefieldRoses` -> `updateDivisionFirepowerTelemetry` -> `updateDivisionBaseTimeSpace` -> `updateCrossGroupTimeSpaceConvergence` -> `computeDirectionalConvergenceEnvelope`) with static weapon caches (`shipStaticLiveMaxFpCache`, `shipStaticWeaponProfileCache`) over FoW-filtered opposing views; 60 Hz `TsfcWarroomRenderer` strictly reads precomputed keyframes via `getCachedUnitsForTsfcRendering`.",
+            "gap": "None at orchestrator level; sticky 2.75s FoW visibility (`observerSide:shipId`) prevents 1-frame TSFC collapse, and read-only Warroom rendering eliminates render-thread tactical state mutation.",
         },
         "orch-deploy-doctrine": {
             "domains": ["S", "C"],
@@ -3324,7 +3349,7 @@ function selectSensor(sensor) {
 
   const aiSites = sensor.aiReadSites.length
     ? sensor.aiReadSites.map(r => `${r.cite}  ${r.code}`).join('\\n')
-    : '(0 reads across all 16 AI decision classes)';
+    : `(0 reads across all ${BUILD_DATA.meta.aiDecisionFileCount || 'all'} AI decision classes)`;
 
   document.getElementById('inspBody').innerHTML = `
     <div class="detail-kv">
@@ -3513,6 +3538,7 @@ def main() -> int:
     payload = {
         "meta": {
             "javaFileCount": len(sources),
+            "aiDecisionFileCount": len([f for f in AI_DECISION_FILES if f in sources]),
             "totalJavaLines": total_lines,
             "builtAt": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         },

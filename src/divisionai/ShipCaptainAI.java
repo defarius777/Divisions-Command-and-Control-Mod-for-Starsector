@@ -2048,7 +2048,27 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                         boolean chargeIntent = (div.currentIntent == DivisionIntentType.PRESS_HOME
                                 || div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE
                                 || div.currentIntent == DivisionIntentType.GIVE_GENERAL_CHASE);
-                        if (sysReady && !(chargeIntent && ship.getFluxLevel() < 0.50f)) {
+                        boolean killWindowBurstAllowed = false;
+                        if (div.killWindowActive
+                                && div.killWindowTarget != null
+                                && div.killWindowTarget.isAlive()
+                                && !div.killWindowTarget.isHulk()
+                                && div.killWindowTarget.getLocation() != null
+                                && div.killWindowExposureRisk < 0.55f
+                                && ship.getFluxLevel() < 0.58f) {
+                            float kwDx = div.killWindowTarget.getLocation().x - loc.x;
+                            float kwDy = div.killWindowTarget.getLocation().y - loc.y;
+                            float kwDist = (float) Math.sqrt(kwDx * kwDx + kwDy * kwDy);
+                            if (kwDist > 20f) {
+                                float kwDot = (fx * kwDx + fy * kwDy) / kwDist;
+                                float ownReach = BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
+                                float kwEdge = Math.max(0f, kwDist - ship.getCollisionRadius() - div.killWindowTarget.getCollisionRadius());
+                                if (kwDot > 0.65f && kwEdge > Math.max(340f, ownReach * 0.76f)) {
+                                    killWindowBurstAllowed = true;
+                                }
+                            }
+                        }
+                        if (sysReady && !killWindowBurstAllowed && !(chargeIntent && ship.getFluxLevel() < 0.50f)) {
                             // Spec 01 C2-INV-32: Calibrate Burn Drive overshoot veto by hull agility class so slow
                             // armored capitals (45-95 su/s Onslaught/Legion/Enforcer) aren't falsely vetoed at
                             // 1,500-2,600u at low flux, while fast cruisers retain full stopping-distance safety.

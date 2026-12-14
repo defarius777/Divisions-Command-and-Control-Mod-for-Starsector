@@ -918,6 +918,231 @@ public final class ObfuscatedBytecodeBridge {
         return null;
     }
 
+    /**
+     * Resolves the 3 private boolean render-guard fields on Starsector's obfuscated {@code FleetMemberIcon}
+     * ({@code com.fs.starfarer.ui.OoOO.OoOO} on Win 0.98.5a-RC9, {@code com.fs.starfarer.ui.B.new} on Mac RC9 /
+     * Win 0.98a-RC8, {@code com.fs.starfarer.ui.new.B} on Linux RC9) by structural control-flow inspection of its
+     * private 5-parameter ship-render method {@code (FFFLcom/fs/starfarer/combat/entities/Ship;L...;)V}:
+     * <ol>
+     *   <li>{@code [0]}: {@code renderWeapons} guard enclosing {@code CampaignFleetMemberView.renderWeapons(...)}</li>
+     *   <li>{@code [1]}: {@code renderModules} guard enclosing {@code ShipTypeHints.UNDER_PARENT}</li>
+     *   <li>{@code [2]}: {@code renderHologramGrid} guard enclosing {@code com.fs.starfarer.renderers.*(Sprite,FFFZ)V}</li>
+     * </ol>
+     * Returns a 3-element array of distinct field names, or {@code null} if bytecode resolution fails.
+     */
+    public static String[] resolveFleetMemberIconRenderGuardFields(ClassLoader cl, Class<?> iconClass) {
+        if (cl == null || iconClass == null) return null;
+        String resourcePath = iconClass.getName().replace('.', '/') + ".class";
+        try (InputStream rawIn = openClassResourceStream(cl, resourcePath)) {
+            if (rawIn == null) return null;
+            byte[] b = readStreamBytes(rawIn);
+            if (b.length < 10 || readS4(b, 0) != 0xCAFEBABE) return null;
+            int pos = 8;
+            int cpCount = readU2(b, pos);
+            pos += 2;
+            String[] utf8Pool = new String[cpCount];
+            int[] classNameIndexPool = new int[cpCount];
+            int[] refClassIdxPool = new int[cpCount];
+            int[] refNatIdxPool = new int[cpCount];
+            int[] natNameIdxPool = new int[cpCount];
+            int[] natDescIdxPool = new int[cpCount];
+
+            for (int i = 1; i < cpCount; i++) {
+                int tag = readU1(b, pos);
+                pos += 1;
+                switch (tag) {
+                    case 1: {
+                        int utfLen = readU2(b, pos);
+                        pos += 2;
+                        utf8Pool[i] = decodeModifiedUtf8(b, pos, utfLen);
+                        pos += utfLen;
+                        break;
+                    }
+                    case 3:
+                    case 4:
+                        pos += 4;
+                        break;
+                    case 5:
+                    case 6:
+                        pos += 8;
+                        i++;
+                        break;
+                    case 7:
+                        classNameIndexPool[i] = readU2(b, pos);
+                        pos += 2;
+                        break;
+                    case 8:
+                    case 16:
+                    case 19:
+                    case 20:
+                        pos += 2;
+                        break;
+                    case 9:
+                    case 10:
+                    case 11:
+                        refClassIdxPool[i] = readU2(b, pos);
+                        refNatIdxPool[i] = readU2(b, pos + 2);
+                        pos += 4;
+                        break;
+                    case 12:
+                        natNameIdxPool[i] = readU2(b, pos);
+                        natDescIdxPool[i] = readU2(b, pos + 2);
+                        pos += 4;
+                        break;
+                    case 17:
+                    case 18:
+                        pos += 4;
+                        break;
+                    case 15:
+                        pos += 3;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+
+            int thisClassIdx = readU2(b, pos + 2);
+            String thisInternal = (thisClassIdx > 0 && thisClassIdx < cpCount)
+                    ? utf8Pool[classNameIndexPool[thisClassIdx]]
+                    : iconClass.getName().replace('.', '/');
+            pos += 6; // access_flags, this_class, super_class
+            int interfacesCount = readU2(b, pos);
+            pos += 2 + interfacesCount * 2;
+            int fieldsCount = readU2(b, pos);
+            pos += 2;
+            for (int i = 0; i < fieldsCount; i++) {
+                int attrCount = readU2(b, pos + 6);
+                pos += 8;
+                for (int a = 0; a < attrCount; a++) {
+                    int len = readS4(b, pos + 2);
+                    pos += 6 + len;
+                }
+            }
+
+            int methodsCount = readU2(b, pos);
+            pos += 2;
+            for (int i = 0; i < methodsCount; i++) {
+                int mAccess = readU2(b, pos);
+                int mDescIdx = readU2(b, pos + 4);
+                int attrCount = readU2(b, pos + 6);
+                pos += 8;
+                String mDesc = (mDescIdx > 0 && mDescIdx < cpCount) ? utf8Pool[mDescIdx] : "";
+                boolean match = ((mAccess & 0x0002) != 0)
+                        && mDesc.startsWith("(FFFLcom/fs/starfarer/combat/entities/Ship;")
+                        && mDesc.endsWith(";)V");
+                for (int a = 0; a < attrCount; a++) {
+                    int aNameIdx = readU2(b, pos);
+                    int aLen = readS4(b, pos + 2);
+                    int aDataStart = pos + 6;
+                    if (match && aNameIdx > 0 && aNameIdx < cpCount && "Code".equals(utf8Pool[aNameIdx]) && aLen >= 12) {
+                        int codeLen = readS4(b, aDataStart + 4);
+                        int codeStart = aDataStart + 8;
+                        List<Integer> guardStartPcs = new ArrayList<>();
+                        List<Integer> guardEndPcs = new ArrayList<>();
+                        List<String> guardNames = new ArrayList<>();
+                        List<Integer> weaponsPcs = new ArrayList<>();
+                        List<Integer> underParentPcs = new ArrayList<>();
+                        List<Integer> hologramPcs = new ArrayList<>();
+
+                        for (int pc = 0; pc < codeLen - 5; pc++) {
+                            int op = readU1(b, codeStart + pc);
+                            if (op == 0xB4 && readU1(b, codeStart + pc + 3) == 0x99) { // getfield + ifeq
+                                int cpIdx = readU2(b, codeStart + pc + 1);
+                                if (cpIdx > 0 && cpIdx < cpCount && refClassIdxPool[cpIdx] > 0) {
+                                    int cIdx = refClassIdxPool[cpIdx];
+                                    int natIdx = refNatIdxPool[cpIdx];
+                                    String owner = utf8Pool[classNameIndexPool[cIdx]];
+                                    String fname = utf8Pool[natNameIdxPool[natIdx]];
+                                    String fdesc = utf8Pool[natDescIdxPool[natIdx]];
+                                    if (thisInternal.equals(owner) && "Z".equals(fdesc) && fname != null) {
+                                        int rel = (short) readU2(b, codeStart + pc + 4);
+                                        if (rel > 3) {
+                                            guardStartPcs.add(pc);
+                                            guardEndPcs.add(pc + 3 + rel);
+                                            guardNames.add(fname);
+                                        }
+                                    }
+                                }
+                            } else if (op == 0xB8) { // invokestatic
+                                int cpIdx = readU2(b, codeStart + pc + 1);
+                                if (cpIdx > 0 && cpIdx < cpCount && refClassIdxPool[cpIdx] > 0) {
+                                    int cIdx = refClassIdxPool[cpIdx];
+                                    int natIdx = refNatIdxPool[cpIdx];
+                                    String owner = utf8Pool[classNameIndexPool[cIdx]];
+                                    String mname = utf8Pool[natNameIdxPool[natIdx]];
+                                    if ("com/fs/starfarer/campaign/fleet/CampaignFleetMemberView".equals(owner)
+                                            && "renderWeapons".equals(mname)) {
+                                        weaponsPcs.add(pc);
+                                    }
+                                }
+                            } else if (op == 0xB2) { // getstatic
+                                int cpIdx = readU2(b, codeStart + pc + 1);
+                                if (cpIdx > 0 && cpIdx < cpCount && refClassIdxPool[cpIdx] > 0) {
+                                    int natIdx = refNatIdxPool[cpIdx];
+                                    String fname = utf8Pool[natNameIdxPool[natIdx]];
+                                    if ("UNDER_PARENT".equals(fname)) {
+                                        underParentPcs.add(pc);
+                                    }
+                                }
+                            } else if (op == 0xB6) { // invokevirtual
+                                int cpIdx = readU2(b, codeStart + pc + 1);
+                                if (cpIdx > 0 && cpIdx < cpCount && refClassIdxPool[cpIdx] > 0) {
+                                    int cIdx = refClassIdxPool[cpIdx];
+                                    int natIdx = refNatIdxPool[cpIdx];
+                                    String owner = utf8Pool[classNameIndexPool[cIdx]];
+                                    String md = utf8Pool[natDescIdxPool[natIdx]];
+                                    if (owner != null
+                                            && owner.startsWith("com/fs/starfarer/renderers/")
+                                            && "(Lcom/fs/graphics/Sprite;FFFZ)V".equals(md)) {
+                                        hologramPcs.add(pc);
+                                    }
+                                }
+                            }
+                        }
+
+                        String weaponsField = findTightestEnclosingGuard(guardStartPcs, guardEndPcs, guardNames, weaponsPcs);
+                        String modulesField = findTightestEnclosingGuard(guardStartPcs, guardEndPcs, guardNames, underParentPcs);
+                        String hologramField = findTightestEnclosingGuard(guardStartPcs, guardEndPcs, guardNames, hologramPcs);
+                        if (weaponsField != null && modulesField != null && hologramField != null
+                                && !weaponsField.equals(modulesField)
+                                && !weaponsField.equals(hologramField)
+                                && !modulesField.equals(hologramField)) {
+                            return new String[]{weaponsField, modulesField, hologramField};
+                        }
+                    }
+                    pos = aDataStart + aLen;
+                }
+                if (match) return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String findTightestEnclosingGuard(
+            List<Integer> guardStartPcs,
+            List<Integer> guardEndPcs,
+            List<String> guardNames,
+            List<Integer> targetPcs) {
+        String bestName = null;
+        int bestSpan = Integer.MAX_VALUE;
+        for (int t = 0, tn = targetPcs.size(); t < tn; t++) {
+            int tpc = targetPcs.get(t);
+            for (int g = 0, gn = guardStartPcs.size(); g < gn; g++) {
+                int start = guardStartPcs.get(g);
+                int end = guardEndPcs.get(g);
+                if (start < tpc && tpc < end) {
+                    int span = end - start;
+                    if (span < bestSpan) {
+                        bestSpan = span;
+                        bestName = guardNames.get(g);
+                    }
+                }
+            }
+        }
+        return bestName;
+    }
+
     public static String toDescriptor(Class<?> cls) {
         if (cls == null) return "Ljava/lang/Object;";
         if (cls == void.class) return "V";

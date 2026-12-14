@@ -273,6 +273,9 @@ public class TsfcWarroomRenderer {
         uiLabelLastTextCache.clear();
         uiLabelWidthCache.clear();
         uiLabelHeightCache.clear();
+        uiSmoothedEnemyCentroidByDivId.clear();
+        lastSpaceScratchDiv = null;
+        lastConvergenceMinDirectionalRadPx = -1f;
     }
 
     public static DivisionOverlayMode getDivisionOverlayMode() {
@@ -544,15 +547,9 @@ public class TsfcWarroomRenderer {
         if (!overlayVisible || engine == null || scale <= 1e-5f || fade <= 0.04f) return;
         float effectiveFade = (fade <= 0.26f) ? Math.min(0.84f, fade * 3.20f) : fade;
 
+        // Strictly read-only 60 Hz Warroom rendering (Spec 03 PERF-INV-02): Firepower Roses are
+        // precomputed by the 2 Hz C2 / 10 Hz TSFC keyframe ticks; never mutate or recompute them here.
         float now = engine.getTotalElapsedTime(false);
-        // Ensure roses exist and refresh if not already driven by the 0.10s combat advance clock
-        if (BattlefieldFirepowerEvaluator.rosesByShipId.isEmpty()
-                || engine != BattlefieldFirepowerEvaluator.lastRoseUpdateEngine
-                || BattlefieldFirepowerEvaluator.lastRoseUpdateTime < 0f
-                || (now - BattlefieldFirepowerEvaluator.lastRoseUpdateTime) >= BattlefieldFirepowerEvaluator.TSFC_EVAL_INTERVAL * 1.45f
-                || BattlefieldFirepowerEvaluator.hasAnyMissingEligibleShipRose(engine)) {
-            BattlefieldFirepowerEvaluator.updateBattlefieldRoses(engine, now);
-        }
 
         float screenW = Global.getSettings() != null ? Global.getSettings().getScreenWidth() : 1920f;
         float screenH = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 1080f;
@@ -575,7 +572,6 @@ public class TsfcWarroomRenderer {
             if ((!s.isAlive() || s.isHulk() || s.isExpired()) && s.isFighter() && s.getWing() != null) {
                 ShipAPI nextLeader = BattlefieldFirepowerEvaluator.resolveAliveWingLeader(s.getWing());
                 if (nextLeader != null) {
-                    rose.ship = nextLeader;
                     s = nextLeader;
                 }
             }
@@ -606,10 +602,10 @@ public class TsfcWarroomRenderer {
             boolean isAlly = !isEnemy && s.isAlly();
             float roseFade = effectiveFade;
             if (isEnemy && playerFog != null) {
-                if (!BattlefieldFirepowerEvaluator.isEnemyShipVisibleSticky(engine, s, playerFog)) {
+                if (!BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, s, playerFog)) {
                     continue;
                 }
-                roseFade *= BattlefieldFirepowerEvaluator.getEnemyShipStickyVisibilityAlpha(engine, s, playerFog);
+                roseFade *= BattlefieldFirepowerEvaluator.getEnemyShipStickyVisibilityAlphaReadOnly(engine, s, playerFog);
             }
 
             renderSingleShipFirepowerRose(
@@ -658,50 +654,10 @@ public class TsfcWarroomRenderer {
             BattleGroupState enemyGroup) {
 
         if (engine == null || scale <= 1e-5f || fade <= 0.01f) return;
-        BattlefieldFirepowerEvaluator.setActiveBattleGroups(playerGroup, alliedAiGroup, enemyGroup);
         if (!timeOverlayVisible && !spaceOverlayVisible && !convergenceOverlayVisible) return;
+        // Strictly read-only 60 Hz Warroom rendering (Spec 03 PERF-INV-02): Time/Space/Convergence keyframes
+        // are precomputed by the 2 Hz C2 / 10 Hz TSFC keyframe ticks; never trigger BFE mutators on render.
         float effectiveFade = Math.min(1.50f, fade);
-
-        // Throttle cross-group Time/Space/Convergence telemetry recomputation to the 0.10s TSFC keyframe cadence
-        float now = engine.getTotalElapsedTime(false);
-        int divCountSig = BattlefieldFirepowerEvaluator.computeDivisionCountSignature(
-                playerGroup, alliedAiGroup, enemyGroup);
-        boolean staleTime = engine != BattlefieldFirepowerEvaluator.lastTimeSpaceConvEngine
-                || divCountSig != BattlefieldFirepowerEvaluator.lastTimeSpaceConvDivCountSig
-                || BattlefieldFirepowerEvaluator.lastTimeSpaceConvUpdateTime < 0f
-                || Math.abs(now - BattlefieldFirepowerEvaluator.lastTimeSpaceConvUpdateTime) >= BattlefieldFirepowerEvaluator.TSFC_EVAL_INTERVAL * 1.45f;
-        if (staleTime) {
-            BattleGroupState oppForSide0 = BattlefieldFirepowerEvaluator.resolveOpposingGroupForSide0(enemyGroup);
-            BattleGroupState oppForSide1 = BattlefieldFirepowerEvaluator.resolveOpposingGroupForSide1(playerGroup, alliedAiGroup);
-            if (playerGroup != null) {
-                for (DivisionState d : BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, playerGroup)) {
-                    if (d.isCombatEffective() && ((!BattlefieldFirepowerEvaluator.isStationBastionDivision(d) && d.freeTimeRadius <= 1f) || d.spaceDominatedRadius <= 1f)) {
-                        BattlefieldFirepowerEvaluator.updateDivisionBaseTimeSpace(d);
-                    }
-                }
-                BattlefieldFirepowerEvaluator.updateCrossGroupTimeSpaceConvergence(engine, playerGroup, oppForSide0);
-            }
-            if (alliedAiGroup != null) {
-                for (DivisionState d : BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, alliedAiGroup)) {
-                    if (d.isCombatEffective() && ((!BattlefieldFirepowerEvaluator.isStationBastionDivision(d) && d.freeTimeRadius <= 1f) || d.spaceDominatedRadius <= 1f)) {
-                        BattlefieldFirepowerEvaluator.updateDivisionBaseTimeSpace(d);
-                    }
-                }
-                BattlefieldFirepowerEvaluator.updateCrossGroupTimeSpaceConvergence(engine, alliedAiGroup, oppForSide0);
-            }
-            if (enemyGroup != null) {
-                for (DivisionState e : BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, enemyGroup)) {
-                    if (e.isCombatEffective() && ((!BattlefieldFirepowerEvaluator.isStationBastionDivision(e) && e.freeTimeRadius <= 1f) || e.spaceDominatedRadius <= 1f)) {
-                        BattlefieldFirepowerEvaluator.updateDivisionBaseTimeSpace(e);
-                    }
-                }
-                BattlefieldFirepowerEvaluator.updateCrossGroupTimeSpaceConvergence(engine, enemyGroup, oppForSide1);
-            }
-            BattlefieldFirepowerEvaluator.updateDivisionTsfcWatermarks(engine, playerGroup, alliedAiGroup, enemyGroup);
-            BattlefieldFirepowerEvaluator.lastTimeSpaceConvEngine = engine;
-            BattlefieldFirepowerEvaluator.lastTimeSpaceConvUpdateTime = now;
-            BattlefieldFirepowerEvaluator.lastTimeSpaceConvDivCountSig = divCountSig;
-        }
 
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glPushMatrix();
@@ -736,13 +692,14 @@ public class TsfcWarroomRenderer {
 
     public static boolean hasAnyUninitializedDivisionTimeSpace(CombatEngineAPI engine, BattleGroupState group) {
         if (group == null) return false;
-        List<DivisionState> allDivs = BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, group);
+        List<DivisionState> allDivs = BattlefieldFirepowerEvaluator.getCachedUnitsForTsfcRendering(group);
         for (DivisionState d : allDivs) {
             if (d != null && d.isCombatEffective()
                     && ((!BattlefieldFirepowerEvaluator.isStationBastionDivision(d) && d.freeTimeRadius <= 1f)
                     || d.spaceDominatedRadius <= 1f
                     || !d.directionalTimeInitialized
-                    || !d.directionalSpaceInitialized)) {
+                    || !d.directionalSpaceInitialized
+                    || !d.directionalConvergenceInitialized)) {
                 return true;
             }
         }
@@ -760,7 +717,7 @@ public class TsfcWarroomRenderer {
             float fade) {
 
         if (group == null) return;
-        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, group);
+        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getCachedUnitsForTsfcRendering(group);
         if (renderDivs.isEmpty()) return;
         float screenW = Global.getSettings() != null ? Global.getSettings().getScreenWidth() : 1920f;
         float screenH = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 1080f;
@@ -769,7 +726,7 @@ public class TsfcWarroomRenderer {
 
         for (DivisionState div : renderDivs) {
             if (!div.isCombatEffective()) continue;
-            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleSticky(engine, div, playerFog)) continue;
+            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleStickyReadOnly(engine, div, playerFog)) continue;
             float kfBlend = BattlefieldFirepowerEvaluator.computeDivisionKeyframeBlendFactor(div, now);
             if (kfBlend < 0f) {
                 if (div.tsfcKeyframesInitialized) continue; // > 2.0s old keyframe thrown into the bin
@@ -794,7 +751,7 @@ public class TsfcWarroomRenderer {
             float freeRadPx = Math.max(effRadPx, interpFreeTimeR * scale);
             float timeSlide = BattlefieldFirepowerEvaluator.computeDivisionTimeSlidingOpacityScale(div, interpFreeTimeR);
             float visAlpha = (isEnemy && playerFog != null)
-                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlpha(engine, div, playerFog)
+                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlphaReadOnly(engine, div, playerFog)
                     : 1.0f;
             float timeFade = fade * timeSlide * visAlpha;
 
@@ -834,7 +791,7 @@ public class TsfcWarroomRenderer {
                     if (wLead == null) continue;
                     Vector2f sqLoc = BattlefieldFirepowerEvaluator.resolveSquadronLiveCentroid(wing, wLead, SCRATCH_SQUADRON_CENTROID);
                     if (BattlefieldFirepowerEvaluator.distance(sqLoc, cWorld) <= 320f * sqSpacingScale) continue;
-                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleSticky(engine, wLead, playerFog)) continue;
+                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, wLead, playerFog)) continue;
                     float sqSpread = BattlefieldFirepowerEvaluator.computeSquadronSpreadRadius(wing, sqLoc);
                     float wx = offsetX + sqLoc.x * scale;
                     float wy = offsetY + sqLoc.y * scale;
@@ -972,7 +929,7 @@ public class TsfcWarroomRenderer {
             float fade) {
 
         if (group == null) return;
-        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, group);
+        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getCachedUnitsForTsfcRendering(group);
         if (renderDivs.isEmpty()) return;
         float screenW = Global.getSettings() != null ? Global.getSettings().getScreenWidth() : 1920f;
         float screenH = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 1080f;
@@ -981,7 +938,7 @@ public class TsfcWarroomRenderer {
 
         for (DivisionState div : renderDivs) {
             if (!div.isCombatEffective()) continue;
-            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleSticky(engine, div, playerFog)) continue;
+            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleStickyReadOnly(engine, div, playerFog)) continue;
             float kfBlend = BattlefieldFirepowerEvaluator.computeDivisionKeyframeBlendFactor(div, now);
             if (kfBlend < 0f) {
                 if (div.tsfcKeyframesInitialized) continue; // > 2.0s old keyframe thrown into the bin
@@ -1010,7 +967,7 @@ public class TsfcWarroomRenderer {
             float potRadPx = Math.max(domRadPx + 8f, interpPotR * scale);
             float spaceSlide = BattlefieldFirepowerEvaluator.computeDivisionSpaceSlidingOpacityScale(div, interpDomWeight);
             float visAlpha = (isEnemy && playerFog != null)
-                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlpha(engine, div, playerFog)
+                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlphaReadOnly(engine, div, playerFog)
                     : 1.0f;
             float spaceFade = fade * spaceSlide * visAlpha;
 
@@ -1058,7 +1015,7 @@ public class TsfcWarroomRenderer {
                     if (wLead == null) continue;
                     Vector2f sqLoc = BattlefieldFirepowerEvaluator.resolveSquadronLiveCentroid(wing, wLead, SCRATCH_SQUADRON_CENTROID);
                     if (BattlefieldFirepowerEvaluator.distance(sqLoc, cWorld) <= 320f * sqSpacingScale) continue;
-                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleSticky(engine, wLead, playerFog)) continue;
+                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, wLead, playerFog)) continue;
                     float sqSpread = BattlefieldFirepowerEvaluator.computeSquadronSpreadRadius(wing, sqLoc);
                     float wx = offsetX + sqLoc.x * scale;
                     float wy = offsetY + sqLoc.y * scale;
@@ -1082,7 +1039,7 @@ public class TsfcWarroomRenderer {
             float fade) {
 
         if (group == null) return;
-        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, group);
+        List<DivisionState> renderDivs = BattlefieldFirepowerEvaluator.getCachedUnitsForTsfcRendering(group);
         if (renderDivs.isEmpty()) return;
         float screenW = Global.getSettings() != null ? Global.getSettings().getScreenWidth() : 1920f;
         float screenH = Global.getSettings() != null ? Global.getSettings().getScreenHeight() : 1080f;
@@ -1091,7 +1048,7 @@ public class TsfcWarroomRenderer {
 
         for (DivisionState div : renderDivs) {
             if (!div.isCombatEffective()) continue;
-            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleSticky(engine, div, playerFog)) continue;
+            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleStickyReadOnly(engine, div, playerFog)) continue;
             float kfBlend = BattlefieldFirepowerEvaluator.computeDivisionKeyframeBlendFactor(div, now);
             if (kfBlend < 0f) {
                 if (div.tsfcKeyframesInitialized) continue; // > 2.0s old keyframe thrown into the bin
@@ -1100,9 +1057,6 @@ public class TsfcWarroomRenderer {
 
             Vector2f cWorld = resolveLiveRenderDivisionCentroid(engine, div, isEnemy, playerFog);
 
-            float interpEffTimeR = div.tsfcKeyframesInitialized
-                    ? (div.prevEffectiveTimeRadius + (div.effectiveTimeRadius - div.prevEffectiveTimeRadius) * kfBlend)
-                    : div.effectiveTimeRadius;
             float interpFreeTimeR = div.tsfcKeyframesInitialized
                     ? (div.prevFreeTimeRadius + (div.freeTimeRadius - div.prevFreeTimeRadius) * kfBlend)
                     : div.freeTimeRadius;
@@ -1115,14 +1069,14 @@ public class TsfcWarroomRenderer {
 
             float cx = offsetX + cWorld.x * scale;
             float cy = offsetY + cWorld.y * scale;
-            // Convergence radius synthesizes Time, Space, and Firepower (or Space x Firepower for Time=0 orbital bastions)
+            // Read precomputed Convergence envelope radius (Time x Space x Firepower) from BFE periodic/10 Hz keyframes
             boolean isStationBastion = BattlefieldFirepowerEvaluator.isStationBastionDivision(div);
-            float baseFirepowerR = Math.max(420f, div.avgEngageRange);
-            float safeT = Math.max(180f, interpEffTimeR);
-            float safeS = Math.max(240f, interpDomR);
-            float convWorldRad = isStationBastion
-                    ? (float) (Math.pow(safeS, 0.58) * Math.pow(baseFirepowerR, 0.42))
-                    : (float) (Math.pow(safeT, 0.36) * Math.pow(safeS, 0.38) * Math.pow(baseFirepowerR, 0.26));
+            float interpConvWorldRad = div.tsfcKeyframesInitialized
+                    ? (div.prevConvergenceEnvelopeRadius + (div.convergenceEnvelopeRadius - div.prevConvergenceEnvelopeRadius) * kfBlend)
+                    : div.convergenceEnvelopeRadius;
+            float convWorldRad = (interpConvWorldRad > 1f)
+                    ? interpConvWorldRad
+                    : Math.max(240f, interpDomR);
             float radPx = Math.max(24f, convWorldRad * scale);
             float interpDomWeight = div.tsfcKeyframesInitialized
                     ? (div.prevSpaceDominanceWeight + (div.spaceDominanceWeight - div.prevSpaceDominanceWeight) * kfBlend)
@@ -1131,7 +1085,7 @@ public class TsfcWarroomRenderer {
                     ? BattlefieldFirepowerEvaluator.computeDivisionSpaceSlidingOpacityScale(div, interpDomWeight)
                     : BattlefieldFirepowerEvaluator.computeDivisionTimeSlidingOpacityScale(div, interpFreeTimeR);
             float visAlpha = (isEnemy && playerFog != null)
-                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlpha(engine, div, playerFog)
+                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlphaReadOnly(engine, div, playerFog)
                     : 1.0f;
             float convFade = fade * convSlide * visAlpha;
 
@@ -1155,8 +1109,7 @@ public class TsfcWarroomRenderer {
                         0.50f * convFade * activeBoost);
 
                 // Render the iconic Convergence battle glyph: an inscribed triangle inside an inscribed square inside
-                // the pinched envelope, using the minimum cardinal directional radius already computed in
-                // drawDirectionalConvergenceEnvelope (eliminating 4 redundant boundary clearance scans per division).
+                // the precomputed directional envelope using its interpolated minimum cardinal radius.
                 // Full solid sacred geometry is highlighted when active Convergence C2 (Alpha Core / Abyssal) is online;
                 // standard human units render a subtler harmonic lattice so active Convergence C2 stands out clearly.
                 float glyphRadPx = (lastConvergenceMinDirectionalRadPx > 0f)
@@ -1213,7 +1166,7 @@ public class TsfcWarroomRenderer {
                     if (wLead == null) continue;
                     Vector2f sqLoc = BattlefieldFirepowerEvaluator.resolveSquadronLiveCentroid(wing, wLead, SCRATCH_SQUADRON_CENTROID);
                     if (BattlefieldFirepowerEvaluator.distance(sqLoc, cWorld) <= 320f * sqSpacingScale) continue;
-                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleSticky(engine, wLead, playerFog)) continue;
+                    if (isEnemy && playerFog != null && !BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, wLead, playerFog)) continue;
                     float sqSpread = BattlefieldFirepowerEvaluator.computeSquadronSpreadRadius(wing, sqLoc);
                     float wx = offsetX + sqLoc.x * scale;
                     float wy = offsetY + sqLoc.y * scale;
@@ -1409,69 +1362,41 @@ public class TsfcWarroomRenderer {
             float outlineAlpha) {
         if (div == null || scale <= 1e-5f) return;
         lastSpaceScratchDiv = null;
+        boolean init = div.directionalConvergenceInitialized;
         boolean hasKf = div.tsfcKeyframesInitialized && kfBlend < 0.999f;
-        float fallbackWeaponRange = Math.max(420f, div.avgEngageRange);
-        float peakDirFp = fallbackWeaponRange;
-        if (div.directionalSpaceInitialized) {
-            for (int k = 0; k < DivisionState.TIME_DIRECTIONS; k++) {
-                float fk = hasKf
-                        ? (div.prevDirectionalFirepowerRadii[k] + (div.directionalFirepowerRadii[k] - div.prevDirectionalFirepowerRadii[k]) * kfBlend)
-                        : div.directionalFirepowerRadii[k];
-                if (fk > peakDirFp) peakDirFp = fk;
-            }
+        float fallbackConvR = hasKf
+                ? (div.prevConvergenceEnvelopeRadius + (div.convergenceEnvelopeRadius - div.prevConvergenceEnvelopeRadius) * kfBlend)
+                : div.convergenceEnvelopeRadius;
+        if (fallbackConvR <= 1f) {
+            float fallbackDomR = hasKf
+                    ? (div.prevSpaceDominatedRadius + (div.spaceDominatedRadius - div.prevSpaceDominatedRadius) * kfBlend)
+                    : div.spaceDominatedRadius;
+            fallbackConvR = Math.max(240f, fallbackDomR);
         }
+        float[] src = div.directionalConvergenceRadii;
+        float[] prevSrc = div.prevDirectionalConvergenceRadii;
         float minCardinalRadPx = Float.MAX_VALUE;
         for (int i = 0; i < 48; i++) {
-            int s0 = i >> 1;
-            int s1 = (s0 + 1) % DivisionState.TIME_DIRECTIONS;
-            float tR0 = hasKf
-                    ? (div.prevDirectionalTimeRadii[s0] + (div.directionalTimeRadii[s0] - div.prevDirectionalTimeRadii[s0]) * kfBlend)
-                    : div.directionalTimeRadii[s0];
-            float sR0 = hasKf
-                    ? (div.prevDirectionalSpaceDominatedRadii[s0] + (div.directionalSpaceDominatedRadii[s0] - div.prevDirectionalSpaceDominatedRadii[s0]) * kfBlend)
-                    : div.directionalSpaceDominatedRadii[s0];
-            float fR0 = hasKf
-                    ? (div.prevDirectionalFirepowerRadii[s0] + (div.directionalFirepowerRadii[s0] - div.prevDirectionalFirepowerRadii[s0]) * kfBlend)
-                    : div.directionalFirepowerRadii[s0];
-            float tR;
-            float sR;
-            float fR;
-            if ((i & 1) == 0) {
-                tR = tR0;
-                sR = sR0;
-                fR = fR0;
+            float worldR;
+            if (!init || src == null) {
+                worldR = fallbackConvR;
             } else {
-                float tR1 = hasKf
-                        ? (div.prevDirectionalTimeRadii[s1] + (div.directionalTimeRadii[s1] - div.prevDirectionalTimeRadii[s1]) * kfBlend)
-                        : div.directionalTimeRadii[s1];
-                float sR1 = hasKf
-                        ? (div.prevDirectionalSpaceDominatedRadii[s1] + (div.directionalSpaceDominatedRadii[s1] - div.prevDirectionalSpaceDominatedRadii[s1]) * kfBlend)
-                        : div.directionalSpaceDominatedRadii[s1];
-                float fR1 = hasKf
-                        ? (div.prevDirectionalFirepowerRadii[s1] + (div.directionalFirepowerRadii[s1] - div.prevDirectionalFirepowerRadii[s1]) * kfBlend)
-                        : div.directionalFirepowerRadii[s1];
-                tR = 0.5f * (tR0 + tR1);
-                sR = 0.5f * (sR0 + sR1);
-                fR = 0.5f * (fR0 + fR1);
+                int s0 = i >> 1;
+                float r0 = (hasKf && prevSrc != null)
+                        ? (prevSrc[s0] + (src[s0] - prevSrc[s0]) * kfBlend)
+                        : src[s0];
+                if ((i & 1) == 0) {
+                    worldR = r0;
+                } else {
+                    int s1 = (s0 + 1) % DivisionState.TIME_DIRECTIONS;
+                    float r1 = (hasKf && prevSrc != null)
+                            ? (prevSrc[s1] + (src[s1] - prevSrc[s1]) * kfBlend)
+                            : src[s1];
+                    worldR = 0.5f * (r0 + r1);
+                }
             }
-            if (!div.directionalTimeInitialized) tR = Math.max(200f, div.effectiveTimeRadius);
-            if (!div.directionalSpaceInitialized) sR = Math.max(300f, div.spaceDominatedRadius);
-            if (!div.directionalSpaceInitialized || fR <= 100f) fR = fallbackWeaponRange;
-            // Multiplicative T x S x F geometric coincidence: sectors with collapsed Time or blind weapon arcs
-            // pinch inward rather than retaining a large arithmetic sum!
-            float clampedT = Math.max(150f, tR);
-            float clampedS = Math.max(200f, sR);
-            float clampedF = Math.max(180f, fR);
-            float fpAlignment = Math.max(0.76f, Math.min(1.06f, 0.72f + 0.34f * (clampedF / Math.max(350f, peakDirFp))));
-            float worldR = BattlefieldFirepowerEvaluator.isStationBastionDivision(div)
-                    ? (float) (Math.pow(clampedS, 0.58) * Math.pow(clampedF, 0.42)) * fpAlignment
-                    : (float) (Math.pow(clampedT, 0.36) * Math.pow(clampedS, 0.38) * Math.pow(clampedF, 0.26)) * fpAlignment;
             float cos = UNIT_COS_48[i];
             float sin = UNIT_SIN_48[i];
-            if (cWorld != null) {
-                float edgeDist = BattlefieldFirepowerEvaluator.computeDirectionalBoundaryClearance(engine, cWorld, cos, sin, 110f);
-                worldR = BattlefieldFirepowerEvaluator.pinchRadiusByBoundary(worldR, edgeDist);
-            }
             float outerRadPx = Math.max(16f, worldR * scale);
             if ((i % 12) == 0 && outerRadPx < minCardinalRadPx) {
                 minCardinalRadPx = outerRadPx;
@@ -1482,7 +1407,16 @@ public class TsfcWarroomRenderer {
             SCRATCH_TIME_MID_X[i] = cx + cos * midRadPx;
             SCRATCH_TIME_MID_Y[i] = cy + sin * midRadPx;
         }
-        lastConvergenceMinDirectionalRadPx = (minCardinalRadPx < Float.MAX_VALUE) ? minCardinalRadPx : -1f;
+        float precompMinCardinal = hasKf
+                ? (div.prevConvergenceMinCardinalRadius + (div.convergenceMinCardinalRadius - div.prevConvergenceMinCardinalRadius) * kfBlend)
+                : div.convergenceMinCardinalRadius;
+        if (minCardinalRadPx < Float.MAX_VALUE) {
+            lastConvergenceMinDirectionalRadPx = minCardinalRadPx;
+        } else if (precompMinCardinal > 1f) {
+            lastConvergenceMinDirectionalRadPx = Math.max(16f, precompMinCardinal * scale);
+        } else {
+            lastConvergenceMinDirectionalRadPx = -1f;
+        }
         renderScratchDirectionalGradient(cx, cy, r, g, b, centerAlpha);
 
         drawDirectionalTimeOutline(cx, cy, div, scale, 1.0f, r, g, b, outlineAlpha, 1.5f, 48, false);
@@ -1566,11 +1500,41 @@ public class TsfcWarroomRenderer {
     }
 
     private static final Vector2f SCRATCH_LIVE_DIV_CENTROID = new Vector2f();
+    private static final Map<String, Vector2f> uiSmoothedEnemyCentroidByDivId = new HashMap<>();
+
+    /**
+     * Strictly read-only FoW-filtered visible centroid lookup for 60 Hz Warroom rendering:
+     * never writes {@code enemyShipLastSeenTimeById} or any tactical model state.
+     */
+    private static Vector2f resolveVisibleCentroidReadOnly(
+            CombatEngineAPI engine,
+            int observerSide,
+            DivisionState div) {
+        if (div == null) return new Vector2f(0f, 0f);
+        if (observerSide == div.side || engine == null) return div.centroid;
+        FogOfWarAPI fog = engine.getFogOfWar(observerSide);
+        if (fog == null) return div.centroid;
+        float sumX = 0f;
+        float sumY = 0f;
+        int count = 0;
+        List<ShipAPI> members = div.members;
+        for (int i = 0, n = members.size(); i < n; i++) {
+            ShipAPI s = members.get(i);
+            if (s != null && s.isAlive() && !s.isHulk() && !s.isExpired()
+                    && BattlefieldFirepowerEvaluator.isShipVisibleStickyForSideReadOnly(engine, observerSide, s)
+                    && s.getLocation() != null) {
+                sumX += s.getLocation().x;
+                sumY += s.getLocation().y;
+                count++;
+            }
+        }
+        return (count > 0) ? new Vector2f(sumX / count, sumY / count) : div.centroid;
+    }
 
     /**
      * Resolves a frame-accurate 60+ FPS world-space centroid for {@code div} directly from its live member ship
      * locations so Time, Space, Convergence, and Cordon overlays glide smoothly with moving ships every frame
-     * rather than stepping only on telemetry ticks.
+     * rather than stepping only on telemetry ticks. Strictly read-only with respect to tactical/BFE state.
      */
     static Vector2f resolveLiveRenderDivisionCentroid(
             CombatEngineAPI engine,
@@ -1579,7 +1543,35 @@ public class TsfcWarroomRenderer {
             FogOfWarAPI playerFog) {
         if (div == null) return SCRATCH_LIVE_DIV_CENTROID;
         if (isEnemy) {
-            return BattlefieldFirepowerEvaluator.getSmoothedVisibleCentroidForEnemyDivision(engine, div, playerFog);
+            float sx = 0f;
+            float sy = 0f;
+            int count = 0;
+            List<ShipAPI> members = div.members;
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI s = members.get(i);
+                if (s != null && BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, s, playerFog)
+                        && s.getLocation() != null) {
+                    sx += s.getLocation().x;
+                    sy += s.getLocation().y;
+                    count++;
+                }
+            }
+            Vector2f raw;
+            if (count > 0) {
+                SCRATCH_LIVE_DIV_CENTROID.set(sx / count, sy / count);
+                raw = SCRATCH_LIVE_DIV_CENTROID;
+            } else {
+                raw = resolveVisibleCentroidReadOnly(engine, 0, div);
+            }
+            if (div.id == null) return raw;
+            Vector2f prev = uiSmoothedEnemyCentroidByDivId.get(div.id);
+            if (prev == null || BattlefieldFirepowerEvaluator.distance(prev, raw) > 1200f) {
+                Vector2f copy = new Vector2f(raw.x, raw.y);
+                uiSmoothedEnemyCentroidByDivId.put(div.id, copy);
+                return copy;
+            }
+            prev.set(prev.x * 0.80f + raw.x * 0.20f, prev.y * 0.80f + raw.y * 0.20f);
+            return prev;
         }
         List<ShipAPI> alive = div.getAliveMembers();
         if (alive == null || alive.isEmpty()) {
@@ -1592,7 +1584,10 @@ public class TsfcWarroomRenderer {
             ShipAPI s = alive.get(i);
             if (s == null || s.getLocation() == null) continue;
             if (div.detachedStragglerIds.contains(s.getId()) && div.coreMemberCount >= 1) continue;
-            float baseW = Math.max(1f, BattlefieldFirepowerEvaluator.computeIntrinsicShipTsfMass(s));
+            ShipFirepowerRose mRose = BattlefieldFirepowerEvaluator.getRoseForShip(s);
+            float baseW = (mRose != null && mRose.cachedIntrinsicTsfMass > 0f)
+                    ? mRose.cachedIntrinsicTsfMass
+                    : Math.max(1f, ShipCapabilityProfile.defaultStrengthForHull(s.getHullSize()));
             float w = (DivisionState.isShipUnable(s) && div.ableMemberCount > 0) ? (baseW * 0.12f) : baseW;
             cx += s.getLocation().x * w;
             cy += s.getLocation().y * w;
@@ -1753,9 +1748,8 @@ public class TsfcWarroomRenderer {
         } else {
             interpFacingDeg = rose.getInterpolatedFacingDeg(kfBlend);
         }
-        double facingRad = Math.toRadians(interpFacingDeg);
-        float cosF = (float) Math.cos(facingRad);
-        float sinF = (float) Math.sin(facingRad);
+        float cosF = CombatPhysicsProfile.fastCosDeg(interpFacingDeg);
+        float sinF = CombatPhysicsProfile.fastSinDeg(interpFacingDeg);
 
         CombatEngineAPI activeEng = (engine != null)
                 ? engine
@@ -2163,10 +2157,10 @@ public class TsfcWarroomRenderer {
         boolean isEnemy = (s.getOwner() == 1);
         float hullAlpha = fade;
         if (!isHulk && isEnemy && playerFog != null) {
-            if (!BattlefieldFirepowerEvaluator.isEnemyShipVisibleSticky(engine, s, playerFog)) {
+            if (!BattlefieldFirepowerEvaluator.isEnemyShipVisibleStickyReadOnly(engine, s, playerFog)) {
                 return;
             }
-            hullAlpha *= BattlefieldFirepowerEvaluator.getEnemyShipStickyVisibilityAlpha(engine, s, playerFog);
+            hullAlpha *= BattlefieldFirepowerEvaluator.getEnemyShipStickyVisibilityAlphaReadOnly(engine, s, playerFog);
         }
         if (hullAlpha <= 0.04f) return;
 
@@ -2220,7 +2214,7 @@ public class TsfcWarroomRenderer {
             float fade) {
 
         if (group == null) return;
-        List<DivisionState> units = BattlefieldFirepowerEvaluator.getUnitsForTsfcRenderingAndEvaluation(engine, group);
+        List<DivisionState> units = BattlefieldFirepowerEvaluator.getCachedUnitsForTsfcRendering(group);
         if (units.isEmpty()) return;
         FogOfWarAPI playerFog = engine.getFogOfWar(0);
         float now = engine.getTotalElapsedTime(false);
@@ -2236,7 +2230,7 @@ public class TsfcWarroomRenderer {
                     ? (div.prevCrossfireCordonIndex + (div.crossfireCordonIndex - div.prevCrossfireCordonIndex) * kfBlend)
                     : div.crossfireCordonIndex;
             if (interpCordon < 0.35f) continue;
-            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleSticky(engine, div, playerFog)) continue;
+            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleStickyReadOnly(engine, div, playerFog)) continue;
 
             Vector2f cWorld = resolveLiveRenderDivisionCentroid(engine, div, isEnemy, playerFog);
 
@@ -2249,7 +2243,7 @@ public class TsfcWarroomRenderer {
             float g = isUCordon ? 0.22f : 0.62f;
             float b = 0.15f;
             float visAlpha = (isEnemy && playerFog != null)
-                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlpha(engine, div, playerFog)
+                    ? BattlefieldFirepowerEvaluator.getEnemyDivisionStickyVisibilityAlphaReadOnly(engine, div, playerFog)
                     : 1.0f;
             float a = Math.min(0.85f, (0.38f + interpCordon * 0.45f) * fade * visAlpha);
 
@@ -2257,12 +2251,11 @@ public class TsfcWarroomRenderer {
             GL11.glLineWidth(2.2f);
             GL11.glColor4f(r, g, b, a);
             GL11.glBegin(GL11.GL_LINES);
-            int segs = 24;
+            int segs = UNIT_COS_24.length;
             for (int i = 0; i < segs; i += 2) {
-                float a0 = (float) (i * 2.0 * Math.PI / segs);
-                float a1 = (float) ((i + 1) * 2.0 * Math.PI / segs);
-                GL11.glVertex2f(cx + (float) Math.cos(a0) * ringRadPx, cy + (float) Math.sin(a0) * ringRadPx);
-                GL11.glVertex2f(cx + (float) Math.cos(a1) * ringRadPx, cy + (float) Math.sin(a1) * ringRadPx);
+                int i1 = (i + 1) % segs;
+                GL11.glVertex2f(cx + UNIT_COS_24[i] * ringRadPx, cy + UNIT_SIN_24[i] * ringRadPx);
+                GL11.glVertex2f(cx + UNIT_COS_24[i1] * ringRadPx, cy + UNIT_SIN_24[i1] * ringRadPx);
             }
             GL11.glEnd();
         }
@@ -2281,7 +2274,7 @@ public class TsfcWarroomRenderer {
         FogOfWarAPI playerFog = engine.getFogOfWar(0);
         for (DivisionState div : group.divisions) {
             if (!div.isCombatEffective() || div.crossfireCordonIndex < 0.35f) continue;
-            if (isEnemy && !OtcAI.isDivisionVisibleToSide(engine, 0, div)) continue;
+            if (isEnemy && !BattlefieldFirepowerEvaluator.isEnemyDivisionVisibleStickyReadOnly(engine, div, playerFog)) continue;
 
             Vector2f cWorld = resolveLiveRenderDivisionCentroid(engine, div, isEnemy, playerFog);
             float cx = offsetX + cWorld.x * scale;
@@ -3016,7 +3009,7 @@ public class TsfcWarroomRenderer {
 
     private static float evalRaisedCosineKernel(float dist) {
         if (dist >= 1.0f) return 0.0f;
-        return 0.5f * (1.0f + (float) Math.cos(Math.PI * dist));
+        return 0.5f * (1.0f + CombatPhysicsProfile.fastCosDeg(180f * dist));
     }
 
     public static float computeWarroomIconStepWeight(int step, int totalTiers, float elapsedSec) {
@@ -3890,9 +3883,7 @@ public class TsfcWarroomRenderer {
                 float now) {
             if (group == null || group.divisions.isEmpty()) return;
             boolean hasFleetFormation = group.activeFleetWideFormation != PermanentDivisionManager.FleetWideFormation.NONE;
-            if (hasFleetFormation && !group.echelonFrameInitialized) {
-                OtcAI.updateFleetEchelonFrame(engine, group, null, now);
-            }
+            // Strictly read-only 60 Hz rendering: echelon frame is maintained by OtcAI on periodic C2 ticks.
 
             float ax = group.echelonFrameInitialized ? group.echelonAxisX : 0f;
             float ay = group.echelonFrameInitialized ? group.echelonAxisY : (group.side == 0 ? 1f : -1f);
@@ -4263,7 +4254,7 @@ public class TsfcWarroomRenderer {
                 if (hasActiveStrikePlan) {
                     Vector2f kzWorld = plan.anchorInitialized
                             ? plan.anchorPos
-                            : OtcAI.getVisibleCentroidForSide(engine, group.side, plan.target);
+                            : resolveVisibleCentroidReadOnly(engine, group.side, plan.target);
                     if (kzWorld != null) {
                         float kx = kzWorld.x * scale + offsetX;
                         float ky = kzWorld.y * scale + offsetY;
@@ -4583,7 +4574,7 @@ public class TsfcWarroomRenderer {
                         drawScreenDashedLineRaw(sx0, sy0, sx1, sy1, 8f);
                         drawScreenArrowHeadRaw(sx0, sy0, sx1, sy1, 9.0f, 5.5f);
                     } else if (Math.abs(div.fireSectorDeconflictDeg) > 1f && div.targetEnemyDivision != null) {
-                        Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, group.side, div.targetEnemyDivision);
+                        Vector2f ePos = resolveVisibleCentroidReadOnly(engine, group.side, div.targetEnemyDivision);
                         if (ePos != null) {
                             float sx0 = div.centroid.x * scale + offsetX;
                             float sy0 = div.centroid.y * scale + offsetY;
@@ -4773,25 +4764,20 @@ public class TsfcWarroomRenderer {
                 }
             }
 
-            private static void ensureBattleZonesInitialized(CombatEngineAPI engine, BattleGroupState group, float now) {
-                if (group == null || group.battleZones == null) return;
-                if ((group.battleZoneField == null || !group.battleZoneField.valid) && !group.divisions.isEmpty()) {
-                    OtcAI.updateOtcBattleZones(engine, group, null, now);
-                }
-            }
-
             private static final float[] SCRATCH_BZ_COLOR = new float[4];
 
             private static void sampleBattleZoneFieldVertexColor(
                     DivisionModel.OtcTsfcBattleZoneField field,
                     DivisionModel.OtcBattleZone[] zones,
+                    boolean suppressScreenChannel,
                     int idx,
                     float fade,
                     float[] outRgba) {
                 float vClash = zones[DivisionModel.OtcBattleZoneType.CENTER_ANVIL.ordinal()].active ? field.clashField[idx] : 0f;
                 float vPort = zones[DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR.ordinal()].active ? field.seamPortField[idx] : 0f;
                 float vStbd = zones[DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR.ordinal()].active ? field.seamStbdField[idx] : 0f;
-                float vScr = zones[DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN.ordinal()].active ? field.screenField[idx] : 0f;
+                float vScr = (!suppressScreenChannel && zones[DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN.ordinal()].active)
+                        ? field.screenField[idx] : 0f;
                 float vSanc = zones[DivisionModel.OtcBattleZoneType.REAR_SANCTUARY.ordinal()].active ? field.sanctuaryField[idx] : 0f;
 
                 float vSeam = Math.max(vPort, vStbd);
@@ -4857,6 +4843,93 @@ public class TsfcWarroomRenderer {
                 outRgba[3] = peakA * smooth * fade;
             }
 
+            /**
+             * Draws a crisp dashed screen-space polyline segment between two screen points (zero allocations).
+             */
+            private static void drawScreenDashedSegmentRaw(float x0, float y0, float x1, float y1, float dashPx, float gapPx) {
+                float dx = x1 - x0;
+                float dy = y1 - y0;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                if (dist < 2f) return;
+                float ux = dx / dist;
+                float uy = dy / dist;
+                float step = Math.max(4f, dashPx + gapPx);
+                GL11.glBegin(GL11.GL_LINES);
+                for (float t = 0f; t < dist; t += step) {
+                    float tEnd = Math.min(dist, t + dashPx);
+                    GL11.glVertex2f(x0 + ux * t, y0 + uy * t);
+                    GL11.glVertex2f(x0 + ux * tEnd, y0 + uy * tEnd);
+                }
+                GL11.glEnd();
+            }
+
+            /**
+             * Renders the unified port-to-starboard Recon Screen Blanket frontier line, forward sensor chevrons at each
+             * participating scouting division, and outer wing end-brackets (strictly read-only, zero allocations).
+             */
+            private static void drawReconBlanketFrontierScreen(
+                    DivisionModel.OtcBattleZone zVan,
+                    float ax,
+                    float ay,
+                    float scale,
+                    float offsetX,
+                    float offsetY,
+                    float r,
+                    float g,
+                    float b,
+                    float alpha) {
+                int n = zVan.reconNodeCount;
+                if (n <= 0) return;
+                float px = ay;
+                float py = -ax;
+                // Offset the frontier arc slightly ahead of the scout hulls so it frames their forward sensor sweep
+                float fwdOffsetW = 360f;
+                float chevLen = 7.0f;
+                float chevWing = 5.0f;
+
+                if (n >= 2) {
+                    GL11.glLineWidth(1.55f);
+                    GL11.glColor4f(r, g, b, alpha * 0.84f);
+                    for (int i = 0; i < n - 1; i++) {
+                        float ax0 = (zVan.reconNodeX[i] + ax * fwdOffsetW) * scale + offsetX;
+                        float ay0 = (zVan.reconNodeY[i] + ay * fwdOffsetW) * scale + offsetY;
+                        float ax1 = (zVan.reconNodeX[i + 1] + ax * fwdOffsetW) * scale + offsetX;
+                        float ay1 = (zVan.reconNodeY[i + 1] + ay * fwdOffsetW) * scale + offsetY;
+                        drawScreenDashedSegmentRaw(ax0, ay0, ax1, ay1, 10f, 6f);
+                    }
+                    // Outer port & starboard wing end-brackets showing the full lateral span of the screen blanket
+                    float brkLen = 10f;
+                    float lx = (zVan.reconNodeX[0] + ax * fwdOffsetW) * scale + offsetX;
+                    float ly = (zVan.reconNodeY[0] + ay * fwdOffsetW) * scale + offsetY;
+                    float rx = (zVan.reconNodeX[n - 1] + ax * fwdOffsetW) * scale + offsetX;
+                    float ry = (zVan.reconNodeY[n - 1] + ay * fwdOffsetW) * scale + offsetY;
+                    GL11.glLineWidth(1.8f);
+                    GL11.glColor4f(r, g, b, Math.min(1f, alpha * 1.05f));
+                    GL11.glBegin(GL11.GL_LINES);
+                    GL11.glVertex2f(lx, ly);
+                    GL11.glVertex2f(lx - ax * brkLen - px * 4f, ly - ay * brkLen - py * 4f);
+                    GL11.glVertex2f(rx, ry);
+                    GL11.glVertex2f(rx - ax * brkLen + px * 4f, ry - ay * brkLen + py * 4f);
+                    GL11.glEnd();
+                }
+
+                // Subtle forward-pointing sensor chevron + short tether for every participating scout division node
+                GL11.glLineWidth(1.35f);
+                GL11.glColor4f(r, g, b, Math.min(1f, alpha * 0.92f));
+                GL11.glBegin(GL11.GL_LINES);
+                for (int i = 0; i < n; i++) {
+                    float nx = (zVan.reconNodeX[i] + ax * fwdOffsetW) * scale + offsetX;
+                    float ny = (zVan.reconNodeY[i] + ay * fwdOffsetW) * scale + offsetY;
+                    float tipX = nx + ax * chevLen;
+                    float tipY = ny + ay * chevLen;
+                    GL11.glVertex2f(tipX, tipY);
+                    GL11.glVertex2f(nx - px * chevWing, ny - py * chevWing);
+                    GL11.glVertex2f(tipX, tipY);
+                    GL11.glVertex2f(nx + px * chevWing, ny + py * chevWing);
+                }
+                GL11.glEnd();
+            }
+
             private static void renderBattleGroupOtcZonesGeometry(
                     CombatEngineAPI engine,
                     BattleGroupState group,
@@ -4866,11 +4939,15 @@ public class TsfcWarroomRenderer {
                     float fade,
                     float now) {
                 if (group == null || group.battleZones == null) return;
-                ensureBattleZonesInitialized(engine, group, now);
+                // Strictly read-only 60 Hz rendering: battleZoneField is maintained by OtcAI on periodic C2 ticks.
                 DivisionModel.OtcTsfcBattleZoneField field = group.battleZoneField;
                 if (field == null || !field.valid || field.stepX <= 1f || field.stepY <= 1f) return;
 
                 final int N = DivisionModel.OtcTsfcBattleZoneField.GRID_N;
+                boolean hasLiveEngagementZones = group.activeEngagementZoneCount > 0;
+                DivisionModel.OtcBattleZone zVanCheck = group.battleZones[DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN.ordinal()];
+                boolean suppressScreenChannel = hasLiveEngagementZones
+                        || (group.mainBodyContactDeveloped && zVanCheck != null && zVanCheck.hostileTsfDemand < 8f);
                 // 1. Hardware-Bilinear Smooth Thermal Smudges across the 32x32 3-Way TSFC Scalar Grid
                 GL11.glShadeModel(GL11.GL_SMOOTH);
                 GL11.glBegin(GL11.GL_QUADS);
@@ -4902,13 +4979,13 @@ public class TsfcWarroomRenderer {
                         float sx0 = wx0 * scale + offsetX;
                         float sx1 = (wx0 + field.stepX) * scale + offsetX;
 
-                        sampleBattleZoneFieldVertexColor(field, group.battleZones, i00, fade, SCRATCH_BZ_COLOR);
+                        sampleBattleZoneFieldVertexColor(field, group.battleZones, suppressScreenChannel, i00, fade, SCRATCH_BZ_COLOR);
                         float r00 = SCRATCH_BZ_COLOR[0], g00 = SCRATCH_BZ_COLOR[1], b00 = SCRATCH_BZ_COLOR[2], a00 = SCRATCH_BZ_COLOR[3];
-                        sampleBattleZoneFieldVertexColor(field, group.battleZones, i10, fade, SCRATCH_BZ_COLOR);
+                        sampleBattleZoneFieldVertexColor(field, group.battleZones, suppressScreenChannel, i10, fade, SCRATCH_BZ_COLOR);
                         float r10 = SCRATCH_BZ_COLOR[0], g10 = SCRATCH_BZ_COLOR[1], b10 = SCRATCH_BZ_COLOR[2], a10 = SCRATCH_BZ_COLOR[3];
-                        sampleBattleZoneFieldVertexColor(field, group.battleZones, i11, fade, SCRATCH_BZ_COLOR);
+                        sampleBattleZoneFieldVertexColor(field, group.battleZones, suppressScreenChannel, i11, fade, SCRATCH_BZ_COLOR);
                         float r11 = SCRATCH_BZ_COLOR[0], g11 = SCRATCH_BZ_COLOR[1], b11 = SCRATCH_BZ_COLOR[2], a11 = SCRATCH_BZ_COLOR[3];
-                        sampleBattleZoneFieldVertexColor(field, group.battleZones, i01, fade, SCRATCH_BZ_COLOR);
+                        sampleBattleZoneFieldVertexColor(field, group.battleZones, suppressScreenChannel, i01, fade, SCRATCH_BZ_COLOR);
                         float r01 = SCRATCH_BZ_COLOR[0], g01 = SCRATCH_BZ_COLOR[1], b01 = SCRATCH_BZ_COLOR[2], a01 = SCRATCH_BZ_COLOR[3];
 
                         if (a00 + a10 + a11 + a01 <= 0.004f) continue;
@@ -4933,8 +5010,7 @@ public class TsfcWarroomRenderer {
                 }
                 GL11.glEnd();
 
-                // 2. Active 1..K Contested Engagement Zone Rings + Rear Lee / Killzone Contours
-                boolean hasLiveEngagementZones = group.activeEngagementZoneCount > 0;
+                // 2. Active 1..K Contested Engagement Zone Rings + Recon Screen Blanket + Rear Lee / Killzone Contours
                 if (hasLiveEngagementZones) {
                     for (int ei = 0; ei < group.activeEngagementZoneCount; ei++) {
                         DivisionModel.OtcEngagementZone ez = group.engagementZones[ei];
@@ -4970,6 +5046,11 @@ public class TsfcWarroomRenderer {
                     }
                 }
 
+                float bzAx = group.battleZoneAxisInitialized ? group.battleZoneAxisX
+                        : (group.echelonFrameInitialized ? group.echelonAxisX : 0f);
+                float bzAy = group.battleZoneAxisInitialized ? group.battleZoneAxisY
+                        : (group.echelonFrameInitialized ? group.echelonAxisY : (group.side == 0 ? 1f : -1f));
+
                 for (int zi = 0; zi < group.battleZones.length; zi++) {
                     DivisionModel.OtcBattleZone z = group.battleZones[zi];
                     if (z == null || !z.active) continue;
@@ -4992,6 +5073,25 @@ public class TsfcWarroomRenderer {
                                     || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)) {
                         continue;
                     }
+                    // In pure Fog of War before contact, wing sectors belong to the Echelon layer (no ghost wing blobs)
+                    if (!hasLiveEngagementZones && !group.mainBodyContactDeveloped
+                            && (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                                    || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR)) {
+                        continue;
+                    }
+                    // Do not draw a ghost CENTER LINE contour in a pure-scout wolfpack before contact when no main body exists
+                    if (!hasLiveEngagementZones && !group.mainBodyContactDeveloped
+                            && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL
+                            && !z.isMainBodyPresent) {
+                        continue;
+                    }
+                    if (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY && !z.hasRearLeeAssets) {
+                        continue;
+                    }
+                    if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
+                            && ((group.mainBodyContactDeveloped && z.hostileTsfDemand < 8f) || hasLiveEngagementZones)) {
+                        continue;
+                    }
 
                     float[] chan = getZoneFieldArray(field, z.type);
                     if (chan == null) continue;
@@ -5003,25 +5103,39 @@ public class TsfcWarroomRenderer {
                     } else if (deficit > 8f) {
                         r = 1.00f; g = 0.44f; b = 0.34f; lineA = 0.75f;
                     } else if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) {
-                        r = 0.28f; g = 0.95f; b = 0.76f; lineA = 0.48f;
+                        r = 0.28f; g = 0.95f; b = 0.76f; lineA = 0.56f;
                     } else if (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY) {
-                        r = 0.36f; g = 0.64f; b = 0.98f; lineA = 0.46f;
+                        r = 0.36f; g = 0.64f; b = 0.98f; lineA = 0.48f;
                     } else {
                         r = 0.40f; g = 0.88f; b = 1.00f; lineA = 0.62f;
                     }
 
                     boolean isWingSector = z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
                             || z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR;
-                    float isoCut = isWingSector
-                            ? Math.max(0.18f, z.peakIntensity * 0.30f)
-                            : Math.max(0.20f, z.peakIntensity * 0.42f);
+                    boolean isMultiScoutBlanket = z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
+                            && z.reconNodeCount >= 2;
+                    float isoCut = isMultiScoutBlanket
+                            ? Math.max(0.16f, z.peakIntensity * 0.28f)
+                            : (isWingSector
+                                    ? Math.max(0.18f, z.peakIntensity * 0.30f)
+                                    : Math.max(0.20f, z.peakIntensity * 0.42f));
                     GL11.glLineWidth((hasWeakSeam || deficit > 8f) ? 1.75f : 1.25f);
                     GL11.glColor4f(r, g, b, lineA * 0.85f * fade);
                     drawMarchingSquaresIsobarScreen(field, chan, isoCut, scale, offsetX, offsetY);
 
-                    // Crisp peak-point reticle
-                    float pxScreen = z.peakPoint.x * scale + offsetX;
-                    float pyScreen = z.peakPoint.y * scale + offsetY;
+                    if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN && z.reconNodeCount > 0) {
+                        drawReconBlanketFrontierScreen(z, bzAx, bzAy, scale, offsetX, offsetY, r, g, b, lineA * fade);
+                    }
+
+                    // Anchor focal reticle at smooth zone center for unified envelopes (Recon Blanket, Rear Lee, pre-contact Center),
+                    // or peakPoint for localized mid-combat intensity peaks — never snapping onto one lone edge frigate!
+                    boolean useSmoothCenter = z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
+                            || z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY
+                            || (!group.mainBodyContactDeveloped && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL);
+                    float fxW = useSmoothCenter ? z.center.x : z.peakPoint.x;
+                    float fyW = useSmoothCenter ? z.center.y : z.peakPoint.y;
+                    float pxScreen = fxW * scale + offsetX;
+                    float pyScreen = fyW * scale + offsetY;
                     float cr = 4.8f;
                     GL11.glLineWidth(1.4f);
                     GL11.glColor4f(r, g, b, Math.min(1f, lineA * 1.1f) * fade);
@@ -5096,7 +5210,7 @@ public class TsfcWarroomRenderer {
                 float fx = div.formationHeadingInitialized ? div.formationHeadingX : 0f;
                 float fy = div.formationHeadingInitialized ? div.formationHeadingY : (div.side == 0 ? 1f : -1f);
                 if (!div.formationHeadingInitialized && div.targetEnemyDivision != null) {
-                    Vector2f visE = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
+                    Vector2f visE = resolveVisibleCentroidReadOnly(engine, div.side, div.targetEnemyDivision);
                     if (visE != null) {
                         fx = visE.x - div.centroid.x;
                         fy = visE.y - div.centroid.y;
@@ -5213,7 +5327,7 @@ public class TsfcWarroomRenderer {
                         : DivisionModel.TacticalZoneType.SAFE_ZONE;
                 boolean inGunRange = div.inRangeFirepowerScore > 0f || div.firepowerInRangeUptime >= 0.12f;
                 if (!inGunRange && div.targetEnemyDivision != null && div.avgEngageRange > 200f) {
-                    Vector2f eVis = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
+                    Vector2f eVis = resolveVisibleCentroidReadOnly(engine, div.side, div.targetEnemyDivision);
                     if (eVis != null) {
                         float dE = DivisionUiWidgets.distance(div.centroid, eVis);
                         inGunRange = dE <= div.avgEngageRange * 1.06f + Math.max(80f, div.targetEnemyDivision.spreadRadius * 0.35f);
@@ -5258,7 +5372,7 @@ public class TsfcWarroomRenderer {
                 // Sample directional TSFC Space envelope on port (-lat) vs starboard (+lat) so asymmetric flank threat bends the band!
                 float skew = 0f;
                 if (div.directionalSpaceInitialized && div.directionalSpaceDominatedRadii != null) {
-                    float fwdDeg = (float) Math.toDegrees(Math.atan2(fy, fx));
+                    float fwdDeg = CombatPhysicsProfile.fastAtan2Deg(fy, fx);
                     if (fwdDeg < 0f) fwdDeg += 360f;
                     int portSec = ((int) Math.round((fwdDeg + 90f) / 15f)) % 24;
                     int stbdSec = ((int) Math.round((fwdDeg + 270f) / 15f)) % 24;
@@ -5292,7 +5406,7 @@ public class TsfcWarroomRenderer {
                 if (div.targetEnemyDivision != null) {
                     Vector2f visTgt = (div.engagementEnvelopeValid)
                             ? div.zoneTargetAnchor
-                            : OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
+                            : resolveVisibleCentroidReadOnly(engine, div.side, div.targetEnemyDivision);
                     if (visTgt != null) {
                         float tProjS = (visTgt.x - div.centroid.x) * fx + (visTgt.y - div.centroid.y) * fy;
                         float penDepth = Math.max(220f, Math.min(540f,
@@ -6071,6 +6185,10 @@ public class TsfcWarroomRenderer {
              */
             public static String describeEngagementZoneForceStatus(DivisionModel.OtcEngagementZone ez) {
                 if (ez == null || !ez.active) return "UNCONTESTED";
+                if (ez.engagedFriendlyTsfNow < 1.5f
+                        && (ez.inboundFriendlyTsf15s >= 2.5f || ez.mainBodyArrivalEtaSec > 0f)) {
+                    return "CLOSING";
+                }
                 if (ez.engagedFriendlyTsfNow < 2.0f && ez.inboundFriendlyTsf15s >= 4.0f) {
                     return "CLOSING";
                 }
@@ -6167,6 +6285,13 @@ public class TsfcWarroomRenderer {
                             : "Our divisions outgunned; holding enemy at standoff range";
                 }
                 if ("CLOSING".equals(status)) {
+                    if (ez.inboundFriendlyTsf15s < 2.5f
+                            && ez.inboundMainBodyDivision != null
+                            && ez.mainBodyArrivalEtaSec > 3f) {
+                        return String.format(Locale.ROOT,
+                                "%s closing onto enemy contact (~%.0fs)",
+                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec);
+                    }
                     return autonomousStyle
                             ? "Our divisions closing into weapon range of enemy contact"
                             : "Fleet Command closing our divisions onto enemy contact";
@@ -6264,39 +6389,53 @@ public class TsfcWarroomRenderer {
 
                 if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) {
                     if (!group.mainBodyContactDeveloped) {
-                        boolean hasSurfaceScouts = false;
-                        boolean hasCarrierArmedRecon = false;
-                        for (int i = 0, n = group.divisions.size(); i < n; i++) {
-                            DivisionState d = group.divisions.get(i);
-                            if (d == null || !d.isCombatEffective()) continue;
-                            PermanentDivisionManager.DivisionMissionType m = DivisionCommanderAI.resolveActiveMission(d, now);
-                            if (d.archetype != null && d.archetype.isCarrierArchetype()) {
-                                if (m == PermanentDivisionManager.DivisionMissionType.ARMED_RECONNAISSANCE
-                                        || DivisionCommanderAI.resolveActiveStrikeCraftMission(d, now)
-                                                == PermanentDivisionManager.StrikeCraftMissionType.ARMED_RECONNAISSANCE) {
-                                    hasCarrierArmedRecon = true;
+                        int scoutCount = z.reconNodeCount;
+                        boolean hasCarrierArmedRecon = z.hasCarrierReconSupport;
+                        if (scoutCount <= 0 && !hasCarrierArmedRecon) {
+                            for (int i = 0, n = group.divisions.size(); i < n; i++) {
+                                DivisionState d = group.divisions.get(i);
+                                if (d == null || !d.isCombatEffective()) continue;
+                                PermanentDivisionManager.DivisionMissionType m = DivisionCommanderAI.resolveActiveMission(d, now);
+                                if (d.archetype != null && d.archetype.isCarrierArchetype()) {
+                                    if (m == PermanentDivisionManager.DivisionMissionType.ARMED_RECONNAISSANCE
+                                            || DivisionCommanderAI.resolveActiveStrikeCraftMission(d, now)
+                                                    == PermanentDivisionManager.StrikeCraftMissionType.ARMED_RECONNAISSANCE) {
+                                        hasCarrierArmedRecon = true;
+                                    }
+                                    continue;
                                 }
-                                continue;
-                            }
-                            if (m == PermanentDivisionManager.DivisionMissionType.SCOUTING) {
-                                hasSurfaceScouts = true;
+                                if (m == PermanentDivisionManager.DivisionMissionType.SCOUTING) {
+                                    scoutCount++;
+                                }
                             }
                         }
                         if (z.scoutDirectVisionContact && spottedDem >= 3f) {
-                            return hasSurfaceScouts ? "Forward scouts holding contact" : "Our vanguard holding enemy contact";
+                            if (scoutCount >= 2) {
+                                return scoutCount + " scouting divisions holding enemy contact";
+                            }
+                            return scoutCount == 1 ? "Forward scout holding contact" : "Our vanguard holding enemy contact";
                         }
                         if (spottedDem >= 5f) {
                             return "Contact spotted downrange (outside scout vision)";
                         }
-                        if (hasSurfaceScouts) {
-                            return "Forward scouts reconnoitering ahead";
+                        if (scoutCount >= 2) {
+                            return hasCarrierArmedRecon
+                                    ? (scoutCount + " scouting divisions + strike craft sweeping ahead")
+                                    : (scoutCount + " scouting divisions sweeping ahead");
+                        }
+                        if (scoutCount == 1) {
+                            return hasCarrierArmedRecon
+                                    ? "Forward scout + strike craft reconnoitering ahead"
+                                    : "Forward scouts reconnoitering ahead";
                         }
                         if (hasCarrierArmedRecon) {
                             return "Strike craft reconnoitering ahead";
                         }
                         return "Our vanguard screening ahead of main body";
                     }
-                    return "Our screen intercepting fast enemy threats";
+                    return z.reconNodeCount >= 2
+                            ? (z.reconNodeCount + " screen divisions intercepting fast enemy threats")
+                            : "Our screen intercepting fast enemy threats";
                 }
 
                 // Frontline sectors: CENTER_ANVIL, PORT_WING_SECTOR, STARBOARD_WING_SECTOR
@@ -6454,7 +6593,7 @@ public class TsfcWarroomRenderer {
                         Color subCol = "FIRE INFERIORITY".equals(forceStatus) ? CARD_COL_ALERT_SUBTEXT : CARD_COL_SUBTEXT;
 
                         float offR = Math.min(400f, Math.max(190f, ez.radius * 0.42f));
-                        float dirSign = (ez.frameS < -420f) ? -1f : 1f;
+                        float dirSign = "REAR SECTOR".equals(ez.zoneTitle) ? -1f : 1f;
                         float latPush = (ez.frameU < -320f) ? -140f : (ez.frameU > 320f ? 140f : 0f);
                         float wx = ez.center.x + ax * offR * dirSign + px * latPush;
                         float wy = ez.center.y + ay * offR * dirSign + py * latPush;
@@ -6488,6 +6627,15 @@ public class TsfcWarroomRenderer {
                         // do not draw uncontested wing "Battle Zone" cards in empty space!
                         continue;
                     }
+                    if (!hasLiveEngagementZones && !group.mainBodyContactDeveloped
+                            && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL
+                            && !z.isMainBodyPresent) {
+                        // In pure-scout wolfpacks with no heavy main body behind the screen, do not synthesize a ghost CENTER LINE card!
+                        continue;
+                    }
+                    if (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY && !z.hasRearLeeAssets) {
+                        continue;
+                    }
                     if (breakwaterCardActive && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL) {
                         continue;
                     }
@@ -6497,24 +6645,29 @@ public class TsfcWarroomRenderer {
                         continue;
                     }
 
-                    float anchorWx = (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f)
-                            ? z.center.x
-                            : z.peakPoint.x;
-                    float anchorWy = (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f)
-                            ? z.center.y
-                            : z.peakPoint.y;
+                    boolean useSmoothCenter = z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX
+                            || z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN
+                            || z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY
+                            || (!group.mainBodyContactDeveloped && z.type == DivisionModel.OtcBattleZoneType.CENTER_ANVIL);
+                    float anchorWx = useSmoothCenter ? z.center.x : z.peakPoint.x;
+                    float anchorWy = useSmoothCenter ? z.center.y : z.peakPoint.y;
 
                     float wx, wy;
                     if (z.type == DivisionModel.OtcBattleZoneType.STRIKE_KILL_BOX && z.focalRadius > 80f) {
                         wx = z.center.x + ax * (z.focalRadius * 0.92f);
                         wy = z.center.y + ay * (z.focalRadius * 0.92f);
+                    } else if (z.type == DivisionModel.OtcBattleZoneType.VAN_RECON_SCREEN) {
+                        // Float cleanly ahead of the unified Recon Blanket frontier center
+                        float offR = Math.min(540f, Math.max(260f, z.effectiveRadius * 0.28f));
+                        wx = anchorWx + ax * offR;
+                        wy = anchorWy + ay * offR;
                     } else {
                         float offR = Math.min(380f, Math.max(190f, z.effectiveRadius * 0.40f));
                         float dirSign = (z.type == DivisionModel.OtcBattleZoneType.REAR_SANCTUARY) ? -1f : 1f;
                         float latPush = (z.type == DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR) ? -140f
                                 : (z.type == DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR ? 140f : 0f);
-                        wx = z.peakPoint.x + ax * offR * dirSign + px * latPush;
-                        wy = z.peakPoint.y + ay * offR * dirSign + py * latPush;
+                        wx = anchorWx + ax * offR * dirSign + px * latPush;
+                        wy = anchorWy + ay * offR * dirSign + py * latPush;
                     }
 
                     String zoneName = z.type.warroomLabel;
@@ -7014,8 +7167,7 @@ public class TsfcWarroomRenderer {
         }
         if (steps < 4) steps = 4;
 
-        float stepRad = spanRad / steps;
-        float startRad = (float) Math.toRadians(startDeg);
+        float stepDeg = spanDeg / steps;
         float rEff = Math.max(1f, radius - 1.0f);
         int glMode = (Math.abs(spanDeg) >= 360.0f) ? GL11.GL_LINE_LOOP : GL11.GL_LINE_STRIP;
 
@@ -7026,9 +7178,9 @@ public class TsfcWarroomRenderer {
             float frac = (float) i / (float) steps;
             float edgeFactor = 1.0f - 2.0f * Math.min(frac, 1.0f - frac);
             float a = bgMinAlpha + (bgMaxAlpha - bgMinAlpha) * edgeFactor;
-            float ang = startRad + stepRad * i;
+            float angDeg = startDeg + stepDeg * i;
             GL11.glColor4f(bgR, bgG, bgB, a);
-            GL11.glVertex2f(wx + (float) Math.cos(ang) * rEff, wy + (float) Math.sin(ang) * rEff);
+            GL11.glVertex2f(wx + CombatPhysicsProfile.fastCosDeg(angDeg) * rEff, wy + CombatPhysicsProfile.fastSinDeg(angDeg) * rEff);
         }
         GL11.glEnd();
 
@@ -7039,9 +7191,9 @@ public class TsfcWarroomRenderer {
             float frac = (float) i / (float) steps;
             float edgeFactor = 1.0f - 2.0f * Math.min(frac, 1.0f - frac);
             float a = fgMinAlpha + (fgMaxAlpha - fgMinAlpha) * edgeFactor;
-            float ang = startRad + stepRad * i;
+            float angDeg = startDeg + stepDeg * i;
             GL11.glColor4f(fgR, fgG, fgB, a);
-            GL11.glVertex2f(wx + (float) Math.cos(ang) * rEff, wy + (float) Math.sin(ang) * rEff);
+            GL11.glVertex2f(wx + CombatPhysicsProfile.fastCosDeg(angDeg) * rEff, wy + CombatPhysicsProfile.fastSinDeg(angDeg) * rEff);
         }
         GL11.glEnd();
     }
@@ -7071,9 +7223,8 @@ public class TsfcWarroomRenderer {
             float fgEndAlpha,
             float fgWidth) {
         if (length <= 1f) return;
-        float rad = (float) Math.toRadians(angleDeg);
-        float cos = (float) Math.cos(rad);
-        float sin = (float) Math.sin(rad);
+        float cos = CombatPhysicsProfile.fastCosDeg(angleDeg);
+        float sin = CombatPhysicsProfile.fastSinDeg(angleDeg);
 
         if (!dashed) {
             float x0 = wx + cos * startDist;
@@ -7159,28 +7310,27 @@ public class TsfcWarroomRenderer {
             float fgAlpha,
             float fgWidth) {
         if (radius <= 2f) return;
-        float centerRad = (float) Math.toRadians(currAngleDeg);
-        float spreadRad = (float) Math.toRadians(spreadDeg);
+        float effSpreadDeg = spreadDeg;
+        float spreadRad = (float) Math.toRadians(effSpreadDeg);
         float arcLen = spreadRad * radius;
         if (arcLen < 15.0f) {
-            arcLen = 15.0f;
-            spreadRad = 15.0f / radius;
+            effSpreadDeg = (float) Math.toDegrees(15.0f / radius);
         }
         float tickWorldLen = 3.0f;
-        float tickRad = tickWorldLen / radius;
-        float leftEdgeRad = centerRad - spreadRad * 0.5f;
-        float rightEdgeRad = centerRad + spreadRad * 0.5f;
+        float tickDeg = (float) Math.toDegrees(tickWorldLen / radius);
+        float leftEdgeDeg = currAngleDeg - effSpreadDeg * 0.5f;
+        float rightEdgeDeg = currAngleDeg + effSpreadDeg * 0.5f;
         float rEff = Math.max(1f, radius);
 
-        float cosL0 = (float) Math.cos(leftEdgeRad);
-        float sinL0 = (float) Math.sin(leftEdgeRad);
-        float cosL1 = (float) Math.cos(leftEdgeRad + tickRad);
-        float sinL1 = (float) Math.sin(leftEdgeRad + tickRad);
+        float cosL0 = CombatPhysicsProfile.fastCosDeg(leftEdgeDeg);
+        float sinL0 = CombatPhysicsProfile.fastSinDeg(leftEdgeDeg);
+        float cosL1 = CombatPhysicsProfile.fastCosDeg(leftEdgeDeg + tickDeg);
+        float sinL1 = CombatPhysicsProfile.fastSinDeg(leftEdgeDeg + tickDeg);
 
-        float cosR0 = (float) Math.cos(rightEdgeRad - tickRad);
-        float sinR0 = (float) Math.sin(rightEdgeRad - tickRad);
-        float cosR1 = (float) Math.cos(rightEdgeRad);
-        float sinR1 = (float) Math.sin(rightEdgeRad);
+        float cosR0 = CombatPhysicsProfile.fastCosDeg(rightEdgeDeg - tickDeg);
+        float sinR0 = CombatPhysicsProfile.fastSinDeg(rightEdgeDeg - tickDeg);
+        float cosR1 = CombatPhysicsProfile.fastCosDeg(rightEdgeDeg);
+        float sinR1 = CombatPhysicsProfile.fastSinDeg(rightEdgeDeg);
 
         // Pass 1: Dark high-contrast casing for left and right aim bracket ticks
         GL11.glLineWidth(bgWidth);

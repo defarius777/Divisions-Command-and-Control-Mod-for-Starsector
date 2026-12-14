@@ -149,6 +149,12 @@ public class DivisionDeploymentDialogOrganizer {
     private MethodHandle iconGetDeployStateHandle;
     private MethodHandle iconSetDeployStateHandle;
     private MethodHandle iconSetDeployTextHandle;
+    private MethodHandle iconGetHullSpriteHandle;
+    private MethodHandle spriteSetTextureHandle;
+    private MethodHandle iconSetRenderWeaponsHandle;
+    private MethodHandle iconSetRenderModulesHandle;
+    private MethodHandle iconSetRenderHologramHandle;
+    private MethodHandle buttonGetGlowAmountHandle;
     private MethodHandle memberCanDeployLeftRightHandle;
 
     public static final class IndexedMemberList extends ArrayList<FleetMemberAPI> {
@@ -209,6 +215,17 @@ public class DivisionDeploymentDialogOrganizer {
     private Runnable activeOtcSelectorPollHook = null;
     private Runnable activeFightingStylePollHook = null;
     private IndexedMemberList lastIndexedReserveMembers = new IndexedMemberList();
+
+    private static final float DEPLOYMENT_TILE_SCALE_DOWN_MAGNITUDE = 0.25f;
+    private final FleetMemberPreviewRenderer deploymentPreviewRenderer =
+            new FleetMemberPreviewRenderer(DEPLOYMENT_TILE_SCALE_DOWN_MAGNITUDE);
+    private final Set<Object> suppressedVanillaIcons =
+            Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+    private final Set<String> visiblePreviewKeysScratch = new HashSet<>();
+    private PositionAPI activeReservesScrollerPos = null;
+    private long lastPreviewAdvanceNanos = 0L;
+    private int frameVisibleDeploymentTilesRendered = 0;
+    private int frameCulledDeploymentTilesSkipped = 0;
 
     public void toggleBriefingWing(int side) {
         if (side == 0) {
@@ -338,11 +355,72 @@ public class DivisionDeploymentDialogOrganizer {
                     && org.iconGetDeployStateHandle != null
                     && org.iconSetDeployStateHandle != null
                     && org.iconSetDeployTextHandle != null
+                    && org.iconGetHullSpriteHandle != null
+                    && org.spriteSetTextureHandle != null
+                    && org.iconSetRenderWeaponsHandle != null
+                    && org.iconSetRenderModulesHandle != null
+                    && org.iconSetRenderHologramHandle != null
+                    && org.buttonGetGlowAmountHandle != null
                     && org.fddFleetMemberClickedHandle != null
                     && org.fddGetSelectedHandle != null;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * Test hook verifying that both Deployment Dialog obfuscated UI handles (including
+     * {@code FleetMemberIcon} hull/weapons/modules/hologram suppression + button hover glow handles)
+     * and the shared native {@link FleetMemberPreviewRenderer} bridge bind cleanly on the active
+     * Starsector JAR without requiring an OpenGL context.
+     */
+    public static boolean verifyOptimizedShipPreviewHandles(ClassLoader cl) {
+        return verifyObfuscatedHandles(cl)
+                && FleetMemberPreviewRenderer.verifyNativeShipPreviewBridgeForTests(cl);
+    }
+
+    /**
+     * Fast screen-space AABB viewport visibility test for deployment ship tiles against the
+     * scrolling list viewport bounds, preventing off-screen tiles from creating or rendering
+     * native previews.
+     */
+    public static boolean isDeploymentTileVisible(PositionAPI tilePos, PositionAPI scrollerPos) {
+        return FleetMemberPreviewRenderer.isRectIntersectingBounds(tilePos, scrollerPos, 4f);
+    }
+
+    public int getDeploymentPreviewCacheSizeForTests() {
+        return deploymentPreviewRenderer.getCacheSize();
+    }
+
+    public int getDeploymentPreviewsCreatedForTests() {
+        return deploymentPreviewRenderer.getTotalPreviewsCreated();
+    }
+
+    public int getDeploymentPreviewsAdvancedForTests() {
+        return deploymentPreviewRenderer.getTotalPreviewsAdvanced();
+    }
+
+    public int getFrameVisibleDeploymentTilesRenderedForTests() {
+        return frameVisibleDeploymentTilesRendered;
+    }
+
+    public int getFrameCulledDeploymentTilesSkippedForTests() {
+        return frameCulledDeploymentTilesSkipped;
+    }
+
+    /**
+     * Releases all cached native ship previews ({@code Ship[]} entities + OpenGL display lists)
+     * and resets tile-suppression state whenever the Deployment Dialog closes, switches FDD
+     * instances, or combat resumes.
+     */
+    public void clearDeploymentShipPreviewCache() {
+        deploymentPreviewRenderer.cleanupAll();
+        suppressedVanillaIcons.clear();
+        visiblePreviewKeysScratch.clear();
+        activeReservesScrollerPos = null;
+        lastPreviewAdvanceNanos = 0L;
+        frameVisibleDeploymentTilesRendered = 0;
+        frameCulledDeploymentTilesSkipped = 0;
     }
 
     private void ensureHandles(Object combatUi) {
@@ -576,6 +654,43 @@ public class DivisionDeploymentDialogOrganizer {
                         setDeployTextMethod,
                         MethodType.methodType(void.class, String.class));
                 try {
+                    Class<?> spriteClass = Class.forName("com.fs.graphics.Sprite", false, cl);
+                    Class<?> textureClass = ObfuscatedBytecodeBridge.resolveMethodReturnClass(
+                            cl, "com.fs.graphics.Sprite", "getTexture", "()");
+                    if (textureClass != null) {
+                        this.spriteSetTextureHandle = lookup.findVirtual(
+                                        spriteClass,
+                                        "setTexture",
+                                        MethodType.methodType(void.class, textureClass))
+                                .asType(MethodType.methodType(void.class, Object.class, Object.class));
+                    }
+                    String getHullSpriteMethod = ObfuscatedBytecodeBridge.resolveMethodNameByDescriptor(
+                            cl, iconClass, null, "()Lcom/fs/graphics/Sprite;");
+                    if (getHullSpriteMethod != null) {
+                        this.iconGetHullSpriteHandle = lookup.findVirtual(
+                                        iconClass,
+                                        getHullSpriteMethod,
+                                        MethodType.methodType(spriteClass))
+                                .asType(MethodType.methodType(Object.class, Object.class));
+                    }
+                    String[] guardFields = ObfuscatedBytecodeBridge.resolveFleetMemberIconRenderGuardFields(cl, iconClass);
+                    if (guardFields != null && guardFields.length == 3) {
+                        MethodHandles.Lookup iconLookup = MethodHandles.privateLookupIn(iconClass, lookup);
+                        this.iconSetRenderWeaponsHandle = iconLookup.findSetter(iconClass, guardFields[0], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                        this.iconSetRenderModulesHandle = iconLookup.findSetter(iconClass, guardFields[1], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                        this.iconSetRenderHologramHandle = iconLookup.findSetter(iconClass, guardFields[2], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                    }
+                    this.buttonGetGlowAmountHandle = lookup.findVirtual(
+                                    buttonImplClass,
+                                    "getGlowAmount",
+                                    MethodType.methodType(float.class))
+                            .asType(MethodType.methodType(float.class, Object.class));
+                } catch (Throwable ignored) {
+                }
+                try {
                     this.memberCanDeployLeftRightHandle = lookup.findVirtual(
                             fleetMemberImplClass,
                             "canDeployLeftRight",
@@ -602,7 +717,8 @@ public class DivisionDeploymentDialogOrganizer {
                 && !DivisionOtcCommandManager.isEmergencyModalAutoOpenRequested()
                 && lastFddInstance == null
                 && activeLeftWingPanel == null
-                && activeRightWingPanel == null) {
+                && activeRightWingPanel == null
+                && deploymentPreviewRenderer.getCacheSize() == 0) {
             return;
         }
         if (!"com.fs.starfarer.combat.CombatState".equals(ui.getClass().getName())) {
@@ -620,6 +736,7 @@ public class DivisionDeploymentDialogOrganizer {
             UIPanelAPI widgetPanel = (UIPanelAPI) getWidgetPanelHandle.invoke(ui);
             if (!showingDeploy) {
                 clearBriefingWings();
+                clearDeploymentShipPreviewCache();
                 compactOpenWingSide = 0;
                 lastFddInstance = null;
                 cachedDeployedGridForActiveFdd = null;
@@ -664,6 +781,7 @@ public class DivisionDeploymentDialogOrganizer {
             }
             if (activeFdd == null) {
                 clearBriefingWings();
+                clearDeploymentShipPreviewCache();
                 return;
             }
 
@@ -671,11 +789,13 @@ public class DivisionDeploymentDialogOrganizer {
             boolean multiDeploy = (boolean) fddIsMultiDeployHandle.invoke(activeFdd);
             if (ownerId != 0 || multiDeploy) {
                 clearBriefingWings();
+                clearDeploymentShipPreviewCache();
                 return;
             }
 
             if (activeFdd != lastFddInstance) {
                 clearBriefingWings();
+                clearDeploymentShipPreviewCache();
                 compactOpenWingSide = 0;
                 cachedEntriesForActiveFdd.clear();
                 cachedDeployedGridForActiveFdd = null;
@@ -690,7 +810,12 @@ public class DivisionDeploymentDialogOrganizer {
                 lastReservesSignature = "";
             }
 
+            float previewDt = computeDeploymentPreviewAdvanceDt();
+            frameVisibleDeploymentTilesRendered = 0;
+            frameCulledDeploymentTilesSkipped = 0;
+
             if (otcSelectorWindowOpen || fightingStyleWindowOpen) {
+                advanceActiveDeploymentShipPreviews(previewDt);
                 syncBriefingWingsOnModalTick(engine, widgetPanel, activeFdd);
                 return;
             }
@@ -729,6 +854,7 @@ public class DivisionDeploymentDialogOrganizer {
                     : enlargeDeploymentDialogIfNeeded(activeFdd, innerPanel, deployedGrid, reservesGrid);
             String sig = buildMembersSignature(deployedMembers, reserveMembers, nonEmptyDivisions, targetCols);
             if (activeFdd == lastFddInstance && sig.equals(lastReservesSignature)) {
+                advanceActiveDeploymentShipPreviews(previewDt);
                 syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivisions);
                 return;
             }
@@ -748,6 +874,8 @@ public class DivisionDeploymentDialogOrganizer {
                     reserveMembers,
                     nonEmptyDivisions,
                     targetCols);
+
+            advanceActiveDeploymentShipPreviews(previewDt);
 
             // Compute compact wing mode BEFORE mounting FleetCommandPanel so 720p toggles render immediately
             updateCompactWingModeFlag(activeFdd);
@@ -1271,6 +1399,9 @@ public class DivisionDeploymentDialogOrganizer {
         // 4. Update scroller content size for the enlarged column count
         int totalRows = (currentSlotIndex + totalCols - 1) / totalCols;
         Object scroller = listGetScrollerHandle.invoke(scrollingList);
+        activeReservesScrollerPos = (scroller instanceof UIComponentAPI)
+                ? ((UIComponentAPI) scroller).getPosition()
+                : ((reservesGrid instanceof UIComponentAPI) ? ((UIComponentAPI) reservesGrid).getPosition() : null);
         if (scroller != null) {
             if (scroller instanceof UIComponentAPI) {
                 sanitizePositionTree(((UIComponentAPI) scroller).getPosition());
@@ -1580,7 +1711,6 @@ public class DivisionDeploymentDialogOrganizer {
                 float g = accentColor.getGreen() / 255f;
                 float b = accentColor.getBlue() / 255f;
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1615,7 +1745,9 @@ public class DivisionDeploymentDialogOrganizer {
                     GL11.glEnd();
                 }
 
-                GL11.glPopAttrib();
+                GL11.glLineWidth(1.0f);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
 
                 // Render 12x12 Formation Icon Box aligned with the division name
                 PermanentDivisionManager.DivisionFormation activeDivFm = (divSpec != null)
@@ -1638,7 +1770,9 @@ public class DivisionDeploymentDialogOrganizer {
 
             @Override
             public void render(float alphaMult) {
-                renderGoldenSquaresForGroupEntries(fdd, groupEntries, alphaMult);
+                PositionAPI clipPos = activeReservesScrollerPos;
+                renderGoldenSquaresForGroupEntries(fdd, groupEntries, clipPos, alphaMult);
+                renderDeploymentRowShipPreviews(groupEntries, clipPos, alphaMult);
             }
 
             @Override
@@ -2053,6 +2187,172 @@ public class DivisionDeploymentDialogOrganizer {
         }
     }
 
+    private float computeDeploymentPreviewAdvanceDt() {
+        long now = System.nanoTime();
+        float dt = 0.016f;
+        if (lastPreviewAdvanceNanos > 0L) {
+            long elapsed = now - lastPreviewAdvanceNanos;
+            if (elapsed > 0L) {
+                dt = Math.min(0.1f, elapsed / 1_000_000_000f);
+            } else {
+                dt = 0f;
+            }
+        }
+        lastPreviewAdvanceNanos = now;
+        return dt;
+    }
+
+    /**
+     * Advances ONLY currently visible cached deployment ship previews each frame so Starsector's
+     * {@code CombatEngine.cleanUpShipsInHolo()} keeps their compiled OpenGL display lists and
+     * {@code Ship[]} entities alive while allowing off-screen tiles to stay lightweight.
+     */
+    private void advanceActiveDeploymentShipPreviews(float amount) {
+        if (deploymentPreviewRenderer.getCacheSize() <= 0) return;
+        float dt = Float.isFinite(amount) ? Math.max(0f, Math.min(0.1f, amount)) : 0f;
+        if (cachedEntriesForActiveFdd.isEmpty()) {
+            deploymentPreviewRenderer.advanceAll(dt);
+            return;
+        }
+        visiblePreviewKeysScratch.clear();
+        PositionAPI clipPos = activeReservesScrollerPos;
+        for (MemberIconEntry e : cachedEntriesForActiveFdd.values()) {
+            if (e == null || e.member == null) continue;
+            if (e.button instanceof UIComponentAPI) {
+                PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
+                if (bp != null && !isDeploymentTileVisible(bp, clipPos)) {
+                    continue;
+                }
+            }
+            visiblePreviewKeysScratch.add(FleetMemberPreviewRenderer.resolveMemberKey(e.member));
+        }
+        deploymentPreviewRenderer.advanceVisible(dt, visiblePreviewKeysScratch);
+    }
+
+    private boolean canUseNativeDeploymentPreview(FleetMemberAPI member) {
+        return member != null
+                && iconGetHullSpriteHandle != null
+                && spriteSetTextureHandle != null
+                && iconSetRenderWeaponsHandle != null
+                && iconSetRenderModulesHandle != null
+                && iconSetRenderHologramHandle != null
+                && FleetMemberPreviewRenderer.isNativeFleetMember(member);
+    }
+
+    /**
+     * Suppresses ONLY the redundant static hull sprite, immediate-mode weapon pass, static module pass,
+     * and hologram overlay on a vanilla {@code FleetMemberIcon} once the native {@link FleetMemberPreviewRenderer}
+     * is active for that tile — preserving 100% of vanilla overlays (officer portrait, D/S-mod pips,
+     * CR/hull bars, flagship star, disabled warning icon, DEPLOY text, tooltips, and click handling).
+     */
+    private boolean ensureVanillaIconHullSuppressed(Object icon, FleetMemberAPI member) {
+        if (icon == null || !canUseNativeDeploymentPreview(member)) return false;
+        if (suppressedVanillaIcons.contains(icon)) return true;
+        try {
+            Object hullSprite = iconGetHullSpriteHandle.invokeExact(icon);
+            if (hullSprite == null) return false;
+            iconSetRenderWeaponsHandle.invokeExact(icon, false);
+            iconSetRenderModulesHandle.invokeExact(icon, false);
+            iconSetRenderHologramHandle.invokeExact(icon, false);
+            spriteSetTextureHandle.invokeExact(hullSprite, (Object) null);
+            suppressedVanillaIcons.add(icon);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private float readButtonHoverGlow(Object button) {
+        if (button == null || buttonGetGlowAmountHandle == null) return 0f;
+        try {
+            float g = (float) buttonGetGlowAmountHandle.invokeExact(button);
+            return Float.isFinite(g) ? Math.max(0f, Math.min(1f, g)) : 0f;
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+    }
+
+    /**
+     * Renders viewport-culled native ship previews (fitted weapons, D-mod damage decals, modules,
+     * fighter wings, and hull/mothball/disabled states) for all visible ship tiles in a division row,
+     * running immediately before the row's vanilla {@code Button} / {@code FleetMemberIcon} overlays.
+     */
+    private void renderDeploymentRowShipPreviews(
+            List<MemberIconEntry> groupEntries,
+            PositionAPI clipPos,
+            float alphaMult) {
+        if (groupEntries == null || groupEntries.isEmpty() || alphaMult <= 0.001f) return;
+        float clampedAlpha = Math.max(0f, Math.min(1f, alphaMult));
+        boolean anyRendered = false;
+
+        for (MemberIconEntry e : groupEntries) {
+            if (e == null || e.member == null || !(e.button instanceof UIComponentAPI)) continue;
+            PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
+            if (bp == null) continue;
+            if (!isDeploymentTileVisible(bp, clipPos)) {
+                frameCulledDeploymentTilesSkipped++;
+                continue;
+            }
+            frameVisibleDeploymentTilesRendered++;
+
+            if (!ensureVanillaIconHullSuppressed(e.icon, e.member)) {
+                continue;
+            }
+
+            boolean hullDestroyed = e.member.getStatus() != null && e.member.getStatus().getHullFraction() <= 0f;
+            boolean disabledLook = hullDestroyed
+                    || e.member.isMothballed()
+                    || (!e.isAlreadyDeployed && !FleetMemberPreviewRenderer.safeCanBeDeployed(e.member));
+            String memberKey = FleetMemberPreviewRenderer.resolveMemberKey(e.member);
+            int sig = FleetMemberPreviewRenderer.computeMemberVisualSignature(e.member, disabledLook);
+
+            float pad = 3f;
+            float maxW = Math.max(8f, bp.getWidth() - pad * 2f);
+            float maxH = Math.max(8f, bp.getHeight() - pad * 2f);
+            float cx = bp.getX() + bp.getWidth() * 0.5f;
+            float cy = bp.getY() + bp.getHeight() * 0.5f;
+
+            deploymentPreviewRenderer.renderMemberPreview(
+                    e.member, memberKey, disabledLook, sig, cx, cy, maxW, maxH, clampedAlpha);
+            anyRendered = true;
+
+            // Smooth hover highlight feedback without invalidating oO0O's cached GL display list on mouseover
+            float glow = readButtonHoverGlow(e.button);
+            if (glow > 0.01f) {
+                float hx = bp.getX() + 2f;
+                float hy = bp.getY() + 2f;
+                float hw = bp.getWidth() - 4f;
+                float hh = bp.getHeight() - 4f;
+                if (hw > 4f && hh > 4f) {
+                    GL11.glDisable(GL11.GL_TEXTURE_2D);
+                    GL11.glEnable(GL11.GL_BLEND);
+                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                    GL11.glColor4f(0.55f, 0.92f, 1.0f, 0.16f * glow * clampedAlpha);
+                    GL11.glBegin(GL11.GL_QUADS);
+                    GL11.glVertex2f(hx, hy);
+                    GL11.glVertex2f(hx + hw, hy);
+                    GL11.glVertex2f(hx + hw, hy + hh);
+                    GL11.glVertex2f(hx, hy + hh);
+                    GL11.glEnd();
+                    GL11.glLineWidth(1.5f);
+                    GL11.glColor4f(0.65f, 0.96f, 1.0f, 0.65f * glow * clampedAlpha);
+                    GL11.glBegin(GL11.GL_LINE_LOOP);
+                    GL11.glVertex2f(hx, hy);
+                    GL11.glVertex2f(hx + hw, hy);
+                    GL11.glVertex2f(hx + hw, hy + hh);
+                    GL11.glVertex2f(hx, hy + hh);
+                    GL11.glEnd();
+                }
+            }
+        }
+
+        if (anyRendered) {
+            GL11.glLineWidth(1.0f);
+            GL11.glColor4f(1f, 1f, 1f, 1f);
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+        }
+    }
+
     /**
      * Requirement B: Marks out both already-deployed ships and ships selected to deploy with golden squares
      * on their icons inside their division rows.
@@ -2061,6 +2361,7 @@ public class DivisionDeploymentDialogOrganizer {
     private void renderGoldenSquaresForGroupEntries(
             Object fdd,
             List<MemberIconEntry> groupEntries,
+            PositionAPI clipPos,
             float alphaMult) {
         if (groupEntries == null || groupEntries.isEmpty()) return;
         Set<String> selectedIds = new HashSet<>();
@@ -2076,7 +2377,6 @@ public class DivisionDeploymentDialogOrganizer {
         } catch (Throwable ignored) {
         }
 
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -2089,7 +2389,7 @@ public class DivisionDeploymentDialogOrganizer {
             if (!showGold || !(e.button instanceof UIComponentAPI)) continue;
 
             PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
-            if (bp == null) continue;
+            if (bp == null || !isDeploymentTileVisible(bp, clipPos)) continue;
             float bx = bp.getX() + 3f;
             float by = bp.getY() + 3f;
             float bw = bp.getWidth() - 6f;
@@ -2126,7 +2426,9 @@ public class DivisionDeploymentDialogOrganizer {
             GL11.glEnd();
         }
 
-        GL11.glPopAttrib();
+        GL11.glLineWidth(1.0f);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
     }
 
     /**

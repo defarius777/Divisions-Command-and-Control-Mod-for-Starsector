@@ -990,7 +990,9 @@ public final class FactionLibrary {
         for (DivisionArchetype arch : DivisionArchetype.values()) {
             attr.warFleetPrefixes.put(arch, DivisionNomenclature.getDefaultPrefixForPresetId(pid, arch));
         }
-        if (PlayerNamingPreset.NAVAL_STANDARD.name().equalsIgnoreCase(pid)) {
+        DivisionNomenclature.NamingPresetDef presetDef = DivisionNomenclature.getNamingPresetDefExact(pid);
+        if (PlayerNamingPreset.NAVAL_STANDARD.name().equalsIgnoreCase(pid)
+                || (presetDef != null && presetDef.battleshipDotRoman)) {
             String curBb = attr.warFleetPrefixes.get(DivisionArchetype.BATTLESHIP_DIVISION);
             if ("Battle Div".equals(curBb)) {
                 attr.warFleetPrefixes.put(DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div.");
@@ -1160,6 +1162,13 @@ public final class FactionLibrary {
                     if (numStr != null && !numStr.trim().isEmpty()) {
                         def.defaultNumbering = NumberingStyle.fromId(numStr, def.defaultNumbering);
                     }
+                    String bNumStr = JsonReflectBridge.optString(pObj, "battleshipNumbering", "");
+                    if (bNumStr != null && !bNumStr.trim().isEmpty()) {
+                        def.battleshipNumbering = NumberingStyle.fromId(bNumStr, def.battleshipNumbering);
+                    }
+                    if (JsonReflectBridge.has(pObj, "battleshipDotRoman")) {
+                        def.battleshipDotRoman = JsonReflectBridge.optBoolean(pObj, "battleshipDotRoman", def.battleshipDotRoman);
+                    }
                     String otcStr = JsonReflectBridge.optString(pObj, "defaultOtcTitle", "");
                     if (otcStr != null && !otcStr.trim().isEmpty()) {
                         def.defaultOtcTitle = otcStr.trim();
@@ -1170,6 +1179,15 @@ public final class FactionLibrary {
                     }
                     if (JsonReflectBridge.has(pObj, "playerSelectable")) {
                         def.playerSelectable = JsonReflectBridge.optBoolean(pObj, "playerSelectable", def.playerSelectable);
+                    }
+                    String reqFacStr = JsonReflectBridge.optString(pObj, "requiresFaction", "");
+                    if (reqFacStr != null && !reqFacStr.trim().isEmpty()) {
+                        def.requiresFactions.clear();
+                        def.requiresFactions.add(reqFacStr.trim());
+                    }
+                    Object reqFacArr = JsonReflectBridge.optJSONArray(pObj, "requiresFactions");
+                    if (reqFacArr != null) {
+                        parseStringList(reqFacArr, def.requiresFactions, true);
                     }
                     Object prefObj = JsonReflectBridge.optJSONObject(pObj, "prefixes");
                     if (prefObj != null) {
@@ -1377,7 +1395,7 @@ public final class FactionLibrary {
             }
             String convPrefStr = JsonReflectBridge.optString(fObj, "convergencePrefix", "");
             if (convPrefStr != null && !convPrefStr.trim().isEmpty()) {
-                attr.convergencePrefix = convPrefStr.trim();
+                attr.convergencePrefix = DivisionNomenclature.normalizeConvergencePrefix(convPrefStr);
             }
             String convJitterStr = JsonReflectBridge.optString(fObj, "convergenceJitterWord", "");
             if (convJitterStr != null && !convJitterStr.trim().isEmpty()) {
