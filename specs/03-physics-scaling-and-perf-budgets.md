@@ -40,3 +40,5 @@
 - **C2-INV-39:** Keep engagement membership bounded by the existing visible-contact cap. C2 label placement uses shared preallocated screen-space scratch for one render pass, not a second tactical evaluation or an unbounded layout search. Cache label measurements by stable slot and text.
 
 - **C2-INV-41:** Use friendly core centroids and existing, physics-scaled coverage. Cache each division's local formation support across captains, at most four samples per simulated second during contact. No per-ship fleet scan, per-frame allocation or new persistent campaign state.
+
+- **C2-INV-42:** Initialize C2 layout once per actual label pass. Reuse the existing bounded layout and label measurement caches for echelon badge exclusions. Do not allocate a temporary point per badge or read the campaign layer per frame.

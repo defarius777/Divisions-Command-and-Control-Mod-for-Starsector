@@ -76,6 +76,7 @@ public final class DivisionNomenclature {
         public String summary;
         public NomenclatureCategory category = NomenclatureCategory.HUMAN_NAVAL;
         public NumberingStyle defaultNumbering = NumberingStyle.ARABIC;
+        public NumberingStyle serviceNumbering = null;
         public NumberingStyle battleshipNumbering = null;
         public boolean battleshipDotRoman = false;
         public String defaultOtcTitle = "Fleet Command";
@@ -517,6 +518,14 @@ public final class DivisionNomenclature {
     public static String getPostAiWarVoidstrikeTerm() {
         FactionLibrary.ensureLoaded();
         return cfgPostAiWarVoidstrikeTerm;
+    }
+
+    private static String formatExplorariumDivision(DivisionArchetype archetype, int number) {
+        FactionLibrary.FactionAttributes drone = FactionLibrary.getAttributesForFaction("derelict");
+        NumberingStyle style = drone.defaultNumbering;
+        if (archetype == DivisionArchetype.SERVICE_GROUP && drone.serviceNumbering != null) style = drone.serviceNumbering;
+        if (archetype == DivisionArchetype.BATTLESHIP_DIVISION && drone.battleshipNumbering != null) style = drone.battleshipNumbering;
+        return applyNumbering(getDerelictDroneDivisionPrefix(archetype), number, style);
     }
 
     public static String getDerelictOtcTitle() {
@@ -1728,6 +1737,10 @@ public final class DivisionNomenclature {
         }
         String prefix = effectiveCfg.getPrefixForArchetype(archetype);
         NumberingStyle effectiveStyle = effectiveCfg.getNumberingStyle();
+        if (archetype == DivisionArchetype.SERVICE_GROUP && preset != null
+                && effectiveStyle == preset.defaultNumbering && preset.serviceNumbering != null) {
+            return applyNumbering(prefix, sequenceNumber, preset.serviceNumbering);
+        }
         if (archetype == DivisionArchetype.BATTLESHIP_DIVISION
                 && preset != null
                 && effectiveStyle == preset.defaultNumbering) {
@@ -2103,7 +2116,7 @@ public final class DivisionNomenclature {
         }
         if (category == NomenclatureCategory.DERELICT_EXPLORARIUM
                 && (fId.isEmpty() || isNeutralOrUnknownFactionId(fId))) {
-            return applyNumbering(getDerelictDroneDivisionPrefix(archetype), num, NumberingStyle.ARABIC);
+            return formatExplorariumDivision(archetype, num);
         }
         long rawSeed = unitSeed != 0L
                 ? unitSeed
@@ -2133,6 +2146,9 @@ public final class DivisionNomenclature {
             }
 
             String prefix = attrs.resolvePrefixFor(archetype, effRole);
+            if (archetype == DivisionArchetype.SERVICE_GROUP && attrs.serviceNumbering != null) {
+                return applyNumbering(prefix, num, attrs.serviceNumbering);
+            }
             if (!effRole.isNonWarFleet()
                     && archetype == DivisionArchetype.BATTLESHIP_DIVISION
                     && attrs.battleshipDotRoman
@@ -2149,7 +2165,7 @@ public final class DivisionNomenclature {
             return formatPirateOrIndependentDivisionName(fId, archetype, num, commander, seed, effRole, null);
         }
         if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) {
-            return applyNumbering(getDerelictDroneDivisionPrefix(archetype), num, NumberingStyle.ARABIC);
+            return formatExplorariumDivision(archetype, num);
         }
         if ("persean".equals(fId) || "persean_league".equals(fId)
                 || "mayasura".equals(fId) || "mayasuran_guard".equals(fId)) {
@@ -3425,9 +3441,9 @@ public final class DivisionNomenclature {
     }
 
     public static String toRoman(int number) {
-        int n = Math.max(1, Math.min(99, number));
-        int[] values = {90, 50, 40, 10, 9, 5, 4, 1};
-        String[] numerals = {"XC", "L", "XL", "X", "IX", "V", "IV", "I"};
+        int n = Math.max(1, Math.min(3999, number));
+        int[] values = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
+        String[] numerals = {"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"};
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < values.length; i++) {
             while (n >= values[i]) {

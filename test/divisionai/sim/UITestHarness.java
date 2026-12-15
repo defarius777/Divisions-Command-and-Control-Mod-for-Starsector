@@ -99,6 +99,51 @@ public class UITestHarness {
         }
     }
 
+    // Exercise the split warroom entry used by DivisionTacticalMapOverlay, not a new layout object.
+    public static void auditWarroomLabelPass(UIAuditResult res) throws Exception {
+        com.fs.starfarer.api.SettingsAPI prior = com.fs.starfarer.api.Global.getSettings();
+        TsfcWarroomRenderer.C2OverlayMode saved = TsfcWarroomRenderer.getC2OverlayMode();
+        java.lang.reflect.Field cards = TsfcWarroomRenderer.class.getDeclaredField("CARDS");
+        cards.setAccessible(true);
+        TsfcWarroomRenderer.CardLayout layout = (TsfcWarroomRenderer.CardLayout) cards.get(null);
+        SimArena arena = new SimArena("Label pass", "test", new BattleGroupState(0, new CommanderProfile(null, "steady")),
+                new BattleGroupState(1, new CommanderProfile(null, "steady")));
+        boolean ok = true;
+        float[] screen = {1920f, 1080f};
+        try {
+            com.fs.starfarer.api.Global.setSettings((com.fs.starfarer.api.SettingsAPI) java.lang.reflect.Proxy.newProxyInstance(
+                    UITestHarness.class.getClassLoader(), new Class<?>[]{com.fs.starfarer.api.SettingsAPI.class},
+                    (p, m, args) -> m.getName().equals("getScreenWidth") ? screen[0] : screen[1]));
+            for (TsfcWarroomRenderer.C2OverlayMode mode : TsfcWarroomRenderer.C2OverlayMode.values()) {
+                if (mode == TsfcWarroomRenderer.C2OverlayMode.OFF) continue;
+                TsfcWarroomRenderer.setC2OverlayMode(mode);
+                screen[0] = mode.showEchelons ? 1920f : 1280f;
+                screen[1] = mode.showEchelons ? 1080f : 720f;
+                for (int i = 0; i < 2; i++) {
+                    TsfcWarroomRenderer.renderC2OverlayLabelsOnWarroom(arena.engineProxy, 1f, 0f, 0f, 1f, null, null);
+                    org.lwjgl.util.vector.Vector2f point = layout.place(3000f, 3000f, 200f, 40f);
+                    ok &= point != null && point.x == screen[0]-258f && point.y == screen[1]-122f;
+                }
+            }
+        } finally {
+            com.fs.starfarer.api.Global.setSettings(prior);
+            TsfcWarroomRenderer.setC2OverlayMode(saved);
+        }
+        res.record(ok, "Warroom starts fresh card layout on every label pass", "3 enabled modes, resize, repeat");
+        BattleGroupState g = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+        g.echelonAnchor.set(110f, -260f);
+        g.echelonHalfWidth = 5300f;
+        g.echelonAxisX = 0.6f;
+        g.echelonAxisY = 0.8f;
+        org.lwjgl.util.vector.Vector2f at = new org.lwjgl.util.vector.Vector2f();
+        boolean centered = true;
+        for (int mid : new int[]{-1000, 0, 1000}) {
+            TsfcWarroomRenderer.projectEchelonCenter(g, mid-400, mid+400, 0.25f, 750f, 420f, at);
+            centered &= Math.abs(at.x-(777.5f+0.15f*mid)) < 0.01f && Math.abs(at.y-(355f+0.2f*mid)) < 0.01f;
+        }
+        res.record(centered, "Echelon badge centers follow the rotated battle line", "rear, main and van");
+    }
+
     public static void auditC2CardLayout(UIAuditResult res) {
         boolean ok = true;
         int placed = 0;
@@ -133,6 +178,7 @@ public class UITestHarness {
     public static UIAuditResult runAllAuditsAndExportPreview(File previewHtmlOut) throws Exception {
         UIAuditResult res = new UIAuditResult();
 
+        auditWarroomLabelPass(res);
         auditC2CardLayout(res);
         auditDeploymentWindowGeometry(res);
         auditFleetDoctrineWindowAndOtcLayout(res);

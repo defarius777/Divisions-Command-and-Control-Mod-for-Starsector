@@ -81,9 +81,10 @@
     },
     "HEGEMONY_NAVY": {
       "displayName": "Hegemony Navy",
-      "summary": "Battle Div. I, Carrier Div 1, Line Cruiser Div 1, Destroyer Div 1, Frigate Div 1.",
+      "summary": "Battle Div. I, Carrier Div II, Line Cruiser Div III, Destroyer Div IV, Frigate Div V.",
       "category": "HUMAN_NAVAL",
-      "defaultNumbering": "ARABIC",
+      "defaultNumbering": "ROMAN",
+      "serviceNumbering": "ARABIC",
       "battleshipNumbering": "ROMAN",
       "battleshipDotRoman": true,
       "defaultOtcTitle": "Hegemony Command",
@@ -1371,7 +1372,8 @@
       "scavengerOrganizationRating": "average",
       "namingStyle": "STANDARD_PREFIX",
       "basePreset": "HEGEMONY_NAVY",
-      "defaultNumbering": "ARABIC",
+      "defaultNumbering": "ROMAN",
+      "serviceNumbering": "ARABIC",
       "battleshipNumbering": "ROMAN",
       "battleshipDotRoman": true,
       "merchantFleetPrefixes": {
@@ -1413,7 +1415,8 @@
       "merchantOrganizationRating": "high",
       "namingStyle": "STANDARD_PREFIX",
       "basePreset": "HEGEMONY_NAVY",
-      "defaultNumbering": "ARABIC",
+      "defaultNumbering": "ROMAN",
+      "serviceNumbering": "ARABIC",
       "battleshipNumbering": "ROMAN",
       "battleshipDotRoman": true,
       "merchantFleetPrefixes": {
@@ -2256,6 +2259,7 @@
     },
     "derelict": {
       "aliases": [
+        "explorarium",
         "nex_derelict",
         "domres",
         "indevo_derelict",
@@ -2264,8 +2268,9 @@
       ],
       "nomenclatureCategory": "DERELICT_EXPLORARIUM",
       "namingStyle": "STANDARD_PREFIX",
-      "defaultNumbering": "ARABIC",
-      "battleshipNumbering": "ARABIC",
+      "defaultNumbering": "ROMAN",
+      "serviceNumbering": "ARABIC",
+      "battleshipNumbering": "ROMAN",
       "battleshipDotRoman": false,
       "organizationRating": "perfect",
       "patrolOrganizationRating": "perfect",

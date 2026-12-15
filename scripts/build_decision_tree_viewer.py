@@ -1624,7 +1624,7 @@ def build_tsfc_relationships_data(sources: dict[str, list[str]], missing_anchors
         {
             "capability": "Monotonic Echelon Approach, Fluid Rotation-in-Depth & Dynamic TSFC OTC Battle Zones (`C2-INV-18`)",
             "domains": ["T", "S", "F", "C"],
-            "warroom": "Cycle C2 to Battlezones and Echelons or Battlezones Only. Clash headers show current fire balance. A changed 15s forecast appears beside the action. Only live relief orders name a reinforcing division; available support is not an order.",
+            "warroom": "Cycle C2 to show battlezones, echelons, or both. The tactical map centers nameplates on each echelon and places situation cards around them before optional division badges (C2-INV-42). Clash headers show current fire balance. A changed 15s forecast appears beside the action. Only live relief orders name a reinforcing division; available support is not an order.",
             "humanC2": "Wired: post-deploy non-reversing coast ratchets (`OA` ON & OFF), `fleetGuideCruiseSpeed` pacing (ZFSB intact), `!mainBodyContactDeveloped` anti-scout-magnetism (`MARCH_IN_ZONE`), 2D Wing Zone TSFC deficit boost, and `REAR_SANCTUARY` relief priority",
             "convC2": "Wired: single-codebase parity across `MARCH_IN_ZONE`, anti-scout StrikePlan/fire-distribution holds, 2D Wing Zone TSFC allocation, and `REAR_SANCTUARY` Rotation-in-Depth",
             "status": "wired",

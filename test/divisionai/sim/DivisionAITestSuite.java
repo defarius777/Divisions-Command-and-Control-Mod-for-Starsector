@@ -94,6 +94,9 @@ public class DivisionAITestSuite {
         testFlightRecorderSavesBattleClosedThroughCampaignTransition();
         testReplayLossAuditCauses();
         testJsonExternalizedNomenclatureAndSubmodOverrides();
+        testDomainDivisionNumbers();
+        testDomainCachedNames();
+        testShroudedIntel();
         testDeploymentBriefingWingsLayoutAndProjections();
         testOtcBattleZonesReconBlanketAndEngagementZoneResolution();
         testProactiveClashRelief();
@@ -3574,10 +3577,10 @@ public class DivisionAITestSuite {
                 && divisionai.FactionLibrary.resolveFactionOrganizationRating("derelict") == divisionai.FactionLibrary.OrganizationRating.PERFECT
                 && "IFF:EXP-CA".equals(DivisionNomenclature.getDerelictDomainIffCode(DivisionArchetype.CRUISER_DIVISION))
                 && "IFF:EXP-BB".equals(DivisionNomenclature.getDerelictDomainIffCode(DivisionArchetype.BATTLESHIP_DIVISION))
-                && "Drone Cruiser Division 1".equals(derCruiser)
-                && "Drone Battle Division 1".equals(derBattle)
-                && "Drone Destroyer Division 2".equals(derDestroyer)
-                && "Drone Frigate Division 1".equals(derFrigate);
+                && "Drone Cruiser Division I".equals(derCruiser)
+                && "Drone Battle Division I".equals(derBattle)
+                && "Drone Destroyer Division II".equals(derDestroyer)
+                && "Drone Frigate Division I".equals(derFrigate);
 
         // 4A. Threat interval sampler: [5.0s, 30.0s] inclusive in exact 0.1s steps
         java.util.Random rng = new java.util.Random(424242L);
@@ -5123,6 +5126,96 @@ public class DivisionAITestSuite {
                         blanketOk, zVan.reconNodeCount, zVan.reconSpanWidth, zVan.center.x, vanActionText,
                         noPhantomRearLee, heavyExcludedOk, uniqueTitlesOk, p2.activeEngagementZoneCount, ezTitles,
                         noPhantomNorthRear, closingStatusOk, closingStatus, side1ParityOk));
+    }
+
+    private static void testDomainCachedNames() {
+        var line = new PermanentDivisionManager.PermanentDivisionSpec("old_line", "Line Cruiser Div 12", DivisionArchetype.CRUISER_DIVISION);
+        var aux = new PermanentDivisionManager.PermanentDivisionSpec("old_aux", "Service Group 12", DivisionArchetype.SERVICE_GROUP);
+        var custom = new PermanentDivisionManager.PermanentDivisionSpec("special", "Honour Guard 12", DivisionArchetype.CRUISER_DIVISION);
+        var store = new java.util.HashMap<String, Object>();
+        store.put(FactionFleetDoctrines.MEM_NPC_DIVISIONS_KEY, PermanentDivisionManager.serializeSpecList(List.of(line, aux, custom)));
+        store.put(FactionFleetDoctrines.MEM_NPC_SIGNATURE_KEY, "c42|");
+        ClassLoader cl = DivisionAITestSuite.class.getClassLoader();
+        int[] writes = {0};
+        Object mem = Proxy.newProxyInstance(cl, new Class<?>[]{com.fs.starfarer.api.campaign.rules.MemoryAPI.class},
+                (p, m, a) -> {
+                    if (m.getName().equals("get")) return store.get(a[0]);
+                    if (m.getName().equals("set")) { store.put((String)a[0], a[1]); writes[0]++; }
+                    return null;
+                });
+        var roster = List.of(createDeployAuditMemberMock("c42", "eagle", HullSize.CRUISER, false, false, false, false, false, 22f, 0.7f));
+        Object data = Proxy.newProxyInstance(cl, new Class<?>[]{com.fs.starfarer.api.campaign.FleetDataAPI.class},
+                (p, m, a) -> m.getName().equals("getMembersListCopy") ? roster : null);
+        Object faction = Proxy.newProxyInstance(cl, new Class<?>[]{com.fs.starfarer.api.campaign.FactionAPI.class},
+                (p, m, a) -> m.getName().equals("getId") ? "hegemony" : null);
+        var fleet = (com.fs.starfarer.api.campaign.CampaignFleetAPI) Proxy.newProxyInstance(cl,
+                new Class<?>[]{com.fs.starfarer.api.campaign.CampaignFleetAPI.class}, (p, m, a) -> switch (m.getName()) {
+                    case "getFleetData" -> data;
+                    case "getFaction" -> faction;
+                    case "getMemoryWithoutUpdate" -> mem;
+                    case "isPlayerFleet", "isStationMode" -> false;
+                    default -> null;
+                });
+        FactionFleetDoctrines.ensureFleetDivisionsSorted(fleet);
+        var saved = FactionFleetDoctrines.ensureFleetDivisionsSorted(fleet);
+        var names = new ArrayList<String>();
+        for (var s : saved) names.add(s.name);
+        check(names.equals(List.of("Line Cruiser Div XII", "Service Group 12", "Honour Guard 12"))
+                        && saved.get(0).id.equals("old_line") && writes[0] == 1,
+                "Existing NPC callsigns update once without renumbering, changing custom names or moving ships",
+                "names=" + names + ", cache writes=" + writes[0]);
+    }
+
+    private static void testDomainDivisionNumbers() {
+        int mismatches = 0, checked = 0;
+        for (String fid : new String[]{"hegemony", "xiv", "hegemony_xiv", "xiv_battlegroup", "ironshell",
+                "derelict", "domres", "nex_derelict", "explorarium", "neutral"}) {
+            NomenclatureCategory category = fid.equals("neutral") ? NomenclatureCategory.DERELICT_EXPLORARIUM
+                    : DivisionNomenclature.resolveCategoryForFactionId(fid);
+            for (DivisionArchetype arch : DivisionArchetype.values()) {
+                for (var role : divisionai.FactionLibrary.FleetRoleCategory.values()) {
+                    String name = DivisionNomenclature.formatFactionDivisionName(fid, category, arch, 12, null, 0L, role);
+                    if (!name.endsWith(arch == DivisionArchetype.SERVICE_GROUP ? " 12" : " XII")) mismatches++;
+                    checked++;
+                }
+            }
+        }
+        var player = new DivisionNomenclature.PlayerNamingConfig();
+        player.setPresetById("HEGEMONY_NAVY");
+        boolean preset = "Line Cruiser Div XII".equals(DivisionNomenclature.formatDivisionNameWithConfig(
+                player, DivisionArchetype.CRUISER_DIVISION, 12));
+        player.setNumberingStyle(DivisionNomenclature.NumberingStyle.ARABIC);
+        boolean manual = "Line Cruiser Div 12".equals(DivisionNomenclature.formatDivisionNameWithConfig(
+                player, DivisionArchetype.CRUISER_DIVISION, 12));
+        String big = DivisionNomenclature.formatFactionDivisionName("hegemony", null, DivisionArchetype.FRIGATE_DIVISION, 104);
+        check(mismatches == 0 && preset && manual && "Frigate Div CIV".equals(big),
+                "Domain combat callsigns use Roman numbers without changing service groups or manual numbering",
+                "mismatches=" + mismatches + "/" + checked + ", preset=" + preset + ", manual=" + manual + ", 104=" + big);
+    }
+
+    private static void testShroudedIntel() {
+        List<String> reports = java.util.List.of(
+                "Sensors have detected numerous anomalous energy signatures.",
+                "These signatures appear to be on an attack vector towards our fleet.",
+                "These have been resolved as enemy contacts.");
+        BattleGroupState enemy = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        enemy.useConvergence = true;
+        List<String> failedCases = new ArrayList<>();
+        for (String id : new String[]{"dweller", "shrouded_vortex", "shrouded_ejecta", "shrouded_tendril",
+                "shrouded_eye", "shrouded_maelstrom", "shrouded_maw", "omega", "hegemony"}) {
+            boolean byHull = id.startsWith("shrouded_");
+            enemy.factionId = byHull ? "unknown" : id;
+            var roster = java.util.List.of(createDeployAuditMemberMock("sensor_" + id, byHull ? id : "eagle",
+                    HullSize.CRUISER, false, false, false, false, false, 22f, 0.7f));
+            var intel = divisionai.DeploymentBriefingWings.buildEnemyWingModel(null, enemy, roster, null);
+            if (byHull || "dweller".equals(id)) {
+                if (!reports.equals(intel.intelLines) || !intel.doctrineLine.isEmpty() || !intel.formationLine.isEmpty()
+                        || intel.likelyAuthority != null || intel.likelyConduct != null || intel.likelyFormation != null
+                        || intel.totalEnemyShips != 0 || intel.traitNote != null || !intel.intelHighlights.isEmpty()) failedCases.add(id);
+            } else if (intel.likelyAuthority == null || intel.doctrineLine.isEmpty() || intel.formationLine.isEmpty()
+                    || !String.join(" ", intel.intelLines).contains("Convergence OTC")) failedCases.add(id);
+        }
+        check(failedCases.isEmpty(), "Only the three sensor reports for Shrouded Dwellers", "mismatches=" + failedCases);
     }
 
     // Exercise only the formation layer. Safety and objective steering may still command the ship afterward.

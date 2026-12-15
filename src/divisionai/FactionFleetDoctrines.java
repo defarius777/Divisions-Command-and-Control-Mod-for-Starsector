@@ -1157,6 +1157,8 @@ public final class FactionFleetDoctrines {
         MemoryAPI mem = fleet.getMemoryWithoutUpdate();
         List<PermanentDivisionSpec> existingDivs = readNpcDivisionsFromMemory(mem);
         NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
+        // Cached rosters can bypass generation indefinitely, including during a live battle.
+        if (!existingDivs.isEmpty()) refreshDomainCombatNumbers(fleet, nomCat, existingDivs, mem);
         if (fleet.getBattle() != null && (!existingDivs.isEmpty() || (mem != null && mem.contains(MEM_NPC_SIGNATURE_KEY)))) {
             if (nomCat == NomenclatureCategory.POST_AI_WAR) {
                 normalizePostAiWarFleetDivisionNames(existingDivs, mem);
@@ -1224,6 +1226,42 @@ public final class FactionFleetDoctrines {
             mem.set(MEM_NPC_INDEPENDENT_IDS_KEY, new ArrayList<>(knownIndependentIds));
         }
         return sorted;
+    }
+
+    /** C2-INV-42: update recognizable old generated callsigns without rebuilding the roster. */
+    private static void refreshDomainCombatNumbers(CampaignFleetAPI fleet, NomenclatureCategory category,
+            List<PermanentDivisionSpec> divisions, MemoryAPI memory) {
+        String id = fleet.getFaction() != null ? fleet.getFaction().getId() : null;
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) id = "derelict";
+        if (id == null || Factions.PLAYER.equals(id)) return;
+        FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(id);
+        if (attrs.defaultNumbering != DivisionNomenclature.NumberingStyle.ROMAN || attrs.serviceNumbering == null) return;
+        boolean changed = false;
+        for (PermanentDivisionSpec spec : divisions) {
+            if (spec == null || spec.name == null || spec.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+            int space = spec.name.lastIndexOf(' ');
+            if (space < 1 || space + 1 >= spec.name.length() || !Character.isDigit(spec.name.charAt(space + 1))) continue;
+            int sequence;
+            try { sequence = Integer.parseInt(spec.name.substring(space + 1)); }
+            catch (NumberFormatException ignored) { continue; }
+            if (sequence < 1 || sequence > 3999) continue;
+            String prefix = spec.name.substring(0, space);
+            for (FactionLibrary.FleetRoleCategory role : FactionLibrary.FleetRoleCategory.values()) {
+                if (!prefix.equals(attrs.resolvePrefixFor(spec.archetype, role))) continue;
+                String name = DivisionNomenclature.formatFactionDivisionName(id, category, spec.archetype, sequence, null, 0L, role);
+                if (!name.equals(spec.name)) {
+                    spec.name = name;
+                    FactionDivisionRecord rec = RECORD_BY_ID.get(spec.id);
+                    if (rec != null) {
+                        rec.divisionName = name;
+                        factionTablesDirty = true;
+                    }
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed && memory != null) writeNpcDivisionsToMemory(memory, divisions);
     }
 
     private static void normalizePostAiWarFleetDivisionNames(

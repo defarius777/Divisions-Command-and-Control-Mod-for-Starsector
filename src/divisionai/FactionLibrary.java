@@ -198,6 +198,7 @@ public final class FactionLibrary {
         /** Extensible preset ID from {@code division_faction_library.json} ({@code namingPresets}); may reference a custom submod preset. */
         public String basePresetId = PlayerNamingPreset.NAVAL_STANDARD.name();
         public NumberingStyle defaultNumbering = NumberingStyle.ARABIC;
+        public NumberingStyle serviceNumbering = null;
         public NumberingStyle battleshipNumbering = NumberingStyle.ROMAN;
         public boolean battleshipDotRoman = true;
         public int commanderPossessiveChance = 0;
@@ -1162,6 +1163,8 @@ public final class FactionLibrary {
                     if (numStr != null && !numStr.trim().isEmpty()) {
                         def.defaultNumbering = NumberingStyle.fromId(numStr, def.defaultNumbering);
                     }
+                    String serviceStyle = JsonReflectBridge.optString(pObj, "serviceNumbering", "");
+                    if (!serviceStyle.isEmpty()) def.serviceNumbering = NumberingStyle.fromId(serviceStyle, def.serviceNumbering);
                     String bNumStr = JsonReflectBridge.optString(pObj, "battleshipNumbering", "");
                     if (bNumStr != null && !bNumStr.trim().isEmpty()) {
                         def.battleshipNumbering = NumberingStyle.fromId(bNumStr, def.battleshipNumbering);
@@ -1367,6 +1370,8 @@ public final class FactionLibrary {
                 attr.defaultNumbering = NumberingStyle.fromId(numStr, attr.defaultNumbering);
             }
 
+            String serviceStyle = JsonReflectBridge.optString(fObj, "serviceNumbering", "");
+            if (!serviceStyle.isEmpty()) attr.serviceNumbering = NumberingStyle.fromId(serviceStyle, attr.serviceNumbering);
             String bNumStr = JsonReflectBridge.optString(fObj, "battleshipNumbering", "");
             if (!bNumStr.isEmpty()) {
                 attr.battleshipNumbering = NumberingStyle.fromId(bNumStr, attr.battleshipNumbering);

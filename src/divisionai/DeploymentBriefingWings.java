@@ -188,6 +188,10 @@ public final class DeploymentBriefingWings {
         public final String traitNote;
         public final int totalEnemyShips;
 
+        public boolean isSensorReportOnly() {
+            return likelyAuthority == null && likelyConduct == null && likelyFormation == null;
+        }
+
         public EnemyWingModel(
                 FactionIdentity faction,
                 OtcAuthority likelyAuthority,
@@ -934,6 +938,26 @@ public final class DeploymentBriefingWings {
     // Right Wing Model: Enemy Force Composition & Doctrine Intelligence
     // -------------------------------------------------------------------------
 
+    // Match the actual encounter, not the broad abyssal naming family shared by Omega and mod factions.
+    private static boolean isDwellerEncounter(FactionIdentity faction, BattleGroupState group, List<FleetMemberAPI> members) {
+        if ("dweller".equalsIgnoreCase(faction.factionId)
+                || (group != null && "dweller".equalsIgnoreCase(group.factionId))) return true;
+        // Missions may not have a campaign faction. Use vanilla hull IDs, not display names or AI cores.
+        for (FleetMemberAPI member : members) {
+            if (member == null || member.isFighterWing()) continue;
+            ShipHullSpecAPI hull = member.getHullSpec();
+            if (hull == null) continue;
+            String id = hull.getBaseHullId();
+            if (id == null || id.isEmpty()) id = hull.getHullId();
+            if (id == null) continue;
+            switch (id) {
+                case "shrouded_vortex", "shrouded_ejecta", "shrouded_tendril",
+                        "shrouded_eye", "shrouded_maelstrom", "shrouded_maw" -> { return true; }
+            }
+        }
+        return false;
+    }
+
     public static EnemyWingModel buildEnemyWingModel(
             CombatEngineAPI engine,
             BattleGroupState enemyGroup,
@@ -959,19 +983,6 @@ public final class DeploymentBriefingWings {
             }
         }
 
-        FleetDoctrineConfig enemyDoc = FactionFleetDoctrines.getDoctrineForFactionId(faction.factionId, enemyFactionApi);
-        OtcAuthority likelyAuth = (enemyGroup != null && enemyGroup.authority != null)
-                ? enemyGroup.authority
-                : (enemyDoc != null && enemyDoc.getOtcAuthority() != null
-                        ? enemyDoc.getOtcAuthority()
-                        : OtcAuthority.COMMAND_BY_DIRECTION);
-        OperationalTemplate likelyConduct = (enemyGroup != null && enemyGroup.operationalAnchor != null)
-                ? enemyGroup.resolveMatchingOperationalTemplate()
-                : (enemyDoc != null ? enemyDoc.resolveMatchingOperationalTemplate() : OperationalTemplate.LINEAR_WARFARE);
-        if (likelyConduct == null) {
-            likelyConduct = OperationalTemplate.LINEAR_WARFARE;
-        }
-
         // Gather opposing roster from explicit test input, CombatFleetManager(1), and/or CampaignFleet
         List<FleetMemberAPI> enemyMembers = new ArrayList<>();
         if (explicitEnemyMembers != null && !explicitEnemyMembers.isEmpty()) {
@@ -991,6 +1002,27 @@ public final class DeploymentBriefingWings {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+
+        if (isDwellerEncounter(faction, enemyGroup, enemyMembers)) {
+            return new EnemyWingModel(faction, null, null, null, "", new String[0],
+                    List.of("Sensors have detected numerous anomalous energy signatures.",
+                            "These signatures appear to be on an attack vector towards our fleet.",
+                            "These have been resolved as enemy contacts."),
+                    Collections.emptyList(), "", "", null, 0);
+        }
+
+        FleetDoctrineConfig enemyDoc = FactionFleetDoctrines.getDoctrineForFactionId(faction.factionId, enemyFactionApi);
+        OtcAuthority likelyAuth = (enemyGroup != null && enemyGroup.authority != null)
+                ? enemyGroup.authority
+                : (enemyDoc != null && enemyDoc.getOtcAuthority() != null
+                        ? enemyDoc.getOtcAuthority()
+                        : OtcAuthority.COMMAND_BY_DIRECTION);
+        OperationalTemplate likelyConduct = (enemyGroup != null && enemyGroup.operationalAnchor != null)
+                ? enemyGroup.resolveMatchingOperationalTemplate()
+                : (enemyDoc != null ? enemyDoc.resolveMatchingOperationalTemplate() : OperationalTemplate.LINEAR_WARFARE);
+        if (likelyConduct == null) {
+            likelyConduct = OperationalTemplate.LINEAR_WARFARE;
         }
 
         int battleships = 0;
@@ -1377,7 +1409,7 @@ public final class DeploymentBriefingWings {
         final float flagW = 92f;
         final float pad = 12f;
         final float contentW = Math.max(180f, width - pad * 2f);
-        final float bannerBlockH = flagH + 14f;
+        final float bannerBlockH = model.isSensorReportOnly() ? 0f : flagH + 14f;
         final float bodyTopY = headerH + bannerBlockH;
 
         final float estimatedBodyH = estimateEnemyBodyHeight(model, contentW);
@@ -1427,32 +1459,33 @@ public final class DeploymentBriefingWings {
                 .setSize(width - (showCloseButton ? 44f : 20f), 16f)
                 .inTL(10f, 3f);
 
-        float nameX = pad + flagW + 10f;
-        float nameW = Math.max(90f, width - nameX - pad);
-        LabelAPI facLbl = Global.getSettings().createLabel("", Fonts.ORBITRON_20AA);
-        facLbl.setColor(bright);
-        DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(facLbl);
-        String fittedFac = CampaignFleetTooltipOrganizer.fitSingleLineToWidth(
-                model.faction.displayName, facLbl, nameW);
-        facLbl.setText(fittedFac);
-        panel.addComponent((UIComponentAPI) facLbl).setSize(nameW, 22f).inTL(nameX, headerH + 16f);
-
         TooltipMakerAPI body = panel.createUIElement(contentW, scrollH, needScroll);
+        if (!model.isSensorReportOnly()) {
+            float nameX = pad + flagW + 10f;
+            float nameW = Math.max(90f, width - nameX - pad);
+            LabelAPI facLbl = Global.getSettings().createLabel("", Fonts.ORBITRON_20AA);
+            facLbl.setColor(bright);
+            DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(facLbl);
+            String fittedFac = CampaignFleetTooltipOrganizer.fitSingleLineToWidth(
+                    model.faction.displayName, facLbl, nameW);
+            facLbl.setText(fittedFac);
+            panel.addComponent((UIComponentAPI) facLbl).setSize(nameW, 22f).inTL(nameX, headerH + 16f);
 
-        // Expected OTC Authority + Conduct of Battle
-        if (model.doctrineHighlights != null && model.doctrineHighlights.length >= 2) {
-            body.addPara(
-                    model.doctrineLine.replace("%", "%%"),
-                    2f,
-                    OUTCOME_TEXT,
-                    GOLD_BRACKET,
-                    model.doctrineHighlights[0],
-                    model.doctrineHighlights[1]);
-        } else {
-            body.addPara(model.doctrineLine.replace("%", "%%"), OUTCOME_TEXT, 2f);
+            // Expected OTC Authority + Conduct of Battle
+            if (model.doctrineHighlights != null && model.doctrineHighlights.length >= 2) {
+                body.addPara(
+                        model.doctrineLine.replace("%", "%%"),
+                        2f,
+                        OUTCOME_TEXT,
+                        GOLD_BRACKET,
+                        model.doctrineHighlights[0],
+                        model.doctrineHighlights[1]);
+            } else {
+                body.addPara(model.doctrineLine.replace("%", "%%"), OUTCOME_TEXT, 2f);
+            }
+
+            body.addSectionHeading("Opposing Force Assessment", ENEMY_ACCENT, new Color(46, 22, 26, 200), Alignment.LMID, 10f);
         }
-
-        body.addSectionHeading("Opposing Force Assessment", ENEMY_ACCENT, new Color(46, 22, 26, 200), Alignment.LMID, 10f);
 
         for (int i = 0; i < model.intelLines.size(); i++) {
             String line = model.intelLines.get(i);
@@ -1465,21 +1498,23 @@ public final class DeploymentBriefingWings {
             }
         }
 
-        // Likely opening fleet formation
-        if (model.formationHighlight != null && !model.formationHighlight.isEmpty()
-                && model.formationLine.contains(model.formationHighlight)) {
-            body.addPara(
-                    model.formationLine.replace("%", "%%"),
-                    9f,
-                    OUTCOME_TEXT,
-                    GOLD_BRACKET,
-                    model.formationHighlight);
-        } else {
-            body.addPara(model.formationLine.replace("%", "%%"), OUTCOME_TEXT, 9f);
-        }
+        if (!model.isSensorReportOnly()) {
+            // Likely opening fleet formation
+            if (model.formationHighlight != null && !model.formationHighlight.isEmpty()
+                    && model.formationLine.contains(model.formationHighlight)) {
+                body.addPara(
+                        model.formationLine.replace("%", "%%"),
+                        9f,
+                        OUTCOME_TEXT,
+                        GOLD_BRACKET,
+                        model.formationHighlight);
+            } else {
+                body.addPara(model.formationLine.replace("%", "%%"), OUTCOME_TEXT, 9f);
+            }
 
-        if (model.traitNote != null && !model.traitNote.isEmpty()) {
-            body.addPara(model.traitNote.replace("%", "%%"), MUTED_TEXT, 7f);
+            if (model.traitNote != null && !model.traitNote.isEmpty()) {
+                body.addPara(model.traitNote.replace("%", "%%"), MUTED_TEXT, 7f);
+            }
         }
 
         panel.addUIElement(body).inTL(pad, bodyTopY);
@@ -1556,6 +1591,7 @@ public final class DeploymentBriefingWings {
         GL11.glEnd();
         GL11.glPopAttrib();
 
+        if (bannerBlockH <= 0f) return;
         // Faction flag sprite in top-left banner slot
         float flagX = x + pad;
         float flagBottomY = y + h - headerH - 6f - flagH;
@@ -1624,12 +1660,14 @@ public final class DeploymentBriefingWings {
     private static float estimateEnemyBodyHeight(EnemyWingModel model, float contentW) {
         float charsPerLine = Math.max(24f, contentW / 7.2f);
         float h = 8f;
-        h += Math.max(1, (int) Math.ceil(model.doctrineLine.length() / charsPerLine)) * 17f;
-        h += 32f; // section heading
+        if (!model.isSensorReportOnly()) {
+            h += Math.max(1, (int) Math.ceil(model.doctrineLine.length() / charsPerLine)) * 17f;
+            h += 32f; // section heading
+            h += 10f + Math.max(1, (int) Math.ceil(model.formationLine.length() / charsPerLine)) * 17f;
+        }
         for (String line : model.intelLines) {
             h += 6f + Math.max(1, (int) Math.ceil(line.length() / charsPerLine)) * 16f;
         }
-        h += 10f + Math.max(1, (int) Math.ceil(model.formationLine.length() / charsPerLine)) * 17f;
         if (model.traitNote != null && !model.traitNote.isEmpty()) {
             h += 8f + Math.max(1, (int) Math.ceil(model.traitNote.length() / charsPerLine)) * 15f;
         }

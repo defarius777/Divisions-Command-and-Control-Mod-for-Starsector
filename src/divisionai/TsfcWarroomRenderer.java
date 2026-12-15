@@ -3864,22 +3864,9 @@ public class TsfcWarroomRenderer {
             GL11.glPopAttrib();
 
             if (drawScreenLabels) {
-                CARDS.reset(Global.getSettings().getScreenWidth(), Global.getSettings().getScreenHeight());
-                reserveCallsigns(playerGroup, scale, offsetX, offsetY);
-                reserveCallsigns(alliedAiGroup, scale, offsetX, offsetY);
-                renderBattleGroupC2Labels(engine, playerGroup, false, scale, offsetX, offsetY, fade, now);
-                if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
-                    renderBattleGroupC2Labels(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f, now);
-                }
-                if (battleZonesOverlayVisible) {
-                    renderDivisionEngagementZoneBandBadges(engine, playerGroup, false, scale, offsetX, offsetY, fade);
-                    if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
-                        renderDivisionEngagementZoneBandBadges(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f);
-                    }
-                }
-                renderWarroomC2HeaderStrip(engine, playerGroup, fade);
+                renderC2OverlayLabelsOnWarroom(engine, scale, offsetX, offsetY, fade, playerGroup, alliedAiGroup);
             }
-            }
+        }
 
             private static void renderBattleGroupC2Geometry(
                 CombatEngineAPI engine,
@@ -4150,6 +4137,37 @@ public class TsfcWarroomRenderer {
             GL11.glEnd();
             }
 
+    // Project the midpoint of each oriented band, never a lateral screen-edge offset.
+    public static void projectEchelonCenter(BattleGroupState group, float back, float front,
+            float scale, float offsetX, float offsetY, Vector2f out) {
+        float mid = 0.5f * (back + front);
+        out.set((group.echelonAnchor.x + group.echelonAxisX * mid) * scale + offsetX,
+                (group.echelonAnchor.y + group.echelonAxisY * mid) * scale + offsetY);
+    }
+
+    private static final Vector2f ECHELON_LABEL_CENTER = new Vector2f();
+
+    private static void renderEchelonNameplates(BattleGroupState group, boolean isAllied,
+            float scale, float offsetX, float offsetY, float fade) {
+        if (!echelonsOverlayVisible || group == null || group.divisions.isEmpty()) return;
+        boolean hasFleetFormation = group.activeFleetWideFormation != PermanentDivisionManager.FleetWideFormation.NONE
+                && group.echelonFrameInitialized;
+        boolean linearStickActive = group.activeSpatialPrimitive != DivisionModel.OtcSpatialPrimitive.FIRE_CONTROL_SECTORS
+                && !(group.activeSpatialPrimitive == DivisionModel.OtcSpatialPrimitive.VETO_ENVELOPES && group.mainBodyContactDeveloped)
+                && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
+                && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER;
+        if (!hasFleetFormation || !linearStickActive) return;
+        String pfx = isAllied ? "ally_c2_" : "plr_c2_";
+        String sideTag = isAllied ? "ALLY " : "";
+        Vector2f at = ECHELON_LABEL_CENTER;
+        projectEchelonCenter(group, group.echelonCenterFrontS, group.echelonVanFrontS, scale, offsetX, offsetY, at);
+        drawScreenPillBadgeLabel(pfx + "van", sideTag + "VANGUARD ECHELON", at.x, at.y, ZONE_COL_TEAL, fade * 0.92f, true);
+        projectEchelonCenter(group, group.echelonCenterRearS, group.echelonCenterFrontS, scale, offsetX, offsetY, at);
+        drawScreenPillBadgeLabel(pfx + "cen", sideTag + "MAIN BATTLE LINE", at.x, at.y, ZONE_COL_CYAN, fade * 0.94f, true);
+        projectEchelonCenter(group, group.echelonRearBackS, group.echelonCenterRearS, scale, offsetX, offsetY, at);
+        drawScreenPillBadgeLabel(pfx + "rear", sideTag + "REAR ECHELON", at.x, at.y, ZONE_COL_SANCTUARY, fade * 0.92f, true);
+    }
+
             private static void renderBattleGroupC2Labels(
                 CombatEngineAPI engine,
                 BattleGroupState group,
@@ -4160,42 +4178,6 @@ public class TsfcWarroomRenderer {
                 float fade,
                 float now) {
             if (group == null || group.divisions.isEmpty()) return;
-
-
-            boolean hasFleetFormation = group.activeFleetWideFormation != PermanentDivisionManager.FleetWideFormation.NONE
-                    && group.echelonFrameInitialized;
-            boolean linearStickActive = group.activeSpatialPrimitive != DivisionModel.OtcSpatialPrimitive.FIRE_CONTROL_SECTORS
-                    && !(group.activeSpatialPrimitive == DivisionModel.OtcSpatialPrimitive.VETO_ENVELOPES && group.mainBodyContactDeveloped)
-                    && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CONVERGENT_WOLFPACKS
-                    && group.activeOperationalGeometry != DivisionModel.OtcOperationalGeometry.CARRIER_GUIDED_BREAKWATER;
-            if (echelonsOverlayVisible && hasFleetFormation && linearStickActive) {
-                float ax = group.echelonAxisX;
-                float ay = group.echelonAxisY;
-                float px = ay;
-                float py = -ax;
-                float ox = group.echelonAnchor.x;
-                float oy = group.echelonAnchor.y;
-                float labelU = -Math.max(600f, group.echelonHalfWidth) + 115f;
-
-                float sVanMid = 0.5f * (group.echelonCenterFrontS + group.echelonVanFrontS);
-                float sCenMid = 0.5f * (group.echelonCenterRearS + group.echelonCenterFrontS);
-                float sRearMid = 0.5f * (group.echelonRearBackS + group.echelonCenterRearS);
-
-                String pfx = isAllied ? "ally_c2_" : "plr_c2_";
-                String sideTag = isAllied ? "ALLY " : "";
-                drawScreenPillBadgeLabel(pfx + "van", sideTag + "VANGUARD ECHELON",
-                        (ox + ax * sVanMid + px * labelU) * scale + offsetX,
-                        (oy + ay * sVanMid + py * labelU) * scale + offsetY,
-                        ZONE_COL_TEAL, fade * 0.92f);
-                drawScreenPillBadgeLabel(pfx + "cen", sideTag + "MAIN BATTLE LINE",
-                        (ox + ax * sCenMid + px * labelU) * scale + offsetX,
-                        (oy + ay * sCenMid + py * labelU) * scale + offsetY,
-                        ZONE_COL_CYAN, fade * 0.94f);
-                drawScreenPillBadgeLabel(pfx + "rear", sideTag + "REAR ECHELON",
-                        (ox + ax * sRearMid + px * labelU) * scale + offsetX,
-                        (oy + ay * sRearMid + py * labelU) * scale + offsetY,
-                        ZONE_COL_SANCTUARY, fade * 0.92f);
-            }
 
             if (battleZonesOverlayVisible) {
                 renderBattleGroupOtcZonesLabels(group, isAllied, scale, offsetX, offsetY, fade, now);
@@ -6777,6 +6759,11 @@ public class TsfcWarroomRenderer {
 
             private static void drawScreenPillBadgeLabel(
                     String key, String text, float sx, float sy, Color color, float alpha) {
+                drawScreenPillBadgeLabel(key, text, sx, sy, color, alpha, false);
+            }
+
+            private static void drawScreenPillBadgeLabel(
+                    String key, String text, float sx, float sy, Color color, float alpha, boolean reserveForCards) {
                 LabelAPI lbl = getCachedLabel(key, text, Fonts.ORBITRON_12, color);
                 if (lbl == null) return;
                 float tw = getCachedUiLabelWidth(key, lbl, text);
@@ -6787,6 +6774,7 @@ public class TsfcWarroomRenderer {
                 float y0 = Math.round(sy - th * 0.5f - padY);
                 float x1 = Math.round(sx + tw * 0.5f + padX);
                 float y1 = Math.round(sy + th * 0.5f + padY);
+                if (reserveForCards) CARDS.reserve(x0, y0, x1, y1);
 
                 GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
@@ -7050,10 +7038,20 @@ public class TsfcWarroomRenderer {
             BattleGroupState playerGroup,
             BattleGroupState alliedAiGroup) {
         if (!c2OverlayVisible || engine == null || scale <= 1e-5f || fade <= 0.02f) return;
+        if (Global.getSettings() == null) return;
         float now = engine.getTotalElapsedTime(false);
+        // The tactical map draws geometry below sprites and labels in a separate pass.
+        // Reset once here, before either fleet reserves space, even when paused or resized.
+        CARDS.reset(Global.getSettings().getScreenWidth(), Global.getSettings().getScreenHeight());
+        reserveCallsigns(playerGroup, scale, offsetX, offsetY);
+        reserveCallsigns(alliedAiGroup, scale, offsetX, offsetY);
+        renderEchelonNameplates(playerGroup, false, scale, offsetX, offsetY, fade);
+        renderEchelonNameplates(alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f);
         renderBattleGroupC2Labels(engine, playerGroup, false, scale, offsetX, offsetY, fade, now);
-        if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
-            renderBattleGroupC2Labels(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f, now);
+        renderBattleGroupC2Labels(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f, now);
+        if (battleZonesOverlayVisible) {
+            renderDivisionEngagementZoneBandBadges(engine, playerGroup, false, scale, offsetX, offsetY, fade);
+            renderDivisionEngagementZoneBandBadges(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f);
         }
         renderWarroomC2HeaderStrip(engine, playerGroup, fade);
     }
