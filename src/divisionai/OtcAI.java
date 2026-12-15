@@ -2817,7 +2817,7 @@ public class OtcAI {
     }
 
     // Pre-allocated scratch buffers for 1..K Engagement Zone clustering (zero per-tick heap allocations)
-    private static final int MAX_EZ_ENEMY = 32;
+    private static final int MAX_EZ_ENEMY = DivisionModel.OtcEngagementZone.MAX_CONTACTS;
     private static final DivisionState[] SCRATCH_EZ_EDIV = new DivisionState[MAX_EZ_ENEMY];
     private static final float[] SCRATCH_EZ_EX = new float[MAX_EZ_ENEMY];
     private static final float[] SCRATCH_EZ_EY = new float[MAX_EZ_ENEMY];
@@ -3341,6 +3341,7 @@ public class OtcAI {
             SCRATCH_EZ_SUM_EY[slot] += SCRATCH_EZ_EY[i] * w;
             SCRATCH_EZ_SUM_EW[slot] += w;
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[slot];
+            ez.addContact(SCRATCH_EZ_EDIV[i]);
             if (w > SCRATCH_EZ_BEST_ETSF[slot]) {
                 SCRATCH_EZ_BEST_ETSF[slot] = w;
                 ez.primaryEnemyDivision = SCRATCH_EZ_EDIV[i];

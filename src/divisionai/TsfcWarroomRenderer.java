@@ -3864,9 +3864,18 @@ public class TsfcWarroomRenderer {
             GL11.glPopAttrib();
 
             if (drawScreenLabels) {
+                CARDS.reset(Global.getSettings().getScreenWidth(), Global.getSettings().getScreenHeight());
+                reserveCallsigns(playerGroup, scale, offsetX, offsetY);
+                reserveCallsigns(alliedAiGroup, scale, offsetX, offsetY);
                 renderBattleGroupC2Labels(engine, playerGroup, false, scale, offsetX, offsetY, fade, now);
                 if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
                     renderBattleGroupC2Labels(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f, now);
+                }
+                if (battleZonesOverlayVisible) {
+                    renderDivisionEngagementZoneBandBadges(engine, playerGroup, false, scale, offsetX, offsetY, fade);
+                    if (alliedAiGroup != null && !alliedAiGroup.divisions.isEmpty()) {
+                        renderDivisionEngagementZoneBandBadges(engine, alliedAiGroup, true, scale, offsetX, offsetY, fade * 0.85f);
+                    }
                 }
                 renderWarroomC2HeaderStrip(engine, playerGroup, fade);
             }
@@ -4151,7 +4160,7 @@ public class TsfcWarroomRenderer {
                 float fade,
                 float now) {
             if (group == null || group.divisions.isEmpty()) return;
-            resetC2CardDeconfliction(group, scale, offsetX, offsetY);
+
 
             boolean hasFleetFormation = group.activeFleetWideFormation != PermanentDivisionManager.FleetWideFormation.NONE
                     && group.echelonFrameInitialized;
@@ -4190,7 +4199,7 @@ public class TsfcWarroomRenderer {
 
             if (battleZonesOverlayVisible) {
                 renderBattleGroupOtcZonesLabels(group, isAllied, scale, offsetX, offsetY, fade, now);
-                renderDivisionEngagementZoneBandBadges(engine, group, isAllied, scale, offsetX, offsetY, fade);
+
             } else if (group.strikePlan != null && group.strikePlan.target != null && group.strikePlan.target.isCombatEffective()) {
                 // Even in Echelons Only mode, render the active synchronized KILLZONE Situation Card so strike countdowns stay clear
                 Vector2f kzAnchor = group.strikePlan.anchorInitialized
@@ -5836,33 +5845,12 @@ public class TsfcWarroomRenderer {
                     float boxHalfW = tw * 0.5f + 8f;
                     float boxHalfH = th * 0.5f + 4f;
 
-                    // Deconflict against division callsigns & C2 Situation Cards; skip cleanly if crowded
-                    boolean overlaps = false;
-                    for (int pass = 0; pass < 2; pass++) {
-                        overlaps = false;
-                        for (int c = 0; c < scratchC2CardCount; c++) {
-                            if (sx + boxHalfW > SCRATCH_C2_CARD_X0[c] - 3f
-                                    && sx - boxHalfW < SCRATCH_C2_CARD_X1[c] + 3f
-                                    && sy + boxHalfH > SCRATCH_C2_CARD_Y0[c] - 3f
-                                    && sy - boxHalfH < SCRATCH_C2_CARD_Y1[c] + 3f) {
-                                overlaps = true;
-                                if (pass == 0) {
-                                    float pushSign = (SCRATCH_DIV_BAND.fwdY >= 0f) ? -1f : 1f;
-                                    sy += pushSign * (boxHalfH * 2f + 8f);
-                                }
-                                break;
-                            }
-                        }
-                        if (!overlaps) break;
+                    // Optional band badges yield to both fleets' situation cards.
+                    if (!CARDS.fits(sx-boxHalfW, sy-boxHalfH, sx+boxHalfW, sy+boxHalfH)) {
+                        sy += (SCRATCH_DIV_BAND.fwdY >= 0f ? -1f : 1f) * (boxHalfH*2f + 8f);
+                        if (!CARDS.fits(sx-boxHalfW, sy-boxHalfH, sx+boxHalfW, sy+boxHalfH)) continue;
                     }
-                    if (overlaps) continue;
-                    if (scratchC2CardCount < MAX_C2_CARDS) {
-                        SCRATCH_C2_CARD_X0[scratchC2CardCount] = sx - boxHalfW;
-                        SCRATCH_C2_CARD_Y0[scratchC2CardCount] = sy - boxHalfH;
-                        SCRATCH_C2_CARD_X1[scratchC2CardCount] = sx + boxHalfW;
-                        SCRATCH_C2_CARD_Y1[scratchC2CardCount] = sy + boxHalfH;
-                        scratchC2CardCount++;
-                    }
+                    CARDS.reserve(sx-boxHalfW, sy-boxHalfH, sx+boxHalfW, sy+boxHalfH);
                     drawScreenPillBadgeLabel(key, tagText, sx, sy, tagCol, fade * 0.90f);
                 }
             }
@@ -5974,29 +5962,83 @@ public class TsfcWarroomRenderer {
                 GL11.glVertex2f(wxB * scale + offsetX, wyB * scale + offsetY);
             }
 
-            private static final int MAX_C2_CARDS = 40;
-            private static final float[] SCRATCH_C2_CARD_X0 = new float[MAX_C2_CARDS];
-            private static final float[] SCRATCH_C2_CARD_Y0 = new float[MAX_C2_CARDS];
-            private static final float[] SCRATCH_C2_CARD_X1 = new float[MAX_C2_CARDS];
-            private static final float[] SCRATCH_C2_CARD_Y1 = new float[MAX_C2_CARDS];
-            private static int scratchC2CardCount = 0;
+            private static final CardLayout CARDS = new CardLayout();
 
-            private static void resetC2CardDeconfliction(
-                    BattleGroupState group, float scale, float offsetX, float offsetY) {
-                scratchC2CardCount = 0;
-                if (group == null) return;
-                // Reserve screen-space keep-out boxes around each friendly division's callsign + subtitle stack
-                // so C2 Situation Cards never cover division names!
-                for (int i = 0, n = group.divisions.size(); i < n && scratchC2CardCount < MAX_C2_CARDS; i++) {
+            /** C2-INV-39. One bounded screen-space layout for both fleets. All coordinates are pixels. */
+            public static final class CardLayout {
+                private static final int LIMIT = 128;
+                private final float[] left = new float[LIMIT], right = new float[LIMIT];
+                private final float[] bottom = new float[LIMIT], top = new float[LIMIT];
+                private final Vector2f result = new Vector2f();
+                private float maxX, maxY;
+                private int count;
+
+                public void reset(float width, float height) {
+                    count = 0;
+                    maxX = width - 58f;
+                    maxY = height - 82f;
+                }
+
+                public void reserve(float x0, float y0, float x1, float y1) {
+                    if (count == LIMIT || x1 < 6 || y1 < 8 || x0 > maxX + 6 || y0 > maxY + 6) return;
+                    // Keep obstacles sorted by bottom edge so each vertical gap search is linear.
+                    int i = count++;
+                    while (i > 0 && bottom[i-1] > y0) {
+                        left[i] = left[i-1]; right[i] = right[i-1];
+                        bottom[i] = bottom[i-1]; top[i] = top[i-1];
+                        i--;
+                    }
+                    left[i] = x0; right[i] = x1; bottom[i] = y0; top[i] = y1;
+                }
+
+                private boolean fits(float x0, float y0, float x1, float y1) {
+                    if (count == LIMIT || x0 < 12 || y0 < 14 || x1 > maxX || y1 > maxY) return false;
+                    for (int i = 0; i < count; i++) {
+                        if (x1 > left[i]-3 && x0 < right[i]+3 && y1 > bottom[i]-3 && y0 < top[i]+3) return false;
+                    }
+                    return true;
+                }
+
+                /** Returns the lower-left corner, valid until the next call. Null if even a displaced card cannot fit. */
+                public Vector2f place(float cx, float cy, float w, float h) {
+                    if (count == LIMIT || w > maxX-12 || h > maxY-14) return null;
+                    float wantX = Math.max(12, Math.min(maxX-w, Math.round(cx-w*0.5f)));
+                    float wantY = Math.max(14, Math.min(maxY-h, Math.round(cy-h*0.5f)));
+                    float best = Float.MAX_VALUE;
+                    // A closest free rectangle is either on the requested column or flush with an obstacle.
+                    for (int k = -1; k < 2*count && best > 0; k++) {
+                        float x = k < 0 ? wantX : (k%2 == 0 ? (float)Math.floor(left[k/2]-w-6)
+                                : (float)Math.ceil(right[k/2]+6));
+                        float dx = x-wantX;
+                        if (x < 12 || x+w > maxX || dx*dx >= best) continue;
+                        float low = 14;
+                        for (int i = 0; i <= count && low+h <= maxY; i++) {
+                            if (i < count && (x+w <= left[i]-6 || x >= right[i]+6)) continue;
+                            float high = i == count ? maxY-h : (float)Math.floor(bottom[i]-h-5);
+                            if (high >= low) {
+                                float y = Math.max(low, Math.min(wantY, high));
+                                float dy = y-wantY;
+                                float score = dx*dx + dy*dy;
+                                if (score < best) { best = score; result.set(x,y); }
+                                if (y >= wantY) break;
+                            }
+                            if (i < count) low = Math.max(low, (float)Math.ceil(top[i]+5));
+                        }
+                    }
+                    if (best == Float.MAX_VALUE) return null;
+                    reserve(result.x, result.y, result.x+w, result.y+h);
+                    return result;
+                }
+            }
+
+            private static void reserveCallsigns(BattleGroupState group, float scale, float offsetX, float offsetY) {
+                if (group == null || !isDivisionTextVisible()) return;
+                for (int i = 0; i < group.divisions.size(); i++) {
                     DivisionState d = group.divisions.get(i);
                     if (d == null || !d.isCombatEffective() || d.centroid == null) continue;
                     float sx = d.centroid.x * scale + offsetX;
                     float sy = d.centroid.y * scale + offsetY;
-                    SCRATCH_C2_CARD_X0[scratchC2CardCount] = sx - 86f;
-                    SCRATCH_C2_CARD_Y0[scratchC2CardCount] = sy - 26f;
-                    SCRATCH_C2_CARD_X1[scratchC2CardCount] = sx + 86f;
-                    SCRATCH_C2_CARD_Y1[scratchC2CardCount] = sy + 24f;
-                    scratchC2CardCount++;
+                    CARDS.reserve(sx-86, sy-26, sx+86, sy+24);
                 }
             }
 
@@ -6088,7 +6130,7 @@ public class TsfcWarroomRenderer {
                 }
                 String forceStatus = describeWolfpackCellForceStatus(group, cellIdx);
                 if ("FIRE INFERIORITY".equals(forceStatus) && hasAvailableReinforcementReserve(group, null, now)) {
-                    return isLure ? "Kiting enemy - OTC ready to reinforce" : "OTC intends to reinforce";
+                    return isLure ? "Giving ground - support available" : "Support available";
                 }
                 boolean autonomousStyle = group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION
                         || group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY;
@@ -6178,161 +6220,81 @@ public class TsfcWarroomRenderer {
                 }
             }
 
-            /**
-             * Evaluates two-horizon force balance for an active 1..K Contested Engagement Zone:
-             *  - Immediate Fire Balance (TTA <= 3.5s) weighted with 15-second closing reinforcements so friendly cruisers
-             *    40 seconds away NEVER create false "FIRE SUPERIORITY" over an outgunned vanguard!
-             */
+            /** C2-INV-39: the perimeter and header describe current fire, never projected relief. */
             public static String describeEngagementZoneForceStatus(DivisionModel.OtcEngagementZone ez) {
                 if (ez == null || !ez.active) return "UNCONTESTED";
-                if (ez.engagedFriendlyTsfNow < 1.5f
-                        && (ez.inboundFriendlyTsf15s >= 2.5f || ez.mainBodyArrivalEtaSec > 0f)) {
-                    return "CLOSING";
-                }
-                if (ez.engagedFriendlyTsfNow < 2.0f && ez.inboundFriendlyTsf15s >= 4.0f) {
-                    return "CLOSING";
-                }
-                // Weight immediate guns bearing now (65%) + 15s inbound horizon (35%), and never mask severe immediate
-                // vanguard overmatch (< 0.65x right now) as parity/superiority!
-                float immSup = ez.engagedFriendlyTsfNow;
-                float immDem = Math.max(4f, ez.engagedHostileTsfNow);
-                if (immSup / immDem < 0.65f && ez.inboundFriendlyTsf15s < immDem * 0.55f) {
-                    return "FIRE INFERIORITY";
-                }
-                float effSup = ez.engagedFriendlyTsfNow + ez.inboundFriendlyTsf15s * 0.75f;
-                float effDem = Math.max(4f, ez.engagedHostileTsfNow + ez.inboundHostileTsf15s * 0.75f);
-                return classifyForceBalanceLabel(effSup, effDem);
+                if ((ez.engagedFriendlyTsfNow < 2f && (ez.inboundFriendlyTsf15s >= 2.5f || ez.mainBodyArrivalEtaSec > 0f))
+                        || (ez.engagedHostileTsfNow < 6f && ez.inboundHostileTsf15s >= 6f)) return "CLOSING";
+                return classifyForceBalanceLabel(ez.engagedFriendlyTsfNow, ez.engagedHostileTsfNow);
             }
 
-            /**
-             * Plain Subject-Verb-Object military situation report for a 1..K Contested Engagement Zone.
-             */
+            private static String shortBalance(String status) {
+                return switch (status) {
+                    case "FIRE INFERIORITY" -> "Outgunned";
+                    case "FIRE SUPERIORITY" -> "Advantage";
+                    case "FIRE PARITY" -> "Even";
+                    case "CLOSING" -> "Closing";
+                    default -> "Uncontested";
+                };
+            }
+
             public static String describeEngagementZoneOtcAction(
                     DivisionModel.OtcEngagementZone ez, int ezIdx, BattleGroupState group, float now) {
-                if (ez == null || group == null) return "";
+                if (ez == null || !ez.active || group == null) return "";
                 String status = describeEngagementZoneForceStatus(ez);
-                boolean autonomousStyle = group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION
-                        || group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+                String action = engagementAction(ez, ezIdx, group, now, status);
+                if (ez.inboundFriendlyTsf15s <= 0f && ez.inboundHostileTsf15s <= 0f) return action;
+                float friendly = ez.engagedFriendlyTsfNow + ez.inboundFriendlyTsf15s;
+                float hostile = ez.engagedHostileTsfNow + ez.inboundHostileTsf15s;
+                if (friendly < 2f || hostile < 6f) return action;
+                String forecast = classifyForceBalanceLabel(friendly, hostile);
+                if (forecast.equals(status)) return action;
+                return "15s: " + shortBalance(forecast) + "  |  " + action;
+            }
 
-                DivisionState reinforcingDiv = null;
-                boolean tradingSpaceHere = false;
-                boolean flankingHere = false;
-                boolean vetoHere = false;
-                boolean ourRefusedScreenHere = false;
-                boolean ourObliqueMainAttackHere = false;
-                for (int i = 0, n = group.divisions.size(); i < n; i++) {
+            private static String engagementAction(DivisionModel.OtcEngagementZone ez, int ezIdx,
+                    BattleGroupState group, float now, String status) {
+                DivisionState relief = null;
+                boolean withdrawing = false, flanking = false, veto = false, screening = false, massing = false;
+                for (int i = 0; i < group.divisions.size(); i++) {
                     DivisionState d = group.divisions.get(i);
-                    if (d == null || !d.isCombatEffective()) continue;
-                    boolean inEz = (d.activeEngagementZoneIndex == ezIdx);
-                    if (d.otcOrder != null && d.otcOrder.isActive(now)) {
-                        if (d.otcOrder.type == DivisionModel.OtcOrderType.REINFORCE && d.otcOrder.targetFriendly != null) {
-                            if (d.otcOrder.targetFriendly.activeEngagementZoneIndex == ezIdx) {
-                                reinforcingDiv = d;
-                            }
-                        }
-                        if (inEz && d.otcOrder.type == DivisionModel.OtcOrderType.TACTICAL_RETREAT) {
-                            tradingSpaceHere = true;
-                        }
-                        if (inEz && d.otcOrder.type == DivisionModel.OtcOrderType.FLANK) {
-                            flankingHere = true;
-                        }
+                    if (d == null || !d.isAbleCombatEffective()) continue;
+                    boolean here = d.activeEngagementZoneIndex == ezIdx;
+                    DivisionModel.OtcOrder order = d.otcOrder;
+                    if (order != null && order.isActive(now) && !d.isUnderAnyPlayerCommandOrder()) {
+                        if (order.type == DivisionModel.OtcOrderType.REINFORCE && order.targetFriendly != null
+                                && order.targetFriendly.activeEngagementZoneIndex == ezIdx
+                                && order.targetFriendly.isAbleCombatEffective()) relief = d;
+                        if (order.type == DivisionModel.OtcOrderType.FLANK
+                                && group.engagementForContact(order.targetEnemy) == ez) flanking = true;
+                        if (here && order.type == DivisionModel.OtcOrderType.TACTICAL_RETREAT) withdrawing = true;
                     }
-                    if (inEz) {
-                        if (d.currentIntent == DivisionModel.DivisionIntentType.TRADE_SPACE_FOR_TIME
-                                || d.currentIntent == DivisionModel.DivisionIntentType.FEIGNED_RETREAT) {
-                            tradingSpaceHere = true;
-                        }
-                        if (d.activeNegationVetoTag != null) vetoHere = true;
-                        if (d.isRefusedWingScreen) ourRefusedScreenHere = true;
-                        if (d.isCrushedWingStrike) ourObliqueMainAttackHere = true;
-                    }
+                    if (!here) continue;
+                    withdrawing |= d.currentIntent == DivisionModel.DivisionIntentType.TRADE_SPACE_FOR_TIME
+                            || d.currentIntent == DivisionModel.DivisionIntentType.FEIGNED_RETREAT;
+                    veto |= d.activeNegationVetoTag != null;
+                    screening |= d.isRefusedWingScreen;
+                    massing |= d.isCrushedWingStrike;
                 }
-
-                if (vetoHere) {
-                    return "Fleet Command pulling our exposed division back from crossfire";
+                if (relief != null) return relief.displayName + " reinforcing";
+                if (veto) return "OTC veto: avoiding crossfire";
+                if (withdrawing) return ez.vanguardOutgunnedTrap ? "Vanguard falling back" : "Our line is giving ground";
+                if ((ez.vanguardOutgunnedTrap || "CLOSING".equals(status) || "FIRE INFERIORITY".equals(status))
+                        && ez.inboundMainBodyDivision != null && ez.mainBodyArrivalEtaSec > 3f) {
+                    return ez.inboundMainBodyDivision.displayName + " closing ~" + Math.round(ez.mainBodyArrivalEtaSec) + "s";
                 }
-                if (reinforcingDiv != null) {
-                    return "Fleet Command sending " + reinforcingDiv.displayName + " to reinforce";
-                }
-                if (ez.vanguardOutgunnedTrap) {
-                    if (ez.inboundMainBodyDivision != null && ez.mainBodyArrivalEtaSec > 3f) {
-                        return String.format(Locale.ROOT,
-                                "Our vanguard outgunned; falling back toward %s (~%.0fs away)",
-                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec);
-                    }
-                    return "Our vanguard outgunned; giving ground to buy time";
-                }
-                if ("FIRE INFERIORITY".equals(status)) {
-                    if (ez.inboundFriendlyTsf15s >= ez.engagedHostileTsfNow * 0.35f
-                            && ez.inboundMainBodyDivision != null && ez.mainBodyArrivalEtaSec > 3f) {
-                        return String.format(Locale.ROOT,
-                                "Our forces outgunned now; %s arriving in ~%.0fs",
-                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec);
-                    }
-                    if (hasAvailableReinforcementReserve(group, null, now)) {
-                        return "Our forces outgunned; Fleet Command preparing reinforcements";
-                    }
-                    if (ourRefusedScreenHere) {
-                        return "Our refused wing screening superior enemy at max gun range";
-                    }
-                    if (tradingSpaceHere) {
-                        return autonomousStyle
-                                ? "Our outnumbered divisions kiting enemy to buy time"
-                                : "Fleet Command ordering our divisions to give ground";
-                    }
-                    return (group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY)
-                            ? "Our divisions outnumbered; focusing fire on lead enemy"
-                            : "Our divisions outgunned; holding enemy at standoff range";
-                }
-                if ("CLOSING".equals(status)) {
-                    if (ez.inboundFriendlyTsf15s < 2.5f
-                            && ez.inboundMainBodyDivision != null
-                            && ez.mainBodyArrivalEtaSec > 3f) {
-                        return String.format(Locale.ROOT,
-                                "%s closing onto enemy contact (~%.0fs)",
-                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec);
-                    }
-                    return autonomousStyle
-                            ? "Our divisions closing into weapon range of enemy contact"
-                            : "Fleet Command closing our divisions onto enemy contact";
-                }
-                if (ourRefusedScreenHere) {
-                    return "Fleet Command holding our wing back at gun range to screen";
-                }
-                if (ourObliqueMainAttackHere) {
-                    return "Fleet Command massing our main attack against enemy wing";
-                }
+                if (ez.vanguardOutgunnedTrap) return "Vanguard exposed";
+                if (screening) return "Our wing is screening";
+                if (massing) return "Our strike group is massing";
+                if (flanking) return "Our divisions are flanking";
+                if ("CLOSING".equals(status)) return "Forces closing to range";
                 if (ez.exposedEnemyFlankSide != 0 && ez.exposedFlankScore >= 18f) {
-                    String eSide = (ez.exposedEnemyFlankSide < 0) ? "port" : "starboard";
-                    if (flankingHere) {
-                        return autonomousStyle
-                                ? ("Our divisions enveloping enemy's exposed " + eSide + " flank")
-                                : ("Fleet Command enveloping enemy's exposed " + eSide + " flank");
-                    }
-                    return "Enemy's " + eSide + " flank exposed to envelopment";
+                    return ez.exposedEnemyFlankSide < 0 ? "Enemy port flank exposed" : "Enemy starboard flank exposed";
                 }
-                if (flankingHere) {
-                    return autonomousStyle
-                            ? "Our divisions working around enemy flank"
-                            : "Fleet Command enveloping enemy flank";
-                }
-                if (group.currentPhase == DivisionModel.BattlePhase.GENERAL_CHASE) {
-                    return "Fleet Command pressing general chase against broken enemy";
-                }
-                if (tradingSpaceHere) {
-                    return "Our divisions giving ground while keeping guns bearing";
-                }
-                if (group.authority == PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
-                    return "Fleet Command coordinating focus fire across our divisions";
-                }
-                if (group.authority == PermanentDivisionManager.OtcAuthority.COMMAND_BY_NEGATION) {
-                    return "FORTUNE".equals(status) || "FIRE SUPERIORITY".equals(status)
-                            ? "Our divisions pressing fire superiority on own initiative"
-                            : "Our divisions trading fire on own initiative";
-                }
-                return "FIRE SUPERIORITY".equals(status)
-                        ? "Fleet Command pressing our fire superiority to break enemy"
-                        : "Fleet Command fixing enemy line in mutual gun duel";
+                if ("FIRE INFERIORITY".equals(status)) return "No relief ordered";
+                if (group.currentPhase == DivisionModel.BattlePhase.GENERAL_CHASE) return "Fleet in general chase";
+                if (ez.leadFriendlyDivision != null) return ez.leadFriendlyDivision.displayName + " engaged";
+                return "Friendly forces engaged";
             }
 
             public static String describeBattleZoneOtcAction(
@@ -6505,7 +6467,7 @@ public class TsfcWarroomRenderer {
                                 z.earliestReinforceEtaSec);
                     }
                     if (hasAvailableReinforcementReserve(group, z.type, now)) {
-                        return "OTC intends to reinforce";
+                        return "Support available";
                     }
                     if (tradingSpace) {
                         return "Our divisions giving ground to buy time";
@@ -6583,9 +6545,7 @@ public class TsfcWarroomRenderer {
                     for (int ei = 0; ei < group.activeEngagementZoneCount; ei++) {
                         DivisionModel.OtcEngagementZone ez = group.engagementZones[ei];
                         if (ez == null || !ez.active) continue;
-                        if (breakwaterCardActive && group.activeEngagementZoneCount == 1 && "CENTER LINE".equals(ez.zoneTitle)) {
-                            continue;
-                        }
+                        // A carrier screen reports posture; never suppress a live clash behind it.
                         String forceStatus = describeEngagementZoneForceStatus(ez);
                         String actionLine = describeEngagementZoneOtcAction(ez, ei, group, now);
                         boolean hasExposedFlank = ez.exposedFlankScore >= 18f && !"FIRE INFERIORITY".equals(forceStatus);
@@ -6599,8 +6559,8 @@ public class TsfcWarroomRenderer {
                         float wy = ez.center.y + ay * offR * dirSign + py * latPush;
 
                         drawC2SituationCard(
-                                pfx + "ez_" + ez.persistentId,
-                                sideTag + ez.zoneTitle + " - " + forceStatus,
+                                pfx + "ez_" + ei,
+                                sideTag + ez.zoneTitle + " - " + shortBalance(forceStatus).toUpperCase(Locale.ROOT),
                                 actionLine,
                                 wx * scale + offsetX, wy * scale + offsetY,
                                 ez.center.x * scale + offsetX, ez.center.y * scale + offsetY,
@@ -6730,45 +6690,11 @@ public class TsfcWarroomRenderer {
                 float cardW = Math.round(contentW + padLeft + padRight);
                 float cardH = Math.round(hh + (subLbl != null ? (sh + lineGap) : 0f) + padV * 2f);
 
-                float cx = desiredSx;
-                float cy = desiredSy;
-                for (int pass = 0; pass < 4; pass++) {
-                    for (int i = 0; i < scratchC2CardCount; i++) {
-                        float ox0 = SCRATCH_C2_CARD_X0[i] - 5f;
-                        float oy0 = SCRATCH_C2_CARD_Y0[i] - 4f;
-                        float ox1 = SCRATCH_C2_CARD_X1[i] + 5f;
-                        float oy1 = SCRATCH_C2_CARD_Y1[i] + 4f;
-                        float x0 = cx - cardW * 0.5f;
-                        float y0 = cy - cardH * 0.5f;
-                        float x1 = cx + cardW * 0.5f;
-                        float y1 = cy + cardH * 0.5f;
-                        if (x1 > ox0 && x0 < ox1 && y1 > oy0 && y0 < oy1) {
-                            float oMidY = 0.5f * (oy0 + oy1);
-                            float pushY = (cy >= oMidY) ? (oy1 - y0 + 2f) : -(y1 - oy0 + 2f);
-                            cy += pushY;
-                        }
-                    }
-                }
-                if (Global.getSettings() != null) {
-                    float scrW = Global.getSettings().getScreenWidth();
-                    float scrH = Global.getSettings().getScreenHeight();
-                    if (scrW > 300f && scrH > 300f) {
-                        cx = Math.max(cardW * 0.5f + 12f, Math.min(scrW - cardW * 0.5f - 58f, cx));
-                        cy = Math.max(cardH * 0.5f + 14f, Math.min(scrH - cardH * 0.5f - 82f, cy));
-                    }
-                }
-                float x0 = Math.round(cx - cardW * 0.5f);
-                float y0 = Math.round(cy - cardH * 0.5f);
-                float x1 = x0 + cardW;
-                float y1 = y0 + cardH;
-
-                if (scratchC2CardCount < MAX_C2_CARDS) {
-                    SCRATCH_C2_CARD_X0[scratchC2CardCount] = x0;
-                    SCRATCH_C2_CARD_Y0[scratchC2CardCount] = y0;
-                    SCRATCH_C2_CARD_X1[scratchC2CardCount] = x1;
-                    SCRATCH_C2_CARD_Y1[scratchC2CardCount] = y1;
-                    scratchC2CardCount++;
-                }
+                Vector2f corner = CARDS.place(desiredSx, desiredSy, cardW, cardH);
+                if (corner == null) return;
+                float x0 = corner.x, y0 = corner.y;
+                float x1 = x0 + cardW, y1 = y0 + cardH;
+                float cy = y0 + cardH * 0.5f;
 
                 float ar = accentColor.getRed() / 255f;
                 float ag = accentColor.getGreen() / 255f;
@@ -6785,7 +6711,7 @@ public class TsfcWarroomRenderer {
                 float ldx = anchorSx - nearX;
                 float ldy = anchorSy - nearY;
                 float lDist = (float) Math.sqrt(ldx * ldx + ldy * ldy);
-                if (lDist > 8f && lDist < 280f) {
+                if (lDist > 8f && anchorSx >= 0 && anchorSy >= 0 && anchorSx <= CARDS.maxX + 58 && anchorSy <= CARDS.maxY + 82) {
                     GL11.glLineWidth(1.25f);
                     GL11.glColor4f(ar, ag, ab, 0.52f * alpha);
                     GL11.glBegin(GL11.GL_LINES);

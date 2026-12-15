@@ -240,7 +240,12 @@ public class OtcBattlePlanner {
                 recallUnengagedStrayLineDivision(engine, myGroup, enemyGroup, minorEndangeredDiv, active, now, expires, tasked);
             }
         } else {
-            myGroup.reinforcingDivision = null;
+            // C2-INV-39: retain a live responder through selection, not past a failed replan.
+            DivisionState incumbent = myGroup.reinforcingDivision;
+            if (incumbent != null && (!active.contains(incumbent) || tasked.contains(incumbent)
+                    || !incumbent.otcOrder.isActive(now) || incumbent.otcOrder.type != OtcOrderType.REINFORCE)) {
+                myGroup.reinforcingDivision = null;
+            }
             if (reservePlay
                     && !fullAssault
                     && myGroup.engagedDivisionCount >= 1) {
@@ -248,6 +253,8 @@ public class OtcBattlePlanner {
                 // time-horizon Battle Zone) remains in Fire Inferiority (< 0.75x) even over the 15-second arrival horizon,
                 // dispatch a nearby unengaged/rear-lee division before the clash collapses into a crisis!
                 DivisionState sectorInferiorityDiv = null;
+                DivisionState responder = null;
+                float maxDist = getEffectiveCloseReinforceMaxDist(engine);
                 float bestSectorNeed = 0f;
                 for (DivisionState cand : active) {
                     if (cand == null || !cand.isAbleCombatEffective() || cand.effectiveEngagementLevel < 0.25f) continue;
@@ -280,16 +287,26 @@ public class OtcBattlePlanner {
                     float zRatio = zSup / Math.max(1f, zDem);
                     if (zRatio < 0.75f && (cand.avgFluxLevel >= 0.42f || cand.localForceRatio < 0.74f)) {
                         float need = (zDem - zSup) * (1.0f + cand.avgFluxLevel);
+                        boolean renewing = myGroup.reinforcingDivision != null
+                                && incumbent.otcOrder.targetFriendly == cand
+                                && now - myGroup.lastReinforceSwitchTime < 15f;
+                        if (need <= bestSectorNeed && !renewing) continue;
+                        DivisionState available = selectReinforcement(engine, myGroup, cand, maxDist,
+                                false, active, now, tasked);
+                        if (available == null) continue;
+                        if (renewing && available == incumbent) {
+                            responder = incumbent;
+                            sectorInferiorityDiv = cand;
+                            break;
+                        }
                         if (need > bestSectorNeed) {
                             bestSectorNeed = need;
                             sectorInferiorityDiv = cand;
+                            responder = available;
                         }
                     }
                 }
-                if (sectorInferiorityDiv != null) {
-                    assignReinforcement(engine, myGroup, sectorInferiorityDiv,
-                            getEffectiveCloseReinforceMaxDist(engine), false, active, now, expires, tasked);
-                }
+                commitReinforcement(engine, myGroup, sectorInferiorityDiv, responder, false, now, expires, tasked);
                 if (myGroup.reinforcingDivision == null && myGroup.otcEngagedMassFraction < 0.45f) {
                     DivisionState engagedPressuredAnchor = null;
                     float bestAnchorFp = -1f;
@@ -307,6 +324,8 @@ public class OtcBattlePlanner {
                         recallUnengagedStrayLineDivision(engine, myGroup, enemyGroup, engagedPressuredAnchor, active, now, expires, tasked);
                     }
                 }
+            } else {
+                myGroup.reinforcingDivision = null;
             }
         }
 
@@ -1957,6 +1976,15 @@ public class OtcBattlePlanner {
                 && (now - myGroup.lastReinforceSwitchTime) < 15.0f) {
             crisis = existingReinf.otcOrder.targetFriendly;
         }
+        DivisionState best = selectReinforcement(engine, myGroup, crisis, maxDist, majorCrisis, active, now, tasked);
+        commitReinforcement(engine, myGroup, crisis, best, majorCrisis, now, expires, tasked);
+    }
+
+    // Ranking must not issue an order or change the previous assignment while other clashes compete.
+    private static DivisionState selectReinforcement(CombatEngineAPI engine, BattleGroupState myGroup,
+            DivisionState crisis, float maxDist, boolean majorCrisis, List<DivisionState> active,
+            float now, Set<DivisionState> tasked) {
+        if (crisis.localForceRatio >= 0.85f) return null;
         boolean crisisIsLightFrigate = crisis.archetype != null && crisis.archetype.isFrigateArchetype();
         float minorIgnoreFpCap = Math.max(18f, myGroup.totalFriendlyStrength * 0.10f);
         if (!majorCrisis
@@ -1964,7 +1992,7 @@ public class OtcBattlePlanner {
                 && crisis.avgHullLevel >= 0.72f
                 && crisis.avgFluxLevel < 0.58f
                 && !crisis.hasShipNeedingHelp) {
-            return;
+            return null;
         }
 
         boolean linePlay = myGroup.isPlayEnabled(OtcPlay.LINE_AND_FIRE_DISTRIBUTION);
@@ -2061,6 +2089,12 @@ public class OtcBattlePlanner {
             }
         }
 
+        return best;
+    }
+
+    private static void commitReinforcement(CombatEngineAPI engine, BattleGroupState myGroup,
+            DivisionState crisis, DivisionState best, boolean majorCrisis, float now, float expires,
+            Set<DivisionState> tasked) {
         DivisionState previousReinforcement = myGroup.reinforcingDivision;
         myGroup.reinforcingDivision = best;
         if (best == null) {
@@ -3434,6 +3468,9 @@ public class OtcBattlePlanner {
             boolean starboardPinchedByWall = (starboardClearance < 1050f * rScale && portClearance > starboardClearance + 450f * rScale)
                     || (stbdGateDanger >= 0.28f && stbdGateDanger > portGateDanger + 0.16f);
 
+            DivisionModel.OtcEngagementZone clash = myGroup.engagementForContact(target);
+            float ezExposedSide = clash != null && clash.exposedFlankScore >= 18f
+                    ? -clash.exposedEnemyFlankSide : 0f;
             int portAssignedOrdinal = 0;
             int stbdAssignedOrdinal = 0;
             for (DivisionState d : flankers) {
@@ -3466,24 +3503,7 @@ public class OtcBattlePlanner {
                     // Spec 01 C2-INV-22: If this clash's active Engagement Zone exposes a weak enemy flank
                     // (exposedFlankScore >= 18f), prefer exploiting that exposed wing before falling back to
                     // established lateral offset or consented wing side.
-                    float ezExposedSide = 0f;
-                    if (myGroup.engagementZones != null && target.activeEngagementZoneIndex >= 0
-                            && target.activeEngagementZoneIndex < myGroup.engagementZones.length) {
-                        DivisionModel.OtcEngagementZone tez = myGroup.engagementZones[target.activeEngagementZoneIndex];
-                        if (tez != null && tez.active && tez.exposedEnemyFlankSide != 0 && tez.exposedFlankScore >= 18f) {
-                            ezExposedSide = (tez.exposedEnemyFlankSide < 0) ? 1f : -1f;
-                        }
-                    } else if (myGroup.engagementZones != null && tPos != null) {
-                        for (int ezi = 0; ezi < myGroup.engagementZones.length; ezi++) {
-                            DivisionModel.OtcEngagementZone tez = myGroup.engagementZones[ezi];
-                            if (tez == null || !tez.active || tez.exposedEnemyFlankSide == 0 || tez.exposedFlankScore < 18f) continue;
-                            if (tez.primaryEnemyDivision == target
-                                    || DivisionUiWidgets.distance(tPos, tez.center) <= Math.max(950f * rScale, tez.radius)) {
-                                ezExposedSide = (tez.exposedEnemyFlankSide < 0) ? 1f : -1f;
-                                break;
-                            }
-                        }
-                    }
+                    // Zone sides use negative port; FLANK orders use positive port.
                     if (ezExposedSide != 0f) {
                         side = ezExposedSide;
                         if (side > 0f) right++;

@@ -1469,6 +1469,24 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         BattleGroupState myGroup = resolveFriendlyBattleGroup(ship);
         if (myGroup != null && OtcAI.isPursuitBattle(engine, myGroup)) return false;
 
+        // C2-INV-40: the formation controller runs after vanilla steering and can cancel its
+        // approach thrust before either side reaches gun range. Keep the slot and facing hint,
+        // but leave the helm to the ship AI once Convergence has a visible surface target.
+        // A live shared lane still needs coordinated thrust. A solo offset or an old
+        // consent lock after the formation has dissolved does not establish a lane.
+        boolean sharedLane = div.hasFleetFormationOffset && myGroup != null
+                && myGroup.grandFormationConsentLocked && myGroup.otcCommandedDivisionCount > 1;
+        if (div.useConvergence && !sharedLane && div.currentIntent != DivisionIntentType.CLOSE_UP
+                && div.currentIntent != DivisionIntentType.HOLD_IN_RESERVE
+                && div.currentIntent != DivisionIntentType.MARSHAL_FOR_STRIKE) {
+            Object directed = flags.getCustom(AIFlags.MANEUVER_TARGET);
+            ShipAPI contact = directed instanceof ShipAPI ? (ShipAPI) directed : ship.getShipTarget();
+            if (contact != null && contact.getOwner() == 1 - div.side && !contact.isFighter()
+                    && OtcAI.isShipVisibleToSide(engine, div.side, contact)) {
+                return false;
+            }
+        }
+
         // Only take formation-strafing conn while out of live direct-fire combat!
         ShipAPI focusHint = (div.targetEnemyDivision != null) ? div.targetEnemyDivision.flagship : null;
         if (CombatPhysicsProfile.evaluateLiveDirectFireThreat(engine, ship, focusHint, CAPTAIN_THREAT_SCRATCH)) {

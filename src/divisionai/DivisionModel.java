@@ -509,6 +509,14 @@ public class DivisionModel {
         public DivisionState inboundMainBodyDivision = null;
         public DivisionState leadFriendlyDivision = null;
         public DivisionState primaryEnemyDivision = null;
+        // C2-INV-39: membership travels with the zone when clusters are sorted/compacted.
+        static final int MAX_CONTACTS = 32;
+        private final DivisionState[] contacts = new DivisionState[MAX_CONTACTS];
+        private int contactCount;
+
+        void addContact(DivisionState contact) {
+            contacts[contactCount++] = contact;
+        }
         public int engagedFriendlyDivCount = 0;
         public int engagedEnemyDivCount = 0;
 
@@ -543,6 +551,7 @@ public class DivisionModel {
             inboundMainBodyDivision = null;
             leadFriendlyDivision = null;
             primaryEnemyDivision = null;
+            while (contactCount > 0) contacts[--contactCount] = null;
             engagedFriendlyDivCount = 0;
             engagedEnemyDivCount = 0;
             vanguardOutgunnedTrap = false;
@@ -1869,6 +1878,20 @@ public class DivisionModel {
         public final OtcTsfcBattleZoneField battleZoneField = new OtcTsfcBattleZoneField();
         public final OtcEngagementZone[] engagementZones = new OtcEngagementZone[OtcEngagementZone.MAX_ZONES];
         public int activeEngagementZoneCount = 0;
+
+        /** Only this OTC's visible contacts belong to its port-to-starboard zone numbering. */
+        public OtcEngagementZone engagementForContact(DivisionState contact) {
+            if (contact == null) return null;
+            for (int i = 0; i < activeEngagementZoneCount; i++) {
+                OtcEngagementZone zone = engagementZones[i];
+                if (!zone.active) continue;
+                for (int k = 0; k < zone.contactCount; k++) {
+                    if (zone.contacts[k] == contact) return zone;
+                }
+            }
+            return null;
+        }
+
         public int nextEngagementZonePersistentId = 1;
         public BattleGroupState coBelligerentAlliedGroup = null;
         public boolean mainBodyContactDeveloped = false;

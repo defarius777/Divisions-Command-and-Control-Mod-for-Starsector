@@ -99,9 +99,41 @@ public class UITestHarness {
         }
     }
 
+    public static void auditC2CardLayout(UIAuditResult res) {
+        boolean ok = true;
+        int placed = 0;
+        TsfcWarroomRenderer.CardLayout layout = new TsfcWarroomRenderer.CardLayout();
+        java.util.Random rng = new java.util.Random(3939L);
+        for (int width : new int[]{1024, 1280, 1920}) {
+            int height = width == 1024 ? 768 : width * 9 / 16;
+            for (int edge = 0; edge < 4; edge++) {
+                layout.reset(width, height);
+                float x = (edge & 1) == 0 ? 12f : width - 58f;
+                float y = (edge & 2) == 0 ? 14f : height - 82f;
+                java.util.List<float[]> rects = new java.util.ArrayList<>();
+                rects.add(new float[]{x-86, y-26, x+86, y+24});
+                layout.reserve(x-86, y-26, x+86, y+24);
+                // One shared pass: six player cards and six allied cards on the same edge.
+                for (int i = 0; i < 12; i++) {
+                    float w = 210f + rng.nextInt(125), h = 42f;
+                    org.lwjgl.util.vector.Vector2f at = layout.place(x, y, w, h);
+                    if (at == null) { ok = false; continue; }
+                    ok &= at.x >= 12 && at.x+w <= width-58 && at.y >= 14 && at.y+h <= height-82;
+                    for (float[] other : rects) {
+                        ok &= at.x+w <= other[0] || at.x >= other[2] || at.y+h <= other[1] || at.y >= other[3];
+                    }
+                    rects.add(new float[]{at.x, at.y, at.x+w, at.y+h});
+                    placed++;
+                }
+            }
+        }
+        res.record(ok, "C2 card placement: shared bounds and callsign clearance", "cards=" + placed);
+    }
+
     public static UIAuditResult runAllAuditsAndExportPreview(File previewHtmlOut) throws Exception {
         UIAuditResult res = new UIAuditResult();
 
+        auditC2CardLayout(res);
         auditDeploymentWindowGeometry(res);
         auditFleetDoctrineWindowAndOtcLayout(res);
         auditV067FeaturesAndQAPass(res);
