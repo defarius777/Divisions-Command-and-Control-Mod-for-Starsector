@@ -5152,6 +5152,14 @@ public class DivisionAITestSuite {
             own.detailedCombatModel = true;
             own.facing = side == 0 ? 90f : 270f;
             BattleGroupState ownGroup = side == 0 ? blue : red;
+            DivisionState peer = new DivisionState("peer", side, 2, DivisionArchetype.CRUISER_DIVISION,
+                    "Neighbor", new CommanderProfile(null, "steady"));
+            ownGroup.divisions.add(peer);
+            arena.addShip(peer, "peer41_"+side, "Neighbor", "eagle", HullSize.CRUISER,
+                    900f, 0f, 75f, 800f, 0, 0);
+            peer.centroid.set(900f, 0f);
+            peer.hasFleetFormationOffset = true;
+            div.spaceDominatedRadius = peer.spaceDominatedRadius = 1000f;
             // Register the group context only; the test invokes the helm layer itself.
             divisionai.ShipCaptainAI.syncBattleContextAndInstall(null, blue, null, red);
             Vector2f slot = new Vector2f(200f*sign, 550f*sign);
@@ -5188,6 +5196,74 @@ public class DivisionAITestSuite {
                 boolean issued = !own.givenCommands.isEmpty() || !own.blockedCommands.isEmpty();
                 if (steered != expected || issued != expected || own.aiFlags.getCustom(AIFlags.CAMP_LOCATION) != slot
                         || own.aiFlags.getCustom(AIFlags.MANEUVER_TARGET) != targetBefore) errors.add(side + ":" + mode);
+            }
+            // Follow the same captain through a gap rather than testing unrelated snapshots.
+            ownGroup.grandFormationConsentLocked = true;
+            for (String step : new String[]{"formed", "brief", "thin", "apart", "rejoining", "formed",
+                    "withdrawn", "overridden", "reservePeer", "carrier", "strike", "detached"}) {
+                arena.elapsedTime += switch (step) {
+                    case "brief" -> 0.3f;
+                    case "thin", "rejoining" -> 1f;
+                    default -> 5f;
+                };
+                ownGroup.grandFormationConsentLocked = !step.equals("carrier");
+                div.hasFleetFormationOffset = !step.equals("strike");
+                div.currentIntent = step.equals("strike") ? DivisionIntentType.TOT_ALPHA_STRIKE : DivisionIntentType.FORM_LINE_AND_FIX;
+                peer.archetype = step.equals("carrier") ? DivisionArchetype.FLEET_CARRIER_DIVISION : DivisionArchetype.CRUISER_DIVISION;
+                peer.currentIntent = step.equals("withdrawn") ? DivisionIntentType.HAUL_OUT_TO_VENT : DivisionIntentType.FORM_LINE_AND_FIX;
+                peer.underDirectEnemyOrder = step.equals("overridden");
+                peer.directTargetEnemyShip = peer.underDirectEnemyOrder ? contact.proxy : null;
+                peer.isDesignatedReserve = step.equals("reservePeer");
+                peer.isUnableDivision = step.equals("detached");
+                peer.centroid.x = switch (step) {
+                    case "brief", "apart" -> 6200f;
+                    case "thin" -> 2500f;
+                    default -> 900f;
+                };
+                own.givenCommands.clear();
+                own.blockedCommands.clear();
+                own.aiFlags.setFlag(AIFlags.MANEUVER_TARGET, 1f, contact.proxy);
+                boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                boolean turns = own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.TURN_LEFT)
+                        || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.TURN_RIGHT);
+                boolean lateral = own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT)
+                        || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_RIGHT);
+                boolean thrust = own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE)
+                        || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.ACCELERATE);
+                boolean correct = switch (step) {
+                    case "formed", "brief", "carrier", "strike" -> steered && turns && lateral && thrust;
+                    case "thin", "rejoining" -> steered && !turns && lateral && !thrust;
+                    default -> !steered && own.blockedCommands.isEmpty() && own.givenCommands.isEmpty();
+                };
+                if (!correct) errors.add(side+":"+step);
+            }
+            // Hard command changes between 4 Hz geometry samples must take effect immediately.
+            peer.isUnableDivision = false;
+            div.hasFleetFormationOffset = true;
+            div.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            arena.elapsedTime += 5f;
+            if (!(Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags)) errors.add(side+":setup");
+            arena.elapsedTime += 0.02f;
+            arena.fullAssaultSide0 = arena.fullAssaultSide1 = true;
+            if ((Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags)) errors.add(side+":assault");
+            arena.fullAssaultSide0 = arena.fullAssaultSide1 = false;
+            for (int hz : new int[]{20, 60}) {
+                // A two-second separation should have the same midpoint and end at either rate.
+                peer.centroid.x = 900f;
+                float first = arena.elapsedTime + 5f;
+                arena.elapsedTime = first;
+                helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                peer.centroid.x = 6200f;
+                for (int frame = 1; frame <= hz*2; frame++) {
+                    arena.elapsedTime = first + frame / (float)hz;
+                    own.givenCommands.clear();
+                    own.blockedCommands.clear();
+                    boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                    if (frame == hz && (!steered || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE))) {
+                        errors.add(side+":midpoint@"+hz);
+                    }
+                    if (frame == hz*2 && steered) errors.add(side+":release@"+hz);
+                }
             }
         }
         divisionai.ShipCaptainAI.resetForNewBattle();

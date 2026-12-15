@@ -38,3 +38,5 @@
    - `VoidstrikeCoordinator` 60 Hz strike-craft gunnery MUST cache `CarrierBayComposition`, CAP reserve keys, and 5 Hz (`0.20s`) carrier contact/FoW target scans per carrier, and skip per-fighter $O(\text{ships})$ flak-avoidance scans on non-leader wingmen following an alive wing leader.
 
 - **C2-INV-39:** Keep engagement membership bounded by the existing visible-contact cap. C2 label placement uses shared preallocated screen-space scratch for one render pass, not a second tactical evaluation or an unbounded layout search. Cache label measurements by stable slot and text.
+
+- **C2-INV-41:** Use friendly core centroids and existing, physics-scaled coverage. Cache each division's local formation support across captains, at most four samples per simulated second during contact. No per-ship fleet scan, per-frame allocation or new persistent campaign state.

@@ -1433,6 +1433,50 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         return (fwdY >= 0f) ? 90f : 270f;
     }
 
+    // C2-INV-41. The OTC wing lock covers line divisions, not a carrier with just one
+    // escort division. Conversely, an assigned slot can outlive its supporting line.
+    private static float formationSupport(CombatEngineAPI engine, BattleGroupState group, DivisionState div) {
+        float now = engine.getTotalElapsedTime(false);
+        // Authority changes outrank even a fresh sample. Only geometry is rate-limited.
+        if (group == null || group.otcCommandedDivisionCount < 2 || div.isUnableDivision
+                || OtcAI.isDivisionUnderPlayerOverride(div) || OtcAI.isFullAssaultActive(engine, group)) {
+            div.formationSupportTime = now;
+            div.formationSupport = 0f;
+            return 0f;
+        }
+        float dt = now - div.formationSupportTime;
+        if (dt >= 0f && dt < 0.25f) return div.formationSupport;
+        div.formationSupportTime = now;
+        boolean carrier = div.archetype != null && div.archetype.isCarrierArchetype();
+        boolean strike = div.currentIntent == DivisionIntentType.TOT_ALPHA_STRIKE;
+        float reach = Math.max(div.standoffRange, div.spaceDominatedRadius);
+        float best = 0f;
+        boolean partner = false;
+        if (!div.hasFleetFormationOffset && !strike) return div.formationSupport = 0f;
+        for (int i = 0; i < group.divisions.size(); i++) {
+            DivisionState peer = group.divisions.get(i);
+            if (peer == null || peer == div || !peer.hasFleetFormationOffset || peer.archetype == null
+                    || peer.archetype == DivisionModel.DivisionArchetype.SERVICE_GROUP
+                    || (peer.isDesignatedReserve && !group.reserveCommitted)
+                    || (peer.currentIntent != null && peer.currentIntent.isWithdrawalOrBreakout())
+                    || !peer.isAbleCombatEffective() || OtcAI.isDivisionUnderPlayerOverride(peer)) continue;
+            boolean carrierPair = carrier != peer.archetype.isCarrierArchetype();
+            if (!group.grandFormationConsentLocked && !carrierPair) continue;
+            partner = true;
+            float coverage = Math.max(1f, reach + Math.max(peer.standoffRange, peer.spaceDominatedRadius));
+            float distance = DivisionUiWidgets.distance(div.centroid, peer.centroid);
+            // Full control while sustained coverage overlaps; zero at a half-span gap.
+            best = Math.max(best, 1f - 2f * Math.max(0f, distance - coverage) / coverage);
+            if (best >= 1f) break;
+        }
+        if (!partner) return div.formationSupport = 0f;
+        // Smooth a broken or reforming line over two combat seconds, not render frames.
+        // A first observation or a reset must not manufacture a startup delay.
+        float step = dt < 0f ? 1f : dt * 0.5f;
+        div.formationSupport += Math.max(-step, Math.min(step, best - div.formationSupport));
+        return div.formationSupport;
+    }
+
     /**
      * Spec 01 C2-INV-29: 60 Hz Out-of-Contact Formation Strafe-and-Bearing Conn.
      * While cruising in formation before direct-fire engagement, holds ship bows steadily toward the expected
@@ -1472,18 +1516,16 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // C2-INV-40: the formation controller runs after vanilla steering and can cancel its
         // approach thrust before either side reaches gun range. Keep the slot and facing hint,
         // but leave the helm to the ship AI once Convergence has a visible surface target.
-        // A live shared lane still needs coordinated thrust. A solo offset or an old
-        // consent lock after the formation has dissolved does not establish a lane.
-        boolean sharedLane = div.hasFleetFormationOffset && myGroup != null
-                && myGroup.grandFormationConsentLocked && myGroup.otcCommandedDivisionCount > 1;
-        if (div.useConvergence && !sharedLane && div.currentIntent != DivisionIntentType.CLOSE_UP
+        float support = 1f;
+        if (div.useConvergence && div.currentIntent != DivisionIntentType.CLOSE_UP
                 && div.currentIntent != DivisionIntentType.HOLD_IN_RESERVE
                 && div.currentIntent != DivisionIntentType.MARSHAL_FOR_STRIKE) {
             Object directed = flags.getCustom(AIFlags.MANEUVER_TARGET);
             ShipAPI contact = directed instanceof ShipAPI ? (ShipAPI) directed : ship.getShipTarget();
             if (contact != null && contact.getOwner() == 1 - div.side && !contact.isFighter()
                     && OtcAI.isShipVisibleToSide(engine, div.side, contact)) {
-                return false;
+                support = formationSupport(engine, myGroup, div);
+                if (support <= 0.15f) return false;
             }
         }
 
@@ -1524,24 +1566,28 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             }
         }
 
-        // 2. Rock-solid damped bow bearing hold toward expected enemy front (blocks BasicShipAI sideways turns!)
-        float angErr = shortestAngleDiffDeg(ship.getFacing(), desiredFacing); // >0 => CCW (TURN_LEFT)
-        float angVel = ship.getAngularVelocity();
-        float turnDecel = Math.max(12f, ship.getTurnDeceleration());
-        float stopAngle = (angVel * Math.abs(angVel)) / (2f * turnDecel);
-        float predErr = angErr - stopAngle * 1.15f;
-        if (Math.abs(angErr) <= 2.2f && Math.abs(angVel) <= 4.0f) {
-            ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-            ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
-        } else if (predErr > 1.8f) {
-            ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
-            ship.giveCommand(ShipCommand.TURN_LEFT, null, 0);
-        } else if (predErr < -1.8f) {
-            ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-            ship.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
-        } else {
-            ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
-            ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
+        // At partial support, allow the attack turn and closing speed; correct drift only.
+        boolean fullControl = support >= 0.8f;
+        if (fullControl) {
+            // 2. Rock-solid damped bow bearing hold toward expected enemy front (blocks BasicShipAI sideways turns!)
+            float angErr = shortestAngleDiffDeg(ship.getFacing(), desiredFacing); // >0 => CCW (TURN_LEFT)
+            float angVel = ship.getAngularVelocity();
+            float turnDecel = Math.max(12f, ship.getTurnDeceleration());
+            float stopAngle = (angVel * Math.abs(angVel)) / (2f * turnDecel);
+            float predErr = angErr - stopAngle * 1.15f;
+            if (Math.abs(angErr) <= 2.2f && Math.abs(angVel) <= 4.0f) {
+                ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
+                ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
+            } else if (predErr > 1.8f) {
+                ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
+                ship.giveCommand(ShipCommand.TURN_LEFT, null, 0);
+            } else if (predErr < -1.8f) {
+                ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
+                ship.giveCommand(ShipCommand.TURN_RIGHT, null, 0);
+            } else {
+                ship.blockCommandForOneFrame(ShipCommand.TURN_LEFT);
+                ship.blockCommandForOneFrame(ShipCommand.TURN_RIGHT);
+            }
         }
 
         // 3. Smooth ship-local 2-axis Newtonian thrust + strafe into formation slot
@@ -1572,35 +1618,41 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             float stopSpd = (float) Math.sqrt(Math.max(0f, 2f * decel * 0.72f * Math.abs(errFwd)));
             desVFwd = Math.signum(errFwd) * Math.min(maxSpd, stopSpd);
         }
-        float strafeCap = maxSpd * 0.75f;
+        float lateralWeight = fullControl ? 1f : (support - 0.15f) / 0.65f;
+        if (!fullControl && Math.abs(errLeft) <= (1f - lateralWeight) * div.stationSpacing * 0.5f) {
+            return false;
+        }
+        float strafeCap = maxSpd * 0.75f * lateralWeight;
         float desVLeft = 0f;
         if (Math.abs(errLeft) > 16f) {
             float stopStrafe = (float) Math.sqrt(Math.max(0f, 2f * decel * 0.65f * Math.abs(errLeft)));
             desVLeft = Math.signum(errLeft) * Math.min(strafeCap, stopStrafe);
         }
 
-        // Longitudinal axis: prefer smooth cruise forward; avoid slamming retro-brakes unless clearly overshooting
-        float dvFwd = desVFwd - vFwd;
-        if (dvFwd > 4.5f) {
-            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-            ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
-            ship.giveCommand(ShipCommand.ACCELERATE, null, 0);
-        } else if (dvFwd < -12f && (errFwd < -35f || vFwd > desVFwd + 18f)) {
-            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
-            if (errFwd < -75f) {
+        if (fullControl) {
+            // Longitudinal axis: prefer smooth cruise forward; avoid slamming retro-brakes unless clearly overshooting
+            float dvFwd = desVFwd - vFwd;
+            if (dvFwd > 4.5f) {
+                ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
                 ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
-                ship.giveCommand(ShipCommand.ACCELERATE_BACKWARDS, null, 0);
+                ship.giveCommand(ShipCommand.ACCELERATE, null, 0);
+            } else if (dvFwd < -12f && (errFwd < -35f || vFwd > desVFwd + 18f)) {
+                ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+                if (errFwd < -75f) {
+                    ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
+                    ship.giveCommand(ShipCommand.ACCELERATE_BACKWARDS, null, 0);
+                } else {
+                    ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
+                    ship.giveCommand(ShipCommand.DECELERATE, null, 0);
+                }
             } else {
                 ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-                ship.giveCommand(ShipCommand.DECELERATE, null, 0);
-            }
-        } else {
-            ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
-            ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
-            if (errFwd > 40f && vFwd < desVFwd + 3f) {
-                ship.giveCommand(ShipCommand.ACCELERATE, null, 0);
-            } else {
-                ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+                ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
+                if (errFwd > 40f && vFwd < desVFwd + 3f) {
+                    ship.giveCommand(ShipCommand.ACCELERATE, null, 0);
+                } else {
+                    ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
+                }
             }
         }
 

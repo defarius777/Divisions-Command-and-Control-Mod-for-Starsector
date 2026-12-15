@@ -1126,6 +1126,9 @@ public class DivisionModel {
         public final Vector2f setpiecePassTarget = new Vector2f();
         public final Vector2f fleetFormationOffset = new Vector2f();
         public boolean hasFleetFormationOffset = false;
+        // C2-INV-41: shared by all captains of this combat division, never persisted to doctrine.
+        float formationSupport = 0f;
+        float formationSupportTime = -100f;
         public int fleetFormationRank = 0;
         public int fleetFormationWingSide = 0; // -1 = port wing, 0 = center/apex spearhead, +1 = starboard wing
         public int fleetFormationSlotIndex = -1;
