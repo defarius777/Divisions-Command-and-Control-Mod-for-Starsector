@@ -432,31 +432,37 @@ public class DivisionAITestSuite {
                 String.format(Locale.ROOT, "readClassInfo=%b, deployHandles=%b, combatHandles=%b, settingsHandles=%b",
                         csInfo != null, deployOk, combatOk, settingsOk));
 
-        // Verify all 7 obfuscated handle bridges against REAL cross-platform / cross-version Starsector JARs
-        // (Windows 0.98.5a-RC9, macOS 0.98.5a-RC9, Linux 0.98.5a-RC9, and Windows 0.98a-RC8)
+        // Verify all 8 obfuscated handle bridges against REAL cross-platform / cross-version Starsector JARs
+        // (Windows 0.98.5a-RC10, macOS 0.98.5a-RC10, Linux 0.98.5a-RC10, and Windows 0.98a-RC8)
         List<String[]> platformEntries = new ArrayList<>();
         File coreCfg = new File("lib/starsector_core_path.txt");
         File gamesRoot = null;
         if (coreCfg.isFile()) {
             String corePath = java.nio.file.Files.readString(coreCfg.toPath(), StandardCharsets.UTF_8).trim();
             if (!corePath.isEmpty()) {
-                platformEntries.add(new String[]{"Windows 0.98.5a-RC9", corePath, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
+                platformEntries.add(new String[]{"Windows 0.98.5a-RC10", corePath, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
                 File coreDir = new File(corePath);
                 if (coreDir.getParentFile() != null) {
                     gamesRoot = coreDir.getParentFile().getParentFile();
                 }
             }
         }
-        String macRc9Path = gamesRoot != null
-                ? (new File(gamesRoot, "Starsector for Mac 0.98.5a-RC9/Contents/Resources/Java").isDirectory()
-                        ? new File(gamesRoot, "Starsector for Mac 0.98.5a-RC9/Contents/Resources/Java").getPath()
-                        : new File(gamesRoot, "Starsector for Mac 0.95-RC9/Contents/Resources/Java").getPath())
+        String macRc10Path = gamesRoot != null
+                ? (new File(gamesRoot, "Starsector for Mac 0.98.5a-RC10/Contents/Resources/Java").isDirectory()
+                        ? new File(gamesRoot, "Starsector for Mac 0.98.5a-RC10/Contents/Resources/Java").getPath()
+                        : (new File(gamesRoot, "Starsector for Mac 0.98.5a RC10/Contents/Resources/Java").isDirectory()
+                                ? new File(gamesRoot, "Starsector for Mac 0.98.5a RC10/Contents/Resources/Java").getPath()
+                                : new File(gamesRoot, "Starsector for Mac 0.98.5a-RC9/Contents/Resources/Java").getPath()))
                 : "[!] Starsector for Mac/Starsector.app/Contents/Resources/Java";
-        String linuxRc9Path = gamesRoot != null
-                ? new File(gamesRoot, "Starsector for Linux 0.98.5a-RC9").getPath()
+        String linuxRc10Path = gamesRoot != null
+                ? (new File(gamesRoot, "Starsector for Linux 0.98.5a-RC10").isDirectory()
+                        ? new File(gamesRoot, "Starsector for Linux 0.98.5a-RC10").getPath()
+                        : (new File(gamesRoot, "Starsector for Linux 0.98.5a RC10").isDirectory()
+                                ? new File(gamesRoot, "Starsector for Linux 0.98.5a RC10").getPath()
+                                : new File(gamesRoot, "Starsector for Linux 0.98.5a-RC9").getPath()))
                 : "[!] Starsector for Linux/starsector";
-        platformEntries.add(new String[]{"macOS 0.98.5a-RC9", macRc9Path, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
-        platformEntries.add(new String[]{"Linux 0.98.5a-RC9", linuxRc9Path, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
+        platformEntries.add(new String[]{"macOS 0.98.5a-RC10", macRc10Path, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
+        platformEntries.add(new String[]{"Linux 0.98.5a-RC10", linuxRc10Path, "com.fs.starfarer.loading.scripts.ScriptClassLoader"});
         File rc8Cfg = new File("lib/starsector_rc8_core_path.txt");
         if (rc8Cfg.isFile()) {
             String rc8Path = java.nio.file.Files.readString(rc8Cfg.toPath(), StandardCharsets.UTF_8).trim();

@@ -24,18 +24,16 @@ import com.fs.starfarer.api.ui.PositionAPI;
 import com.fs.starfarer.api.ui.UIComponentAPI;
 import com.fs.starfarer.api.ui.UIPanelAPI;
 import com.fs.starfarer.campaign.fleet.FleetMember;
-import com.fs.starfarer.campaign.ui.D;
 import com.fs.starfarer.campaign.ui.supersuper;
 import com.fs.starfarer.combat.CombatEngine;
 import com.fs.starfarer.combat.CombatState;
 import com.fs.starfarer.loading.specs.O00o;
 import com.fs.starfarer.settings.StarfarerSettings;
-import com.fs.starfarer.ui.M;
+import com.fs.starfarer.ui.OO0O;
 import com.fs.starfarer.ui.c;
-import com.fs.starfarer.ui.classnew;
-import com.fs.starfarer.ui.impl.E;
-import com.fs.starfarer.ui.impl.oO0O;
-import com.fs.starfarer.ui.z;
+import com.fs.starfarer.ui.o0O0;
+import com.fs.starfarer.ui.impl.M;
+import com.fs.starfarer.ui.interfacenew;
 import divisionai.DivisionDeploymentDialogOrganizer;
 import divisionai.DivisionEditorDialog;
 import divisionai.DivisionModel.BattleGroupState;
@@ -83,14 +81,14 @@ import java.util.Set;
  *  - {@code com.fs.starfarer.settings.StarfarerSettings$1} (real {@link SettingsAPI})
  *  - {@code com.fs.graphics.A.D} / {@code com.fs.graphics.A.F} (real {@code .fnt} bitmap font metrics & word-wrap engine)
  *  - {@code com.fs.graphics.oOoO} / {@code com.fs.graphics.Object} (lazy headless texture loader reading real PNG dimensions)
- *  - {@code com.fs.starfarer.ui.impl.oO0O} (real {@code FleetDeploymentDialog})
+ *  - {@code com.fs.starfarer.ui.impl.M} (real {@code FleetDeploymentDialog})
  *  - {@code com.fs.starfarer.campaign.ui.S} & {@code com.fs.starfarer.coreui.v} (real ship grids & scrolling tables)
  *  - {@code com.fs.starfarer.ui.newui.int} & {@code StandardTooltipV2Expandable} (real {@link CustomPanelAPI} & {@code TooltipMakerAPI})
  *  - {@code com.fs.starfarer.ui.d} & {@code com.fs.starfarer.ui.n} (real {@link LabelAPI} & {@link ButtonAPI})
  */
 public class StarsectorUISimulator {
 
-    public static class SimFdd extends oO0O {
+    public static class SimFdd extends M {
         public List<FleetMemberAPI> selectedMembers = new ArrayList<>();
 
         public SimFdd() {
@@ -98,12 +96,12 @@ public class StarsectorUISimulator {
         }
 
         @Override
-        public M setSize(float w, float h) {
+        public OO0O setSize(float w, float h) {
             return getPosition().setSize(w, h);
         }
 
         @Override
-        public M sizeToInner(float w, float h) {
+        public OO0O sizeToInner(float w, float h) {
             if (getInnerPanel() != null) {
                 getInnerPanel().setSize(w, h);
             }
@@ -162,7 +160,7 @@ public class StarsectorUISimulator {
         }
     }
 
-    public static class SimButton extends classnew {
+    public static class SimButton extends o0O0 {
         private final String lbl;
         public SimButton(float w, float h, String lbl, Object data) {
             super((Oo) null, null);
@@ -406,7 +404,7 @@ public class StarsectorUISimulator {
                 });
         Global.setSettings(wrappedSettings);
 
-        // Configure VFS (com.fs.util.C in 0.98.5a-RC9) to resolve files from starsector-core and mod/
+        // Configure VFS (com.fs.util.C in 0.98.5a-RC10) to resolve files from starsector-core and mod/
         Class<?> vfsCls = Class.forName("com.fs.util.C");
         Object vfs = null;
         for (Method m : vfsCls.getDeclaredMethods()) {
@@ -416,12 +414,27 @@ public class StarsectorUISimulator {
                 break;
             }
         }
+        Field vfsListField = null;
+        for (Field vf : vfsCls.getDeclaredFields()) {
+            if (List.class.isAssignableFrom(vf.getType())) {
+                vf.setAccessible(true);
+                vfsListField = vf;
+                break;
+            }
+        }
         for (Method m : vfsCls.getDeclaredMethods()) {
             if (m.getParameterCount() == 1 && m.getParameterTypes()[0] == String.class && m.getReturnType() == void.class) {
                 m.setAccessible(true);
                 try {
+                    int before = (vfsListField != null && vfsListField.get(vfs) instanceof List)
+                            ? ((List<?>) vfsListField.get(vfs)).size() : -1;
                     m.invoke(vfs, starsectorCoreDir.toAbsolutePath().toString().replace('\\', '/'));
-                    m.invoke(vfs, Paths.get("mod").toAbsolutePath().toString().replace('\\', '/'));
+                    int after = (vfsListField != null && vfsListField.get(vfs) instanceof List)
+                            ? ((List<?>) vfsListField.get(vfs)).size() : -1;
+                    if (before < 0 || after > before) {
+                        m.invoke(vfs, Paths.get("mod").toAbsolutePath().toString().replace('\\', '/'));
+                        break;
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -434,7 +447,7 @@ public class StarsectorUISimulator {
         Constructor<?> texCtor = texCls.getDeclaredConstructor(int.class, int.class, String.class);
         texCtor.setAccessible(true);
 
-        Class<?> loaderCls = Class.forName("com.fs.graphics.oOoO");
+        Class<?> loaderCls = Class.forName("com.fs.graphics.void");
         for (Field f : loaderCls.getDeclaredFields()) {
             if (Map.class.isAssignableFrom(f.getType())) {
                 f.setAccessible(true);
@@ -487,7 +500,14 @@ public class StarsectorUISimulator {
         // Install lazy real .fnt bitmap font loader into the font registry class in fs.common_obf.jar
         final String fontMapClsName = resolveFontRegistryClassName();
         Class<?> fontMapCls = Class.forName(fontMapClsName);
-        Method loadFont = fontMapCls.getDeclaredMethod("o00000", String.class, String.class);
+        Method loadFontTmp = null;
+        for (Method fm : fontMapCls.getDeclaredMethods()) {
+            if (fm.getParameterCount() == 2 && fm.getParameterTypes()[0] == String.class && fm.getParameterTypes()[1] == String.class) {
+                loadFontTmp = fm;
+                break;
+            }
+        }
+        final Method loadFont = loadFontTmp;
         loadFont.setAccessible(true);
         for (Field f : fontMapCls.getDeclaredFields()) {
             if (HashMap.class.isAssignableFrom(f.getType())) {
@@ -543,8 +563,13 @@ public class StarsectorUISimulator {
             for (String cand : new String[]{pkgPrefix + ".String", pkgPrefix + ".O0OO", pkgPrefix + ".D"}) {
                 try {
                     Class<?> c = Class.forName(cand);
-                    c.getDeclaredMethod("o00000", String.class, String.class);
-                    return cand;
+                    for (Method fm : c.getDeclaredMethods()) {
+                        if (fm.getParameterCount() == 2
+                                && fm.getParameterTypes()[0] == String.class
+                                && fm.getParameterTypes()[1] == String.class) {
+                            return cand;
+                        }
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -553,15 +578,18 @@ public class StarsectorUISimulator {
     }
 
     private static supersuper buildRealShipGrid(
-            oO0O fdd,
+            M fdd,
             float width,
             float height,
             int cols,
             List<FleetMember> members) throws Exception {
-        supersuper grid = new supersuper(cols, 0f, 58f, D.o.values()[0], fdd);
+        Class<?> gridModeCls = Class.forName("com.fs.starfarer.campaign.ui.String$o");
+        Constructor<supersuper> gridCtor = supersuper.class.getDeclaredConstructor(
+                int.class, float.class, float.class, gridModeCls, supersuper.o.class);
+        supersuper grid = gridCtor.newInstance(cols, 0f, 58f, gridModeCls.getEnumConstants()[0], fdd);
         grid.setSize(width, height);
         List<FleetMember> gridMembers = grid.getMembers();
-        com.fs.starfarer.coreui.w table = grid.getList();
+        com.fs.starfarer.coreui.oo00 table = grid.getList();
 
         Class<?> iconCls = divisionai.ObfuscatedBytecodeBridge.resolveClassOrMethodReturn(
                 StarsectorUISimulator.class.getClassLoader(),
@@ -577,7 +605,7 @@ public class StarsectorUISimulator {
                 if (Modifier.isStatic(m.getModifiers())
                         && m.getParameterTypes().length == 1
                         && m.getParameterTypes()[0] == String.class
-                        && m.getReturnType().getName().endsWith(".return")) {
+                        && m.getReturnType() != void.class && m.getReturnType().getName().startsWith("com.fs.graphics.")) {
                     m.setAccessible(true);
                     fontCls = m.getReturnType();
                     fontObj = m.invoke(null, "graphics/fonts/victor14.fnt");
@@ -586,7 +614,7 @@ public class StarsectorUISimulator {
             }
             if (fontCls != null) {
                 for (Field f : iconCls.getDeclaredFields()) {
-                    if ("float.Object".equals(f.getName())) {
+                    if (f.getType().getName().startsWith("com.fs.graphics.A.")) {
                         textRendererCtor = f.getType().getDeclaredConstructor(fontCls);
                         textRendererCtor.setAccessible(true);
                         break;
@@ -714,7 +742,7 @@ public class StarsectorUISimulator {
             return;
         }
         try {
-            Class.forName("com.fs.starfarer.ui.impl.oO0O");
+            Class.forName("com.fs.starfarer.ui.impl.M");
         } catch (ClassNotFoundException e) {
             res.record(true, "1:1 Starsector Obfuscated UI Simulation", "Skipped (starfarer_obf.jar not on classpath)");
             return;
@@ -1010,32 +1038,32 @@ public class StarsectorUISimulator {
         saveSpecsM.invoke(null, pdata, Arrays.asList(div1, div2));
 
         // Construct real Starsector FleetDeploymentDialog
-        Constructor<z> panelCtor = z.class.getDeclaredConstructor();
+        Constructor<interfacenew> panelCtor = interfacenew.class.getDeclaredConstructor();
         Constructor<SimFdd> fddCtor = (Constructor<SimFdd>) ReflectionFactory.getReflectionFactory()
                 .newConstructorForSerialization(SimFdd.class, panelCtor);
         SimFdd fdd = fddCtor.newInstance();
         fdd.selectedMembers = new ArrayList<>();
-        z innerPanel = new z();
+        interfacenew innerPanel = new interfacenew();
         fdd.setSize(624f, 460f);
         innerPanel.setSize(604f, 440f);
         fdd.add(innerPanel).inTL(10f, 10f);
 
-        for (Field f : oO0O.class.getDeclaredFields()) {
+        for (Field f : M.class.getDeclaredFields()) {
             f.setAccessible(true);
             if (f.getName().equals("interface.null$Object")) f.setInt(fdd, 0);
             else if (f.getName().equals("while.null$Object")) f.setBoolean(fdd, false);
         }
-        for (Field f : E.class.getDeclaredFields()) {
+        for (Field f : M.class.getSuperclass().getDeclaredFields()) {
             f.setAccessible(true);
-            if (f.getType() == z.class) f.set(fdd, innerPanel);
+            if (f.getType() == interfacenew.class) f.set(fdd, innerPanel);
             else if (f.getType() == Map.class) f.set(fdd, new HashMap<>());
         }
 
         supersuper deployedGrid = buildRealShipGrid(fdd, 592f, 174f, 10, deployedMembers);
         supersuper reservesGrid = buildRealShipGrid(fdd, 592f, 174f, 10, reserveMembers);
-        z sep1 = new z();
+        interfacenew sep1 = new interfacenew();
         sep1.setSize(592f, 7f);
-        z sep2 = new z();
+        interfacenew sep2 = new interfacenew();
         sep2.setSize(542f, 1f);
         LabelAPI crNote = Global.getSettings().createLabel("Combat readiness note", Fonts.DEFAULT_SMALL);
         ((UIComponentAPI) crNote).getPosition().setSize(250f, 22f);
@@ -1046,7 +1074,7 @@ public class StarsectorUISimulator {
         innerPanel.add(sep2).belowLeft(reservesGrid, 15f);
         innerPanel.add((c) crNote).belowLeft(sep2, 6f);
 
-        z widgetPanel = new z();
+        interfacenew widgetPanel = new interfacenew();
         widgetPanel.setSize(1920f, 1080f);
         widgetPanel.add(fdd).inMid();
 
@@ -1815,7 +1843,7 @@ public class StarsectorUISimulator {
         }
 
         // 3. Audit every division row header card in reservesGrid
-        com.fs.starfarer.coreui.w rList = reservesGrid.getList();
+        com.fs.starfarer.coreui.oo00 rList = reservesGrid.getList();
         List<c> items = rList.getItems();
         if (items.size() != 48) {
             System.out.println("FAIL items size: " + items.size()
@@ -2004,13 +2032,13 @@ public class StarsectorUISimulator {
         saveSpecsM.setAccessible(true);
         saveSpecsM.invoke(null, pdata, Arrays.asList(div1, div2, div3));
 
-        Constructor<z> panelCtor = z.class.getDeclaredConstructor();
+        Constructor<interfacenew> panelCtor = interfacenew.class.getDeclaredConstructor();
         Constructor<SimFdd> fddCtor = (Constructor<SimFdd>) ReflectionFactory.getReflectionFactory()
                 .newConstructorForSerialization(SimFdd.class, panelCtor);
         SimFdd fdd = fddCtor.newInstance();
         fdd.selectedMembers = new ArrayList<>();
 
-        z innerPanel = new z();
+        interfacenew innerPanel = new interfacenew();
         fdd.setSize(624f, 460f);
         innerPanel.setSize(604f, 440f);
         fdd.add(innerPanel).inTL(10f, 10f);
@@ -2036,27 +2064,27 @@ public class StarsectorUISimulator {
         SimProgressBar simBar = allocateWithoutConstructor(SimProgressBar.class);
         SimButton dummyBtn = new SimButton(100f, 24f, "Deploy", null);
 
-        for (Field f : oO0O.class.getDeclaredFields()) {
+        for (Field f : M.class.getDeclaredFields()) {
             f.setAccessible(true);
             if (f.getName().equals("interface.null$Object")) f.setInt(fdd, 0);
             else if (f.getName().equals("while.null$Object")) f.setBoolean(fdd, false);
             else if (f.getType() == CombatEngine.class) f.set(fdd, simEngine);
             else if (f.getType() == com.fs.starfarer.combat.CombatFleetManager.class) f.set(fdd, simPlayerFm);
             else if (f.getType() == com.fs.starfarer.campaign.ui.N.class) f.set(fdd, simBar);
-            else if (f.getType() == classnew.class) f.set(fdd, dummyBtn);
+            else if (f.getType() == o0O0.class) f.set(fdd, dummyBtn);
             else if (f.getType() == supersuper.class) {
                 if ("interface.int$Object".equals(f.getName())) f.set(fdd, deployedGrid);
                 else f.set(fdd, reservesGrid);
             }
         }
-        for (Field f : E.class.getDeclaredFields()) {
+        for (Field f : M.class.getSuperclass().getDeclaredFields()) {
             f.setAccessible(true);
-            if (f.getType() == z.class) f.set(fdd, innerPanel);
+            if (f.getType() == interfacenew.class) f.set(fdd, innerPanel);
             else if (f.getType() == Map.class) f.set(fdd, new HashMap<>());
         }
-        z sep1 = new z();
+        interfacenew sep1 = new interfacenew();
         sep1.setSize(592f, 7f);
-        z sep2 = new z();
+        interfacenew sep2 = new interfacenew();
         sep2.setSize(542f, 1f);
         LabelAPI crNote = Global.getSettings().createLabel("Combat readiness note", Fonts.DEFAULT_SMALL);
         ((UIComponentAPI) crNote).getPosition().setSize(250f, 22f);
@@ -2067,7 +2095,7 @@ public class StarsectorUISimulator {
         innerPanel.add(sep2).belowLeft(reservesGrid, 15f);
         innerPanel.add((c) crNote).belowLeft(sep2, 6f);
 
-        z widgetPanel = new z();
+        interfacenew widgetPanel = new interfacenew();
         widgetPanel.setSize(1920f, 1080f);
         widgetPanel.add(fdd).inMid();
 
@@ -2106,7 +2134,7 @@ public class StarsectorUISimulator {
         organizer.advance(proxyEngine);
         innerPanel.advance(0.1f);
 
-        com.fs.starfarer.coreui.w rList = reservesGrid.getList();
+        com.fs.starfarer.coreui.oo00 rList = reservesGrid.getList();
         List<c> rItems = rList.getItems();
         List<CustomPanelAPI> headerCards = new ArrayList<>();
         for (c item : rItems) {
@@ -2239,7 +2267,7 @@ public class StarsectorUISimulator {
     }
 
     private static boolean simulateFleetDoctrineDialog1To1() throws Throwable {
-        z hostCoreUI = new z();
+        interfacenew hostCoreUI = new interfacenew();
         hostCoreUI.setSize(1920f, 1080f);
         FleetDoctrineDialog dialog = new FleetDoctrineDialog(hostCoreUI);
         dialog.show();
@@ -2346,7 +2374,7 @@ public class StarsectorUISimulator {
     }
 
     private static boolean simulateDivisionEditorDialog1To1() throws Throwable {
-        z hostCoreUI = new z();
+        interfacenew hostCoreUI = new interfacenew();
         hostCoreUI.setSize(1920f, 1080f);
         DivisionEditorDialog dialog = new DivisionEditorDialog(hostCoreUI);
         dialog.show();
@@ -2462,27 +2490,27 @@ public class StarsectorUISimulator {
 
     @SuppressWarnings("unchecked")
     private static boolean assertPositionTreeInvariantsAndRecompute(PositionAPI rootPos) throws Throwable {
-        if (!(rootPos instanceof M)) return false;
-        Field childrenField = M.class.getDeclaredField("\u00d400000");
+        if (!(rootPos instanceof OO0O)) return false;
+        Field childrenField = OO0O.class.getDeclaredField("\u00d400000");
         childrenField.setAccessible(true);
-        Set<M> visited = Collections.newSetFromMap(new IdentityHashMap<M, Boolean>());
-        return verifyPositionNodeRecursive((M) rootPos, childrenField, visited);
+        Set<OO0O> visited = Collections.newSetFromMap(new IdentityHashMap<OO0O, Boolean>());
+        return verifyPositionNodeRecursive((OO0O) rootPos, childrenField, visited);
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean verifyPositionNodeRecursive(M node, Field childrenField, Set<M> visited) throws Throwable {
+    private static boolean verifyPositionNodeRecursive(OO0O node, Field childrenField, Set<OO0O> visited) throws Throwable {
         if (node == null || !visited.add(node)) return true;
         node.setSuspendRecompute(false);
         node.recompute();
-        List<M> children = (List<M>) childrenField.get(node);
+        List<OO0O> children = (List<OO0O>) childrenField.get(node);
         if (children == null || children.isEmpty()) return true;
-        Set<M> siblingSet = Collections.newSetFromMap(new IdentityHashMap<M, Boolean>());
-        for (M ch : children) {
+        Set<OO0O> siblingSet = Collections.newSetFromMap(new IdentityHashMap<OO0O, Boolean>());
+        for (OO0O ch : children) {
             if (ch != null) siblingSet.add(ch);
         }
-        for (M ch : new ArrayList<M>(children)) {
+        for (OO0O ch : new ArrayList<OO0O>(children)) {
             if (ch == null) continue;
-            M base = ch.getBase();
+            OO0O base = ch.getBase();
             if (base != null && !siblingSet.contains(base)) {
                 System.out.println("FAIL dangling L sibling anchor detected: child=" + ch + " base=" + base);
                 return false;
@@ -2494,17 +2522,17 @@ public class StarsectorUISimulator {
         return true;
     }
 
-    private static com.fs.starfarer.ui.whilesuper extractAttachedTooltip(Object comp) {
-        if (comp instanceof com.fs.starfarer.ui.R) {
-            return ((com.fs.starfarer.ui.R) comp).getTooltip();
+    private static com.fs.starfarer.ui.publicsuper extractAttachedTooltip(Object comp) {
+        if (comp instanceof com.fs.starfarer.ui.OOOo) {
+            return ((com.fs.starfarer.ui.OOOo) comp).getTooltip();
         }
         if (comp != null) {
             for (Class<?> cl = comp.getClass(); cl != null && cl != Object.class; cl = cl.getSuperclass()) {
                 for (Field f : cl.getDeclaredFields()) {
-                    if (f.getType() == com.fs.starfarer.ui.whilesuper.class) {
+                    if (f.getType() == com.fs.starfarer.ui.publicsuper.class) {
                         try {
                             f.setAccessible(true);
-                            return (com.fs.starfarer.ui.whilesuper) f.get(comp);
+                            return (com.fs.starfarer.ui.publicsuper) f.get(comp);
                         } catch (Throwable ignored) {
                         }
                     }
@@ -2523,7 +2551,7 @@ public class StarsectorUISimulator {
         allCheckComps.addAll(buttons);
         allCheckComps.addAll(labels);
         for (Object comp : allCheckComps) {
-            com.fs.starfarer.ui.whilesuper tt = extractAttachedTooltip(comp);
+            com.fs.starfarer.ui.publicsuper tt = extractAttachedTooltip(comp);
             if (tt instanceof com.fs.starfarer.ui.impl.StandardTooltipV2Expandable) {
                 tooltipCount++;
                 com.fs.starfarer.ui.impl.StandardTooltipV2Expandable exp =
@@ -2610,7 +2638,7 @@ public class StarsectorUISimulator {
         com.fs.starfarer.ui.impl.StandardTooltipV2 tooltip1 =
                 com.fs.starfarer.ui.impl.StandardTooltipV2Expandable.createTextTooltip(420f, "Fleet Tooltip");
         tooltip1.beforeShown();
-        z contents1 = (z) tooltip1.getContents();
+        interfacenew contents1 = (interfacenew) tooltip1.getContents();
         supersuper sGrid1 = buildRealShipGrid(null, 410f, 180f, 7, members);
         contents1.add(sGrid1).inTL(5f, 24f);
         if (!organizer.organizeTooltipForTesting(fleet, tooltip1, contents1, sGrid1)) {
@@ -2630,13 +2658,13 @@ public class StarsectorUISimulator {
         com.fs.starfarer.ui.impl.StandardTooltipV2 tooltip2 =
                 com.fs.starfarer.ui.impl.StandardTooltipV2Expandable.createTextTooltip(420f, "Fleet Tooltip With Foreign Overlay");
         tooltip2.beforeShown();
-        z contents2 = (z) tooltip2.getContents();
+        interfacenew contents2 = (interfacenew) tooltip2.getContents();
         supersuper sGrid2 = buildRealShipGrid(null, 410f, 180f, 7, members);
         contents2.add(sGrid2).inTL(5f, 24f);
-        com.fs.starfarer.coreui.w vTable2 = sGrid2.getList();
+        com.fs.starfarer.coreui.oo00 vTable2 = sGrid2.getList();
         c firstShipCell = vTable2.getItems().get(0);
-        z contentContainer2 = vTable2.getScroller().getContentContainer();
-        z foreignOverlay = new z(18f, 18f);
+        interfacenew contentContainer2 = vTable2.getScroller().getContentContainer();
+        interfacenew foreignOverlay = new interfacenew(18f, 18f);
         contentContainer2.add(foreignOverlay).belowLeft(firstShipCell, 2f);
         if (!organizer.organizeTooltipForTesting(fleet, tooltip2, contents2, sGrid2)) {
             System.out.println("FAIL CampaignFleetTooltipOrganizer scenario 2 (foreign sibling anchor) returned false");
@@ -2651,7 +2679,7 @@ public class StarsectorUISimulator {
         com.fs.starfarer.ui.impl.StandardTooltipV2 tooltip3 =
                 com.fs.starfarer.ui.impl.StandardTooltipV2Expandable.createTextTooltip(420f, "Fleet Tooltip With Duplicates");
         tooltip3.beforeShown();
-        z contents3 = (z) tooltip3.getContents();
+        interfacenew contents3 = (interfacenew) tooltip3.getContents();
         List<FleetMember> dupMembers = new ArrayList<>(members);
         dupMembers.add(members.get(0));
         dupMembers.add(members.get(2));
@@ -2677,8 +2705,8 @@ public class StarsectorUISimulator {
         stationModeRef[0] = false;
 
         // Deliberately corrupt a child's OO0O base anchor to point to a removed node, then run sanitizeTooltipForTesting
-        z orphanTarget = new z(10f, 10f);
-        z anchoredChild = new z(10f, 10f);
+        interfacenew orphanTarget = new interfacenew(10f, 10f);
+        interfacenew anchoredChild = new interfacenew(10f, 10f);
         contents3.add(orphanTarget).inTL(0f, 0f);
         contents3.add(anchoredChild).rightOfTop(orphanTarget, 4f);
         contents3.remove(orphanTarget);
@@ -2749,11 +2777,11 @@ public class StarsectorUISimulator {
 
         Object realEngine = allocateWithoutConstructor(combatEngineCls);
         Object combatState = allocateWithoutConstructor(combatStateCls);
-        Constructor<z> panelCtor = z.class.getDeclaredConstructor();
+        Constructor<interfacenew> panelCtor = interfacenew.class.getDeclaredConstructor();
         Constructor<?> wrCtor = ReflectionFactory.getReflectionFactory()
                 .newConstructorForSerialization(wrCls, panelCtor);
         Object warroom = wrCtor.newInstance();
-        ((z) warroom).setSize(1920f, 1080f);
+        ((interfacenew) warroom).setSize(1920f, 1080f);
         Object mapDisplay = allocateWithoutConstructor(mdCls);
 
         // Wire CombatEngine -> CombatState -> Warroom -> MapDisplay
@@ -3030,7 +3058,7 @@ public class StarsectorUISimulator {
             simulatedScreenHeight = 720f;
 
             // A. FleetDoctrineDialog at 1280x720 (must clamp to 1240x688, [20..1260] x [16..704], zero button/label overflow, 5 pennants non-overlapping)
-            z hostDoctrine = new z();
+            interfacenew hostDoctrine = new interfacenew();
             hostDoctrine.setSize(1280f, 720f);
             FleetDoctrineDialog docDlg = new FleetDoctrineDialog(hostDoctrine);
             docDlg.show();
@@ -3081,7 +3109,7 @@ public class StarsectorUISimulator {
             docDlg.close();
 
             // B. DivisionEditorDialog + DivisionConfigureSubscreen at 1280x720
-            z hostEditor = new z();
+            interfacenew hostEditor = new interfacenew();
             hostEditor.setSize(1280f, 720f);
             DivisionEditorDialog edDlg = new DivisionEditorDialog(hostEditor);
             edDlg.show();
@@ -3137,30 +3165,30 @@ public class StarsectorUISimulator {
             edDlg.close();
 
             // C. Pre-Battle FleetDeploymentDialog + FightingStyleModalDialog + OtcSelectionModalDialog at 1280x720
-            Constructor<z> panelCtor = z.class.getDeclaredConstructor();
+            Constructor<interfacenew> panelCtor = interfacenew.class.getDeclaredConstructor();
             Constructor<SimFdd> fddCtor = (Constructor<SimFdd>) ReflectionFactory.getReflectionFactory()
                     .newConstructorForSerialization(SimFdd.class, panelCtor);
             SimFdd fdd = fddCtor.newInstance();
             fdd.selectedMembers = new ArrayList<>();
-            z innerPanel = new z();
+            interfacenew innerPanel = new interfacenew();
             fdd.setSize(624f, 460f);
             innerPanel.setSize(604f, 440f);
             fdd.add(innerPanel).inTL(10f, 10f);
-            for (Field f : oO0O.class.getDeclaredFields()) {
+            for (Field f : M.class.getDeclaredFields()) {
                 f.setAccessible(true);
                 if (f.getName().equals("interface.null$Object")) f.setInt(fdd, 0);
                 else if (f.getName().equals("while.null$Object")) f.setBoolean(fdd, false);
             }
-            for (Field f : E.class.getDeclaredFields()) {
+            for (Field f : M.class.getSuperclass().getDeclaredFields()) {
                 f.setAccessible(true);
-                if (f.getType() == z.class) f.set(fdd, innerPanel);
+                if (f.getType() == interfacenew.class) f.set(fdd, innerPanel);
                 else if (f.getType() == Map.class) f.set(fdd, new HashMap<>());
             }
             supersuper deployedGrid = buildRealShipGrid(fdd, 592f, 174f, 10, Collections.<FleetMember>emptyList());
             supersuper reservesGrid = buildRealShipGrid(fdd, 592f, 174f, 10, reserveMembers);
-            z sep1 = new z();
+            interfacenew sep1 = new interfacenew();
             sep1.setSize(592f, 7f);
-            z sep2 = new z();
+            interfacenew sep2 = new interfacenew();
             sep2.setSize(542f, 1f);
             LabelAPI crNote = Global.getSettings().createLabel("Combat readiness note", Fonts.DEFAULT_SMALL);
             ((UIComponentAPI) crNote).getPosition().setSize(250f, 22f);
@@ -3170,7 +3198,7 @@ public class StarsectorUISimulator {
             innerPanel.add(sep2).belowLeft(reservesGrid, 15f);
             innerPanel.add((c) crNote).belowLeft(sep2, 6f);
 
-            z widgetPanel = new z();
+            interfacenew widgetPanel = new interfacenew();
             widgetPanel.setSize(1280f, 720f);
             widgetPanel.add(fdd).inMid();
 
@@ -3317,16 +3345,16 @@ public class StarsectorUISimulator {
             }
 
             // D. DivisionFleetTabInjector crowded 720p modded sidebar fallback
-            z leftSidebar = new z();
+            interfacenew leftSidebar = new interfacenew();
             leftSidebar.setSize(220f, 720f);
             leftSidebar.getPosition().inTL(20f, 0f);
             SimButton autoAssignBtn = new SimButton(190f, 24f, "Auto-assign", "AUTO_ASSIGN");
             leftSidebar.add(autoAssignBtn).inTL(0f, 18f);
             // Populate contiguous modded sidebar widgets from below autoAssignBtn down to bottomY = 34f (< 68f needed below!)
-            List<z> modSidebarWidgets = new ArrayList<>();
+            List<interfacenew> modSidebarWidgets = new ArrayList<>();
             float curTopOff = 50f;
             while (720f - curTopOff - 56f >= 24f) {
-                z w = new z();
+                interfacenew w = new interfacenew();
                 w.setSize(190f, 56f);
                 leftSidebar.add(w).inTL(0f, curTopOff);
                 modSidebarWidgets.add(w);
@@ -3354,7 +3382,7 @@ public class StarsectorUISimulator {
                         + blockPos.getX() + "," + blockPos.getY());
                 return false;
             }
-            for (z mw : modSidebarWidgets) {
+            for (interfacenew mw : modSidebarWidgets) {
                 PositionAPI mp = mw.getPosition();
                 boolean overlapX = blockPos.getX() < (mp.getX() + mp.getWidth() - 1f)
                         && (blockPos.getX() + blockPos.getWidth() - 1f) > mp.getX();
@@ -3516,7 +3544,7 @@ public class StarsectorUISimulator {
             }
 
             // Verify OPEN_CODEX buttons in FleetDoctrineDialog & DivisionEditorDialog
-            z codexHost = new z();
+            interfacenew codexHost = new interfacenew();
             codexHost.setSize(1920f, 1080f);
             FleetDoctrineDialog docDlg = new FleetDoctrineDialog(codexHost);
             docDlg.show();
@@ -3563,16 +3591,16 @@ public class StarsectorUISimulator {
                                 return null;
                             });
             java.lang.invoke.MethodHandle childrenHandle = java.lang.invoke.MethodHandles.lookup().findVirtual(
-                    z.class, "getChildrenCopy", java.lang.invoke.MethodType.methodType(List.class));
+                    interfacenew.class, "getChildrenCopy", java.lang.invoke.MethodType.methodType(List.class));
 
-            z coreUI = new z();
+            interfacenew coreUI = new interfacenew();
             coreUI.setSize(1920f, 1080f);
             // Simulate native full-screen TriPad frame sibling (com.fs.starfarer.ui.newui.X, non-CustomPanelAPI)
-            z nativeTripadFrame = new z();
+            interfacenew nativeTripadFrame = new interfacenew();
             nativeTripadFrame.setSize(1920f, 1080f);
             coreUI.add(nativeTripadFrame).inTL(0f, 0f);
 
-            z fleetTab = new z();
+            interfacenew fleetTab = new interfacenew();
             fleetTab.setSize(1920f, 1080f);
             coreUI.add(fleetTab).inTL(0f, 0f);
 
