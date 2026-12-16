@@ -360,6 +360,12 @@ public final class DeploymentBriefingWings {
                 ? enemyGroup.factionId.trim()
                 : null;
         if (facId == null) {
+            PermanentDivisionManager.MissionScenarioBundle missionBundle = PermanentDivisionManager.resolveActiveMissionScenario();
+            if (missionBundle != null && missionBundle.enemyFactionId != null && !missionBundle.enemyFactionId.trim().isEmpty()) {
+                facId = missionBundle.enemyFactionId.trim();
+            }
+        }
+        if (facId == null) {
             facId = inferEnemyFactionIdFromMembers(engine);
         }
         FactionIdentity resolved = resolveFromFactionId(facId, ENEMY_ACCENT);
@@ -372,7 +378,7 @@ public final class DeploymentBriefingWings {
         try {
             CombatFleetManagerAPI fm = engine.getFleetManager(1);
             if (fm == null) return null;
-            List<FleetMemberAPI> all = collectUniqueMembers(fm.getDeployedCopy(), fm.getReservesCopy(), false);
+            List<FleetMemberAPI> all = collectFullSideRoster(fm, false);
             for (FleetMemberAPI m : all) {
                 if (m != null && m.getFleetData() != null && m.getFleetData().getFleet() != null
                         && m.getFleetData().getFleet().getFaction() != null) {
@@ -992,7 +998,8 @@ public final class DeploymentBriefingWings {
             }
         }
 
-        // Gather opposing roster from explicit test input, CombatFleetManager(1), and/or CampaignFleet
+        // Gather opposing roster from explicit test input, CombatFleetManager(1) (including casualties/retreats so
+        // late snapshots still see the full initial order of battle), and/or CampaignFleet.
         List<FleetMemberAPI> enemyMembers = new ArrayList<>();
         if (explicitEnemyMembers != null && !explicitEnemyMembers.isEmpty()) {
             enemyMembers.addAll(collectUniqueMembers(explicitEnemyMembers, null, false));
@@ -1000,7 +1007,7 @@ public final class DeploymentBriefingWings {
             try {
                 CombatFleetManagerAPI fm1 = engine.getFleetManager(1);
                 if (fm1 != null) {
-                    enemyMembers.addAll(collectUniqueMembers(fm1.getDeployedCopy(), fm1.getReservesCopy(), false));
+                    enemyMembers.addAll(collectFullSideRoster(fm1, false));
                 }
             } catch (Throwable ignored) {
             }
@@ -1021,15 +1028,26 @@ public final class DeploymentBriefingWings {
                     Collections.emptyList(), "", "", null, 0);
         }
 
-        FleetDoctrineConfig enemyDoc = FactionFleetDoctrines.getDoctrineForFactionId(faction.factionId, enemyFactionApi);
-        OtcAuthority likelyAuth = (enemyGroup != null && enemyGroup.authority != null)
+        PermanentDivisionManager.MissionScenarioBundle missionBundle = PermanentDivisionManager.resolveActiveMissionScenario();
+        FleetDoctrineConfig enemyDoc = (missionBundle != null && missionBundle.enemyDoctrine != null)
+                ? missionBundle.enemyDoctrine
+                : FactionFleetDoctrines.getDoctrineForFactionId(faction.factionId, enemyFactionApi);
+        boolean enemyGroupDoctrineSynced = (enemyGroup != null)
+                && (enemyGroup.battleGroupDoctrineSynced || enemyGroup.campaignDoctrineInherited);
+        OtcAuthority likelyAuth = (enemyGroupDoctrineSynced && enemyGroup.authority != null)
                 ? enemyGroup.authority
                 : (enemyDoc != null && enemyDoc.getOtcAuthority() != null
                         ? enemyDoc.getOtcAuthority()
-                        : OtcAuthority.COMMAND_BY_DIRECTION);
-        OperationalTemplate likelyConduct = (enemyGroup != null && enemyGroup.operationalAnchor != null)
+                        : (enemyGroup != null && enemyGroup.authority != null
+                                ? enemyGroup.authority
+                                : OtcAuthority.COMMAND_BY_DIRECTION));
+        OperationalTemplate likelyConduct = (enemyGroupDoctrineSynced && enemyGroup.operationalAnchor != null)
                 ? enemyGroup.resolveMatchingOperationalTemplate()
-                : (enemyDoc != null ? enemyDoc.resolveMatchingOperationalTemplate() : OperationalTemplate.LINEAR_WARFARE);
+                : (enemyDoc != null
+                        ? enemyDoc.resolveMatchingOperationalTemplate()
+                        : (enemyGroup != null && enemyGroup.operationalAnchor != null
+                                ? enemyGroup.resolveMatchingOperationalTemplate()
+                                : OperationalTemplate.LINEAR_WARFARE));
         String conduct = likelyConduct != null ? likelyConduct.displayName : "Custom Conduct";
 
         int battleships = 0;
@@ -1679,6 +1697,25 @@ public final class DeploymentBriefingWings {
             h += 8f + Math.max(1, (int) Math.ceil(model.traitNote.length() / charsPerLine)) * 15f;
         }
         return h + 14f;
+    }
+
+    public static boolean isDwellerModel(EnemyWingModel model) {
+        return model != null
+                && model.totalEnemyShips == 0
+                && model.doctrineLine != null && model.doctrineLine.isEmpty()
+                && model.intelLines != null && !model.intelLines.isEmpty();
+    }
+
+    static List<FleetMemberAPI> collectFullSideRoster(CombatFleetManagerAPI fm, boolean excludeAllies) {
+        List<FleetMemberAPI> out = new ArrayList<>();
+        if (fm == null) return out;
+        Set<String> seen = new HashSet<>();
+        try { addUniqueInto(fm.getDeployedCopy(), out, seen, excludeAllies); } catch (Throwable ignored) {}
+        try { addUniqueInto(fm.getReservesCopy(), out, seen, excludeAllies); } catch (Throwable ignored) {}
+        try { addUniqueInto(fm.getDisabledCopy(), out, seen, excludeAllies); } catch (Throwable ignored) {}
+        try { addUniqueInto(fm.getDestroyedCopy(), out, seen, excludeAllies); } catch (Throwable ignored) {}
+        try { addUniqueInto(fm.getRetreatedCopy(), out, seen, excludeAllies); } catch (Throwable ignored) {}
+        return out;
     }
 
     private static List<FleetMemberAPI> collectUniqueMembers(

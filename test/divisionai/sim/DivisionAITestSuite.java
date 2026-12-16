@@ -4898,6 +4898,110 @@ public class DivisionAITestSuite {
             check(locked && isolated && after.resolve(sCa)==sCa && after.editable(sBb),
                     "Encounter identity, partial deployment, re-engagement, break-off and fresh starts", "locked="+locked+" isolated="+isolated);
         } catch (Exception ex) { check(false,"Encounter identity",ex.toString()); }
+
+        // Mid-battle Enemy Intel immutability regression test: Enemy Intel must stay fixed at deployment
+        // across mid-battle casualties, retreats, OTC/doctrine mutations, and Deployment Dialog reopens.
+        try {
+            java.util.List<com.fs.starfarer.api.fleet.FleetMemberAPI> enemyDep = new java.util.ArrayList<>();
+            java.util.List<com.fs.starfarer.api.fleet.FleetMemberAPI> enemyRes = new java.util.ArrayList<>();
+            java.util.List<com.fs.starfarer.api.fleet.FleetMemberAPI> enemyDis = new java.util.ArrayList<>();
+            java.util.List<com.fs.starfarer.api.fleet.FleetMemberAPI> enemyDes = new java.util.ArrayList<>();
+            java.util.List<com.fs.starfarer.api.fleet.FleetMemberAPI> enemyRet = new java.util.ArrayList<>();
+            enemyRes.add(createDeployAuditMemberMock("s84_latch_bb1", "paragon", HullSize.CAPITAL_SHIP, false, false, false, false, false, 60f, 0.7f));
+            enemyRes.add(createDeployAuditMemberMock("s84_latch_cv1", "astral", HullSize.CAPITAL_SHIP, true, false, false, false, false, 50f, 0.7f));
+            enemyRes.add(createDeployAuditMemberMock("s84_latch_bb2", "onslaught", HullSize.CAPITAL_SHIP, false, false, false, false, false, 40f, 0.7f));
+            enemyRes.add(createDeployAuditMemberMock("s84_latch_ff1", "tempest", HullSize.FRIGATE, false, false, false, false, false, 8f, 0.7f));
+            final float[] simClock = new float[] { 0f };
+            com.fs.starfarer.api.combat.CombatFleetManagerAPI mutableEnemyFm =
+                    (com.fs.starfarer.api.combat.CombatFleetManagerAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatFleetManagerAPI.class.getClassLoader(),
+                            new Class<?>[] { com.fs.starfarer.api.combat.CombatFleetManagerAPI.class },
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getDeployedCopy".equals(n)) return new java.util.ArrayList<>(enemyDep);
+                                if ("getReservesCopy".equals(n)) return new java.util.ArrayList<>(enemyRes);
+                                if ("getDisabledCopy".equals(n)) return new java.util.ArrayList<>(enemyDis);
+                                if ("getDestroyedCopy".equals(n)) return new java.util.ArrayList<>(enemyDes);
+                                if ("getRetreatedCopy".equals(n)) return new java.util.ArrayList<>(enemyRet);
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0f;
+                                if (rt == double.class) return 0d;
+                                return null;
+                            });
+            com.fs.starfarer.api.combat.CombatEngineAPI mutableEngine =
+                    (com.fs.starfarer.api.combat.CombatEngineAPI) java.lang.reflect.Proxy.newProxyInstance(
+                            com.fs.starfarer.api.combat.CombatEngineAPI.class.getClassLoader(),
+                            new Class<?>[] { com.fs.starfarer.api.combat.CombatEngineAPI.class },
+                            (p, m, a) -> {
+                                String n = m.getName();
+                                if ("getFleetManager".equals(n) && a != null && a.length == 1 && Integer.valueOf(1).equals(a[0])) {
+                                    return mutableEnemyFm;
+                                }
+                                if ("getTotalElapsedTime".equals(n)) return simClock[0];
+                                Class<?> rt = m.getReturnType();
+                                if (rt == boolean.class) return false;
+                                if (rt == int.class) return 0;
+                                if (rt == float.class) return 0f;
+                                if (rt == double.class) return 0d;
+                                return null;
+                            });
+
+            BattleGroupState eLatch = new BattleGroupState(1, null);
+            eLatch.factionId = "tritachyon";
+            eLatch.useConvergence = true;
+            // Deliberately keep battleGroupDoctrineSynced=false (pre-battle state before enemy Wave 1 deploys)
+            divisionai.DivisionDeploymentDialogOrganizer organizer = new divisionai.DivisionDeploymentDialogOrganizer();
+            organizer.setBattleContext(pG, eLatch, null);
+
+            var opening = organizer.resolveOrLatchEnemyWingModel(mutableEngine, java.util.Collections.emptyList(), pSelected);
+            String openingDoctrine = opening.doctrineLine;
+            String openingFormation = opening.formationLine;
+            java.util.List<String> openingIntel = new java.util.ArrayList<>(opening.intelLines);
+
+            // Simulate heavy mid-battle combat: 2 capitals destroyed, carrier retreated, only 1 frigate remains deployed,
+            // Alpha Core destroyed (Convergence lost), doctrine/formation mutated, player fleet depleted.
+            simClock[0] = 60f;
+            enemyDes.add(enemyRes.remove(0));
+            enemyRet.add(enemyRes.remove(0));
+            enemyDes.add(enemyRes.remove(0));
+            enemyDep.add(enemyRes.remove(0));
+            eLatch.useConvergence = false;
+            eLatch.battleGroupDoctrineSynced = true;
+            eLatch.authority = PermanentDivisionManager.OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+            eLatch.operationalAnchor = PermanentDivisionManager.OperationalAnchor.OPEN_FLOTILLA;
+            eLatch.activeFleetWideFormation = PermanentDivisionManager.FleetWideFormation.values()[0];
+
+            var midBattle = organizer.resolveOrLatchEnemyWingModel(
+                    mutableEngine, java.util.Collections.singletonList(pDd1), java.util.Collections.emptyList());
+            var directMidBattle = divisionai.DeploymentBriefingWings.buildEnemyWingModel(
+                    mutableEngine, eLatch, null, pSelected);
+
+            BattleGroupState nextBattleEnemy = new BattleGroupState(1, null);
+            nextBattleEnemy.factionId = "pirates";
+            organizer.setBattleContext(pG, nextBattleEnemy, null);
+            var nextBattle = organizer.resolveOrLatchEnemyWingModel(mutableEngine, java.util.Collections.emptyList(), pSelected);
+
+            boolean preBattleUsedFactionDoc = opening.likelyAuthority != PermanentDivisionManager.OtcAuthority.COMMAND_BY_DIRECTION
+                    || !openingDoctrine.contains("Linear Warfare");
+            boolean frozenMidBattle = (midBattle == opening)
+                    && midBattle.totalEnemyShips == 4
+                    && openingDoctrine.equals(midBattle.doctrineLine)
+                    && openingFormation.equals(midBattle.formationLine)
+                    && openingIntel.equals(midBattle.intelLines);
+            boolean directSeesFullOrderOfBattle = directMidBattle.totalEnemyShips == 4;
+            boolean resetsForNewBattle = (nextBattle != opening) && "pirates".equals(nextBattle.faction.factionId);
+
+            check(preBattleUsedFactionDoc && frozenMidBattle && directSeesFullOrderOfBattle && resetsForNewBattle,
+                    "Enemy Intel assessment stays fixed at deployment across mid-battle casualties/OTC changes",
+                    "preDoc=" + preBattleUsedFactionDoc + " frozen=" + frozenMidBattle
+                            + " directTotal=" + directMidBattle.totalEnemyShips
+                            + " reset=" + resetsForNewBattle
+                            + " openingDoc=" + openingDoctrine);
+        } catch (Exception ex) {
+            check(false, "Enemy Intel assessment stays fixed at deployment", ex.toString());
+        }
     }
 
     /**

@@ -205,6 +205,12 @@ public class DivisionDeploymentDialogOrganizer {
     private CustomPanelAPI activeRightWingPanel = null;
     private String lastLeftWingSig = "";
     private String lastRightWingSig = "";
+    // Battle-scoped frozen Enemy Intel assessment: captured once at initial deployment and held fixed
+    // across mid-battle deployment dialog reopens, wing toggles, casualties, retreats, and OTC changes.
+    private DeploymentBriefingWings.EnemyWingModel latchedEnemyWingModel = null;
+    private boolean latchedEnemyWingFinalized = false;
+    private CombatEngineAPI latchedEnemyWingEngine = null;
+    private BattleGroupState latchedEnemyWingGroup = null;
     private int compactOpenWingSide = 0; // 720p single-wing toggle: -1 = left, +1 = right, 0 = closed
     private boolean wideLeftWingOpen = true; // Wide-screen independent left-wing toggle (default open)
     private boolean wideRightWingOpen = true; // Wide-screen independent right-wing toggle (default open)
@@ -709,6 +715,16 @@ public class DivisionDeploymentDialogOrganizer {
 
     public void advance(CombatEngineAPI engine) {
         if (engine == null || BattlefieldFirepowerEvaluator.isSimulationEngine(engine)) return;
+        // Latch the initial Enemy Intel assessment at battle start (before combat casualties/retreats or
+        // mid-battle OTC state mutations), even if the right wing starts closed (e.g. 720p compact mode)
+        // or the encounter opens directly into combat.
+        if (enemyGroup != null
+                && (!latchedEnemyWingFinalized
+                        || latchedEnemyWingModel == null
+                        || engine != latchedEnemyWingEngine
+                        || enemyGroup != latchedEnemyWingGroup)) {
+            resolveOrLatchEnemyWingModel(engine, null, null);
+        }
         CombatUIAPI ui = engine.getCombatUI();
         if (ui == null) return;
         // Fast path during combat / Warroom when the deployment dialog is closed and no emergency OTC modal is active
@@ -2921,7 +2937,11 @@ public class DivisionDeploymentDialogOrganizer {
             lastLeftWingSig = leftSig;
         }
 
-        String rightSig = buildRightWingSignature(engine, layout, deployedMembers, reserveMembers);
+        // Always ensure the battle's opening Enemy Intel assessment is latched before visibility checks
+        // so toggling the wing open later mid-battle displays the fixed deployment-time assessment.
+        DeploymentBriefingWings.EnemyWingModel latchedEnemyModel = resolveOrLatchEnemyWingModel(
+                engine, deployedMembers, reserveMembers);
+        String rightSig = buildRightWingSignature(layout, latchedEnemyModel);
         if (!layout.showRight) {
             if (activeRightWingPanel != null) {
                 try {
@@ -2939,13 +2959,8 @@ public class DivisionDeploymentDialogOrganizer {
                 }
                 activeRightWingPanel = null;
             }
-            List<FleetMemberAPI> playerRefRoster = new ArrayList<>();
-            if (deployedMembers != null) playerRefRoster.addAll(deployedMembers);
-            if (reserveMembers != null) playerRefRoster.addAll(filterNonAllyMembers(reserveMembers));
-            DeploymentBriefingWings.EnemyWingModel eModel = DeploymentBriefingWings.buildEnemyWingModel(
-                    engine, enemyGroup, null, playerRefRoster);
             CustomPanelAPI rightPanel = DeploymentBriefingWings.createEnemyWingPanel(
-                    eModel,
+                    latchedEnemyModel,
                     layout.wingWidth,
                     layout.maxWingHeight,
                     true,
@@ -2962,6 +2977,59 @@ public class DivisionDeploymentDialogOrganizer {
             }
             lastRightWingSig = rightSig;
         }
+    }
+
+    /**
+     * Captures the Enemy Intel assessment once at initial deployment and returns the exact frozen model
+     * for the remainder of the battle (resetting only when a new {@link CombatEngineAPI} or enemy
+     * {@link BattleGroupState} begins).
+     */
+    public DeploymentBriefingWings.EnemyWingModel resolveOrLatchEnemyWingModel(
+            CombatEngineAPI engine,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> reserveMembers) {
+        if (engine != latchedEnemyWingEngine || enemyGroup != latchedEnemyWingGroup) {
+            latchedEnemyWingModel = null;
+            latchedEnemyWingFinalized = false;
+            latchedEnemyWingEngine = engine;
+            latchedEnemyWingGroup = enemyGroup;
+        }
+        if (latchedEnemyWingFinalized && latchedEnemyWingModel != null) {
+            return latchedEnemyWingModel;
+        }
+        float elapsed = 0f;
+        try {
+            if (engine != null) elapsed = engine.getTotalElapsedTime(false);
+        } catch (Throwable ignored) {
+        }
+        boolean combatStarted = elapsed > 0.05f;
+        if (latchedEnemyWingModel != null && combatStarted) {
+            latchedEnemyWingFinalized = true;
+            return latchedEnemyWingModel;
+        }
+        List<FleetMemberAPI> playerRefRoster = new ArrayList<>();
+        if (deployedMembers != null) playerRefRoster.addAll(deployedMembers);
+        if (reserveMembers != null) playerRefRoster.addAll(filterNonAllyMembers(reserveMembers));
+        if (playerRefRoster.isEmpty() && engine != null) {
+            try {
+                playerRefRoster.addAll(DeploymentBriefingWings.collectFullSideRoster(engine.getFleetManager(0), true));
+            } catch (Throwable ignored) {
+            }
+        }
+        DeploymentBriefingWings.EnemyWingModel candidate = DeploymentBriefingWings.buildEnemyWingModel(
+                engine, enemyGroup, null, playerRefRoster);
+        if (latchedEnemyWingModel == null
+                || candidate.totalEnemyShips > 0
+                || DeploymentBriefingWings.isDwellerModel(candidate)) {
+            latchedEnemyWingModel = candidate;
+        }
+        if (latchedEnemyWingModel != null
+                && (latchedEnemyWingModel.totalEnemyShips > 0
+                        || DeploymentBriefingWings.isDwellerModel(latchedEnemyWingModel)
+                        || combatStarted)) {
+            latchedEnemyWingFinalized = true;
+        }
+        return latchedEnemyWingModel;
     }
 
     private String buildLeftWingSignature(
@@ -3019,39 +3087,15 @@ public class DivisionDeploymentDialogOrganizer {
     }
 
     private String buildRightWingSignature(
-            CombatEngineAPI engine,
             DeploymentBriefingWings.WingLayout layout,
-            List<FleetMemberAPI> deployedMembers,
-            List<FleetMemberAPI> reserveMembers) {
-        StringBuilder sb = new StringBuilder(128);
+            DeploymentBriefingWings.EnemyWingModel latchedModel) {
+        StringBuilder sb = new StringBuilder(64);
         sb.append(layout.dualMode ? 'D' : 'C')
                 .append('|').append(Math.round(layout.wingWidth))
                 .append('x').append(Math.round(layout.maxWingHeight))
                 .append('@').append(Math.round(layout.rightX))
-                .append(',').append(Math.round(layout.topOffset));
-        if (enemyGroup != null) {
-            sb.append('|').append(enemyGroup.factionId)
-                    .append('|').append(enemyGroup.authority)
-                    .append('|').append(enemyGroup.operationalAnchor)
-                    .append('|').append(enemyGroup.activeFleetWideFormation)
-                    .append('|').append(enemyGroup.useConvergence ? '1' : '0');
-        }
-        int eDep = 0;
-        int eRes = 0;
-        try {
-            if (engine != null && engine.getFleetManager(1) != null) {
-                if (engine.getFleetManager(1).getDeployedCopy() != null) {
-                    eDep = engine.getFleetManager(1).getDeployedCopy().size();
-                }
-                if (engine.getFleetManager(1).getReservesCopy() != null) {
-                    eRes = engine.getFleetManager(1).getReservesCopy().size();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        int pTot = (deployedMembers != null ? deployedMembers.size() : 0)
-                + (reserveMembers != null ? reserveMembers.size() : 0);
-        sb.append("|E:").append(eDep).append('/').append(eRes).append("|P:").append(pTot);
+                .append(',').append(Math.round(layout.topOffset))
+                .append("|M:").append(System.identityHashCode(latchedModel));
         return sb.toString();
     }
 
