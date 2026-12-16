@@ -35,7 +35,9 @@ public class DivisionOtcCommandManager {
     private static final Logger LOG = Global.getLogger(DivisionOtcCommandManager.class);
 
     public static final float OTC_REASSIGN_COMMAND_POINT_COST_FRACTION = 0.75f;
-    public static final float FLEET_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS = 120.0f;
+    public static final float FLEET_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS = 60.0f;
+    public static final float CONVERGENCE_FLAGSHIP_LOSS_SECONDS = 20.0f;
+    public static final float CONVERGENCE_OTC_LOSS_SECONDS = 10.0f;
     public static final float LOWER_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS = 30.0f;
     public static final float OTC_NOT_DEPLOYED_MAX_CP_MULT = 0.25f;
     public static final float OTC_NOT_DEPLOYED_CP_RATE_MULT = 0.50f;
@@ -275,6 +277,7 @@ public class DivisionOtcCommandManager {
         if (playerGroup != null) {
             playerGroup.preferredOtcShipId = id;
             playerGroup.otcManuallyAssigned = hasId;
+            playerGroup.playerOtcReleasedByRetreat = false;
         }
     }
 
@@ -523,11 +526,6 @@ public class DivisionOtcCommandManager {
     /** Returns true if the given side's OTC is currently disabled by a flagship loss. */
     public static boolean isOtcDisabled(BattleGroupState group, float now) {
         if (group == null) return false;
-        if (group.side == 0 && !group.isAlliedAi && group.useConvergence
-                && getPlayerConvergenceFlagshipOverride() != null
-                && getPlayerConvergenceFlagshipOverride().isAlive()) {
-            return false;
-        }
         return now < group.otcDisabledUntilTime;
     }
 
@@ -545,9 +543,8 @@ public class DivisionOtcCommandManager {
     }
 
     /**
-     * Feature A: Before battle (preBattle == true), the player may freely change OTC, picking and un-picking
-     * any Alpha Core as they wish. During battle (preBattle == false), once the OTC is an Alpha Core (by
-     * deployed start, deliberate mid-battle swap, or Convergence takeover), OTC changes are locked.
+     * A Convergence selection locks Change in combat, even in reserve. A deployed OTC's
+     * withdrawal releases the lock only if there is no eligible successor.
      */
     public static boolean isPlayerOtcLockedByAlphaCoreInBattle(
             CombatEngineAPI engine,
@@ -560,7 +557,22 @@ public class DivisionOtcCommandManager {
         if (isAlphaCoreOtcLockedInBattle(playerGroup)) {
             return true;
         }
+        // The deployment grid can still show a withdrawn or destroyed command ship.
+        if (isEmergencyPlayerOtcSelectionPending(playerGroup)
+                || (playerGroup != null && playerGroup.playerOtcReleasedByRetreat)
+                || isLostPlayerOtcMember(playerGroup, currentFlagshipMember)) return false;
         return isActivePlayerOtcAlphaCore(engine, currentFlagshipMember, playerGroup);
+    }
+
+    static boolean isPlayerOtcChangeDisrupted(BattleGroupState group, float now) {
+        return isOtcDisabled(group, now) && !group.playerOtcReleasedByRetreat
+                && !isEmergencyPlayerOtcSelectionPending(group);
+    }
+
+    static boolean isLostPlayerOtcMember(BattleGroupState group, FleetMemberAPI member) {
+        return group != null && member != null && member.getId() != null
+                && (group.recordedOtcLossShipIds.contains(member.getId())
+                || group.recordedRetreatingShipIds.contains(member.getId()));
     }
 
     /**
@@ -657,7 +669,8 @@ public class DivisionOtcCommandManager {
                 if (m == null || m.isFighterWing() || m.getId() == null) continue;
                 processedMemberIds.add(m.getId());
                 ShipAPI ship = findLiveShipForMember(engine, m.getId());
-                if (ship != null && (!ship.isAlive() || ship.isHulk())) continue;
+                if (isLostPlayerOtcMember(playerGroup, m) || (ship != null && (!ship.isAlive() || ship.isHulk()
+                        || isShipRetreatedFromBattle(engine, playerGroup, ship)))) continue;
 
                 boolean isDivLeader = m.getId().equals(leaderId) || activeCombatDivisionLeaders.contains(m.getId());
                 boolean isAlpha = DivisionDeploymentDialogOrganizer.isFlagshipAlphaCoreEquipped(null, m, null)
@@ -682,7 +695,8 @@ public class DivisionOtcCommandManager {
             if (m == null || m.isFighterWing() || m.getId() == null) continue;
             if (processedMemberIds.contains(m.getId())) continue;
             ShipAPI ship = findLiveShipForMember(engine, m.getId());
-            if (ship != null && (!ship.isAlive() || ship.isHulk())) continue;
+            if (isLostPlayerOtcMember(playerGroup, m) || (ship != null && (!ship.isAlive() || ship.isHulk()
+                    || isShipRetreatedFromBattle(engine, playerGroup, ship)))) continue;
 
             boolean isDivLeader = activeCombatDivisionLeaders.contains(m.getId());
             boolean isAlpha = DivisionDeploymentDialogOrganizer.isFlagshipAlphaCoreEquipped(null, m, null)
@@ -752,11 +766,11 @@ public class DivisionOtcCommandManager {
             float now) {
         if (candidate == null) return false;
         if (!preBattle && isAlphaCoreOtcLockedInBattle(playerGroup)) {
-            notifyPlayer(engine, "OTC cannot be changed during battle once a Convergence OTC holds command.", false);
+            notifyPlayer(engine, "OTC cannot be changed while a Convergence OTC holds command.", false);
             return false;
         }
         boolean emergency = isEmergencyPlayerOtcSelectionPending(playerGroup);
-        if (!preBattle && !emergency && playerGroup != null && isOtcDisabled(playerGroup, now) && !candidate.alphaCore) {
+        if (!preBattle && isPlayerOtcChangeDisrupted(playerGroup, now) && !candidate.alphaCore) {
             notifyPlayer(engine, String.format(Locale.ROOT,
                     "OTC disabled for %.0fs following flagship destruction.",
                     getOtcDisabledSecondsRemaining(playerGroup, now)), false);
@@ -787,14 +801,10 @@ public class DivisionOtcCommandManager {
         if (playerGroup != null) {
             playerGroup.otc = new CommanderProfile(person, candidate.commanderName);
             playerGroup.lastOtcReassignmentTime = now;
-            if (resolvedShip != null) {
-                playerGroup.activeFleetFlagship = resolvedShip;
-                playerGroup.designatedSuccessorFlagship = resolvedShip;
-            }
+            playerGroup.activeFleetFlagship = resolvedShip;
+            playerGroup.designatedSuccessorFlagship = resolvedShip;
             if (candidate.alphaCore) {
                 playerGroup.useConvergence = true;
-                playerGroup.otcDisabledUntilTime = -100f;
-                playerGroup.otcDisabledWarningActive = false;
                 if (!preBattle) {
                     lockPlayerAlphaCoreOtcInBattle(playerGroup);
                     if (resolvedShip != null) {
@@ -1085,7 +1095,7 @@ public class DivisionOtcCommandManager {
 
     /**
      * Checks whether a side's active fleet flagship (or an enemy division flagship) was destroyed;
-     * if so, disables that side's OTC for 120s (overall commander) or 30s (lower/no station) and emits
+     * if so, disables that side's OTC based on the lost ship and officer and emits
      * top-left HUD warnings.
      */
     public static void updateFlagshipLossCommandDisruption(
@@ -1142,6 +1152,19 @@ public class DivisionOtcCommandManager {
         }
     }
 
+    private static void releasePlayerConvergenceOtc(BattleGroupState group) {
+        clearPlayerAlphaCoreOtcLockInBattle(group);
+        setPlayerConvergenceFlagshipOverride(null);
+        markInitialPlayerOtcAlphaCore(false);
+        setPreferredPlayerOtcMemberId(group, null);
+        autoSelectedPlayerOtcMemberId = null;
+        initialDefaultPlayerFlagship = null;
+        group.designatedSuccessorFlagship = null;
+        group.activeFleetFlagship = null;
+        group.useConvergence = false;
+        group.otc = new CommanderProfile(null, "Fleet Command");
+    }
+
     public static void checkGroupFlagshipLoss(
             CombatEngineAPI engine,
             BattleGroupState group,
@@ -1152,11 +1175,13 @@ public class DivisionOtcCommandManager {
         if (flagship == null) return;
         String flagshipId = flagship.getId();
         if (flagshipId == null) return;
-        if (flagship.isRetreating() || flagship.isDirectRetreat()) {
+        boolean withdrawing = flagship.isRetreating() || flagship.isDirectRetreat();
+        if (withdrawing) {
             recordRetreatingShip(group, flagship);
         }
         boolean destroyed = !flagship.isAlive() || flagship.isHulk();
-        if (!destroyed) return;
+        // A live withdrawal order relinquishes Convergence command before map exit.
+        if (!destroyed && !withdrawing) return;
 
         if (group.recordedOtcLossShipIds.contains(flagshipId)) {
             return;
@@ -1167,6 +1192,7 @@ public class DivisionOtcCommandManager {
                 || (group.otc != null && isAlphaCoreOfficer(group.otc.person))
                 || (group.side == 0 && !group.isAlliedAi && isAlphaCoreOtcLockedInBattle(group));
 
+        if (!destroyed && !wasAlphaCoreOtc) return;
         if (retreated) {
             recordOtcLossShip(group, flagship);
             if (wasAlphaCoreOtc) {
@@ -1183,114 +1209,62 @@ public class DivisionOtcCommandManager {
                 } else {
                     group.activeFleetFlagship = null;
                 }
+            } else if (wasAlphaCoreOtc) {
+                releasePlayerConvergenceOtc(group);
+                group.playerOtcReleasedByRetreat = true;
             } else {
                 group.activeFleetFlagship = null;
             }
             return;
         }
 
-        // Feature B: If an Alpha Core OTC is destroyed, any other eligible Alpha Core ship deployed in battle
-        // on that side is automatically chosen to be OTC.
-        if (wasAlphaCoreOtc) {
-            ShipAPI nextAlpha = findBestDeployedAlphaCoreSuccessor(engine, group, flagship);
-            if (nextAlpha != null) {
-                recordOtcLossShip(group, flagship);
-                promoteShipToGroupOtc(engine, group, nextAlpha, now, true);
-                String oldName = flagship.getName() != null ? flagship.getName() : "Convergence Flagship";
-                String newName = nextAlpha.getName() != null ? nextAlpha.getName() : "Convergence Vessel";
-                String sideLabel = group.side == 0 ? (group.isAlliedAi ? "Allied" : "Player") : "Enemy";
-                String line = String.format(Locale.ROOT,
-                        "[DivisionAI] %s Convergence OTC \"%s\" destroyed -> \"%s\" automatically assumes Convergence OTC.",
-                        sideLabel, oldName, newName);
-                if (DivisionAISettings.isDebugLoggingEnabled()) {
-                    LOG.info(line);
-                    if (DivisionCombatLog.simLogSink != null) {
-                        DivisionCombatLog.simLogSink.add(String.format(Locale.ROOT, "[t=%5.1fs] %s", Math.max(0f, now), line));
-                    }
-                }
-                if (announce) {
-                    notifyPlayer(engine, String.format(Locale.ROOT,
-                            "Convergence OTC \"%s\" destroyed! \"%s\" automatically assumes Convergence OTC.",
-                            oldName, newName), true);
-                }
-                return;
-            }
-            if (isNonHumanConvergenceGroup(group)
-                    || Boolean.TRUE.equals(group.forceConvergenceOverride)) {
-                recordOtcLossShip(group, flagship);
-                group.activeFleetFlagship = null;
-                return;
-            }
-            // No other deployed Alpha Core ship remains on this side — lift Alpha Core lock and fall through
-            group.useConvergence = false;
-            if (group.side == 0 && !group.isAlliedAi) {
-                clearPlayerAlphaCoreOtcLockInBattle(group);
-                setPlayerConvergenceFlagshipOverride(null);
-            }
-        } else if (group.useConvergence || Boolean.TRUE.equals(group.forceConvergenceOverride)) {
+        // A swarm or forced simulation can use Convergence without an actual OTC officer.
+        // Preserve its existing distributed-command fallback, not a fictitious officer casualty.
+        if (!wasAlphaCoreOtc && (isNonHumanConvergenceGroup(group) || Boolean.TRUE.equals(group.forceConvergenceOverride))) {
             recordOtcLossShip(group, flagship);
             group.activeFleetFlagship = null;
             return;
-        } else if ((group.side != 0 || group.isAlliedAi) && !isMessSwarmGroup(group)) {
-            // If a non-Alpha flagship dies on an AI side while an Alpha Core ship is deployed (e.g. wave reinforcement),
-            // promote the Alpha Core immediately into Convergence OTC without emitting a contradictory 120s blackout.
-            ShipAPI alphaTakeover = findBestDeployedAlphaCoreSuccessor(engine, group, flagship);
-            if (alphaTakeover != null) {
-                recordOtcLossShip(group, flagship);
-                promoteShipToGroupOtc(engine, group, alphaTakeover, now, true);
-                String oldName = flagship.getName() != null ? flagship.getName() : "Flagship";
-                String newName = alphaTakeover.getName() != null ? alphaTakeover.getName() : "Convergence Vessel";
-                String sideLabel = group.side == 0 ? "Allied" : "Enemy";
-                String line = String.format(Locale.ROOT,
-                        "[DivisionAI] %s flagship \"%s\" destroyed -> \"%s\" assumes Convergence OTC.",
-                        sideLabel, oldName, newName);
-                if (DivisionAISettings.isDebugLoggingEnabled()) {
-                    LOG.info(line);
-                    if (DivisionCombatLog.simLogSink != null) {
-                        DivisionCombatLog.simLogSink.add(String.format(Locale.ROOT, "[t=%5.1fs] %s", Math.max(0f, now), line));
-                    }
-                }
-                if (announce) {
-                    notifyPlayer(engine, String.format(Locale.ROOT,
-                            "%s flagship \"%s\" destroyed! \"%s\" assumes Convergence OTC.",
-                            sideLabel, oldName, newName), true);
-                }
-                return;
-            }
         }
 
-        if (isOtcDisabled(group, now)) {
-            recordOtcLossShip(group, flagship);
-            if (group.side != 0 || group.isAlliedAi) {
-                ShipAPI successor = selectSuccessorShipByHierarchy(engine, group, flagship, false);
-                group.designatedSuccessorFlagship = successor;
-                if (successor != null) {
-                    promoteShipToGroupOtc(engine, group, successor, now, false);
-                } else {
-                    group.activeFleetFlagship = null;
-                }
-            } else {
-                group.activeFleetFlagship = null;
-                if (group.designatedSuccessorFlagship == flagship) {
-                    group.designatedSuccessorFlagship = null;
-                }
-            }
-            return;
-        }
-
+        // Succession selects the officer immediately. The destroyed ship determines the
+        // command delay, independently of who takes over or when the UI refreshes.
+        boolean player = group.side == 0 && !group.isAlliedAi;
         boolean overallCommanderAboard = isFleetOverallCommanderAboard(engine, group, flagship);
-        float blackout = overallCommanderAboard
-                ? FLEET_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS
-                : LOWER_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS;
+        float blackout = wasAlphaCoreOtc
+                ? (overallCommanderAboard ? CONVERGENCE_FLAGSHIP_LOSS_SECONDS : CONVERGENCE_OTC_LOSS_SECONDS)
+                : (overallCommanderAboard ? FLEET_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS
+                                         : LOWER_COMMANDER_FLAGSHIP_LOSS_BLACKOUT_SECONDS);
         group.otcDisabledUntilTime = Math.max(group.otcDisabledUntilTime, now + blackout);
         group.otcDisabledWarningActive = true;
         recordOtcLossShip(group, flagship);
-        if (overallCommanderAboard) {
-            group.overallCommanderLost = true;
-        }
+        if (overallCommanderAboard) group.overallCommanderLost = true;
 
         String shipName = flagship.getName() != null ? flagship.getName() : "Flagship";
-        String durationStr = overallCommanderAboard ? "2 minutes (120s)" : "30 seconds";
+        String durationStr = (int) Math.ceil(getOtcDisabledSecondsRemaining(group, now)) + " seconds";
+        ShipAPI nextAlpha = wasAlphaCoreOtc || (!player && !isMessSwarmGroup(group))
+                ? findBestDeployedAlphaCoreSuccessor(engine, group, flagship) : null;
+        if (nextAlpha != null) {
+            promoteShipToGroupOtc(engine, group, nextAlpha, now, true);
+            String sideLabel = player ? "Player" : (group.isAlliedAi ? "Allied" : "Enemy");
+            String newName = nextAlpha.getName() != null ? nextAlpha.getName() : "Convergence Vessel";
+            String line = String.format(Locale.ROOT,
+                    "%s %s \"%s\" destroyed. \"%s\" assumes Convergence OTC. Orders disrupted for %s.",
+                    sideLabel, wasAlphaCoreOtc ? "Convergence OTC" : "flagship", shipName, newName, durationStr);
+            if (DivisionAISettings.isDebugLoggingEnabled()) {
+                LOG.info("[DivisionAI] " + line);
+                if (DivisionCombatLog.simLogSink != null) {
+                    DivisionCombatLog.simLogSink.add(String.format(Locale.ROOT, "[t=%5.1fs] [DivisionAI] %s", Math.max(0f, now), line));
+                }
+            }
+            if (announce) notifyPlayer(engine, line, group.side == 1);
+            return;
+        }
+        if (wasAlphaCoreOtc) {
+            if (player) releasePlayerConvergenceOtc(group);
+            else if (!isNonHumanConvergenceGroup(group) && !Boolean.TRUE.equals(group.forceConvergenceOverride)) {
+                group.useConvergence = false;
+            }
+        }
         String stationDesc = wasAlphaCoreOtc
                 ? "final Convergence OTC"
                 : (overallCommanderAboard ? "overall fleet commander" : "subordinate OTC");
@@ -1319,8 +1293,7 @@ public class DivisionOtcCommandManager {
 
         if (group.side == 0 && !group.isAlliedAi) {
             // Feature C: Player side's OTC ship destroyed -> pause game and open OTC selection screen
-            group.preferredOtcShipId = null;
-            preferredPlayerOtcMemberId = null;
+            setPreferredPlayerOtcMemberId(group, null);
             autoSelectedPlayerOtcMemberId = null;
             group.activeFleetFlagship = null;
             group.designatedSuccessorFlagship = selectSuccessorShipByHierarchy(engine, group, flagship, false);
@@ -1350,6 +1323,15 @@ public class DivisionOtcCommandManager {
         float bestScore = -Float.MAX_VALUE;
         for (ShipAPI s : pool) {
             if (!isAlphaCoreControlledShip(s)) continue;
+            if (excludedLostShip != null) {
+                if (!DivisionAutoFormer.isEligibleCombatHull(s)) continue;
+                FleetMemberAPI oldMember = excludedLostShip.getFleetMember();
+                FleetMemberAPI candidate = s.getFleetMember();
+                if (candidate != null && candidate.isCivilian()) continue;
+                if (oldMember != null && oldMember.getFleetData() != null && oldMember.getFleetData().getFleet() != null
+                        && candidate != null && candidate.getFleetData() != null && candidate.getFleetData().getFleet() != null
+                        && oldMember.getFleetData().getFleet() != candidate.getFleetData().getFleet()) continue;
+            }
             float score = scoreSuccessorCandidate(s, group, true);
             if (score > bestScore) {
                 bestScore = score;
@@ -1460,8 +1442,6 @@ public class DivisionOtcCommandManager {
         boolean isAlpha = isAlphaCoreAutoTransfer || isAlphaCoreControlledShip(successor);
         if (isAlpha) {
             group.useConvergence = true;
-            group.otcDisabledUntilTime = -100f;
-            group.otcDisabledWarningActive = false;
         }
 
         if (group.side == 0 && !group.isAlliedAi) {
@@ -1497,11 +1477,12 @@ public class DivisionOtcCommandManager {
                 out.add(s);
             }
         }
-        if (group != null && group.divisions != null) {
+        if ((engine == null || engine.getShips() == null) && group != null && group.divisions != null) {
             for (DivisionState d : group.divisions) {
                 if (d == null || d.members == null) continue;
                 for (ShipAPI s : d.members) {
                     if (s == null || s == excludedLostShip || seen.contains(s)) continue;
+                    if (s.getOwner() != wantSide || s.isAlly() != wantAlly) continue;
                     if (s.isFighter() || s.isShuttlePod() || s.isStationModule()) continue;
                     if (!s.isAlive() || s.isHulk() || s.isExpired()) continue;
                     if (isShipRetreatedFromBattle(engine, group, s)) continue;
@@ -1823,36 +1804,23 @@ public class DivisionOtcCommandManager {
     }
 
     /**
-     * Returns true if the destroyed flagship carried the fleet's overall commander (120s blackout)
-     * rather than a commander of lower or no station (30s blackout).
+     * A manual OTC can command from another warship. Prefer the actual fleet flag when
+     * available, even if the destroyed hull has already lost its captain reference.
      */
     public static boolean isFleetOverallCommanderAboard(
             CombatEngineAPI engine,
             BattleGroupState group,
             ShipAPI flagship) {
-        if (flagship == null) return false;
-        if (group != null && group.overallCommanderLost) {
-            return false;
-        }
-        if (group != null && group.otcManuallyAssigned) {
-            boolean isOriginalFlagship = flagship.getFleetMember() != null && flagship.getFleetMember().isFlagship();
-            if (!isOriginalFlagship) {
-                return false;
-            }
-        }
+        if (flagship == null || (group != null && group.overallCommanderLost)) return false;
+        FleetMemberAPI member = flagship.getFleetMember();
+        if (member != null) return member.isFlagship();
+        if (group != null && group.otcManuallyAssigned) return false;
         PersonAPI cap = flagship.getCaptain();
         boolean hasNonDefaultCaptain = (cap != null && !cap.isDefault());
         boolean isPlayerPiloted = (engine != null && group != null && group.side == 0 && !group.isAlliedAi
                 && flagship == engine.getPlayerShip());
         if (!hasNonDefaultCaptain && !isPlayerPiloted) {
             return false;
-        }
-        try {
-            FleetMemberAPI member = flagship.getFleetMember();
-            if (member != null && member.isFlagship()) {
-                return true;
-            }
-        } catch (Throwable ignored) {
         }
         if (isPlayerPiloted) {
             return true;
@@ -2336,11 +2304,24 @@ public class DivisionOtcCommandManager {
     public static ShipAPI resolveActiveFleetFlagship(CombatEngineAPI engine, BattleGroupState group) {
         if (group == null) return null;
         boolean isPlayerGroup = (group.side == 0 && !group.isAlliedAi);
+        // Do not let default flagship selection silently undo a last-core release.
+        if (isPlayerGroup && isEmergencyPlayerOtcSelectionPending(group)) return null;
+        if (isPlayerGroup && group.playerOtcReleasedByRetreat) {
+            if (engine != null && engine.getShips() != null) {
+                for (ShipAPI ship : engine.getShips()) {
+                    if (ship == null || ship.getOwner() != 0 || ship.isAlly() || !ship.isAlive() || ship.isHulk()
+                            || ship.isExpired() || ship.getFleetMember() == null || !ship.getFleetMember().isFlagship()) continue;
+                    if (!isAlphaCoreControlledShip(ship) && !isShipRetreatedFromBattle(engine, group, ship)) return ship;
+                }
+            }
+            return null;
+        }
         if (isPlayerGroup
                 && playerConvergenceFlagshipOverride != null
                 && playerConvergenceFlagshipOverride.isAlive()
                 && !playerConvergenceFlagshipOverride.isHulk()
-                && !playerConvergenceFlagshipOverride.isExpired()) {
+                && !playerConvergenceFlagshipOverride.isExpired()
+                && !isShipRetreatedFromBattle(engine, group, playerConvergenceFlagshipOverride)) {
             return playerConvergenceFlagshipOverride;
         }
         String prefId = isPlayerGroup ? getPreferredPlayerOtcMemberId(group) : null;
@@ -2351,6 +2332,7 @@ public class DivisionOtcCommandManager {
                     if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
                     if (s.getOwner() != 0 || s.isAlly()) continue;
                     String mId = (s.getFleetMember() != null) ? s.getFleetMember().getId() : null;
+                    if (isShipRetreatedFromBattle(engine, group, s)) continue;
                     if (prefId.equals(s.getId())
                             || (mId != null && prefId.equals(mId))) {
                         return s;
@@ -2468,7 +2450,8 @@ public class DivisionOtcCommandManager {
                         if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
                         if (s.isFighter() || s.isShuttlePod() || s.isStationModule()) continue;
                         if (s.getOwner() != 0 || s.isAlly()) continue;
-                        if (s.getFleetMember() != null && s.getFleetMember().isFlagship() && isAlphaCoreControlledShip(s)) {
+                        if (!isShipRetreatedFromBattle(engine, group, s) && s.getFleetMember() != null
+                                && s.getFleetMember().isFlagship() && isAlphaCoreControlledShip(s)) {
                             return s;
                         }
                     }
@@ -2487,7 +2470,7 @@ public class DivisionOtcCommandManager {
                         && playerPiloted.isAlive()
                         && !playerPiloted.isHulk()
                         && playerPiloted.getOwner() == 0
-                        && !playerPiloted.isAlly()) {
+                        && !playerPiloted.isAlly() && !isShipRetreatedFromBattle(engine, group, playerPiloted)) {
                     return playerPiloted;
                 }
             }
@@ -2497,7 +2480,7 @@ public class DivisionOtcCommandManager {
                         if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
                         if (s.isFighter() || s.isShuttlePod() || s.isStationModule()) continue;
                         if (s.getOwner() != group.side || s.isAlly() != group.isAlliedAi) continue;
-                        if (s.getFleetMember() != null && s.getFleetMember().isFlagship()) {
+                        if (!isShipRetreatedFromBattle(engine, group, s) && s.getFleetMember() != null && s.getFleetMember().isFlagship()) {
                             return s;
                         }
                     }
@@ -2540,7 +2523,8 @@ public class DivisionOtcCommandManager {
             if (initialDefaultPlayerFlagship != null
                     && initialDefaultPlayerFlagship.isAlive()
                     && !initialDefaultPlayerFlagship.isHulk()
-                    && !initialDefaultPlayerFlagship.isExpired()) {
+                    && !initialDefaultPlayerFlagship.isExpired()
+                    && !isShipRetreatedFromBattle(engine, group, initialDefaultPlayerFlagship)) {
                 return initialDefaultPlayerFlagship;
             }
             // If the first division in the player's deployed order is Alpha Core-led (or no human division exists),
@@ -2553,6 +2537,7 @@ public class DivisionOtcCommandManager {
                 List<ShipAPI> alive = d.getAliveMembers();
                 if (alive.isEmpty()) continue;
                 ShipAPI f = (d.flagship != null && alive.contains(d.flagship)) ? d.flagship : alive.get(0);
+                if (isShipRetreatedFromBattle(engine, group, f)) continue;
                 if (i == 0 && isAlphaCoreControlledShip(f)) {
                     firstDivIsAlphaCore = true;
                 }
@@ -2643,14 +2628,6 @@ public class DivisionOtcCommandManager {
         boolean isPlayerGroup = (group.side == 0 && !group.isAlliedAi);
         ShipAPI prevFlag = group.activeFleetFlagship;
         boolean prevWasAlpha = isAlphaCoreControlledShip(prevFlag);
-        if (otcInBlackout && !isPlayerGroup && !messSwarm) {
-            ShipAPI alphaReinf = findBestDeployedAlphaCoreSuccessor(engine, group, null);
-            if (alphaReinf != null) {
-                otcInBlackout = false;
-                group.otcDisabledUntilTime = -100f;
-                group.otcDisabledWarningActive = false;
-            }
-        }
         ShipAPI fleetFlag = (!otcInBlackout || group.activeFleetFlagship == null)
                 ? resolveActiveFleetFlagship(engine, group)
                 : group.activeFleetFlagship;
@@ -2720,14 +2697,15 @@ public class DivisionOtcCommandManager {
                             group.otc = new CommanderProfile(pendingCap, cName);
                         }
                         group.useConvergence = nonHuman || pendingAlpha;
+                        if (pendingAlpha && !DivisionDeploymentDialogOrganizer.isPreBattleDeployment(engine, null)) {
+                            lockPlayerAlphaCoreOtcInBattle(group);
+                        }
                     }
                 }
             }
         } else if (!group.isPassiveOpposingView && fleetFlag != null) {
             PersonAPI flagCap = fleetFlag.getCaptain();
             if (!messSwarm && isAlphaCoreControlledShip(fleetFlag)) {
-                group.otcDisabledUntilTime = -100f;
-                group.otcDisabledWarningActive = false;
                 if (flagCap != null && (group.otc == null || group.otc.person != flagCap)) {
                     String cName = (flagCap.getNameString() != null && !flagCap.getNameString().trim().isEmpty())
                             ? flagCap.getNameString().trim()
@@ -2812,7 +2790,7 @@ public class DivisionOtcCommandManager {
                 if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
                 if (s.isFighter() || s.isShuttlePod() || s.isStationModule()) continue;
                 if (s.getOwner() != 0 || s.isAlly()) continue;
-                if (s == currentFlag) continue;
+                if (s == currentFlag || isShipRetreatedFromBattle(engine, playerGroup, s)) continue;
                 if (!isAlphaCoreControlledShip(s)) continue;
                 if (askedAlphaCoreShipIds.contains(s.getId())) continue;
                 candidates.add(s);
@@ -2821,7 +2799,7 @@ public class DivisionOtcCommandManager {
         if (candidates.isEmpty() && playerGroup != null) {
             for (DivisionState div : playerGroup.divisions) {
                 for (ShipAPI s : div.getAliveMembers()) {
-                    if (s == currentFlag) continue;
+                    if (s == currentFlag || isShipRetreatedFromBattle(engine, playerGroup, s)) continue;
                     if (!isAlphaCoreControlledShip(s)) continue;
                     if (askedAlphaCoreShipIds.contains(s.getId())) continue;
                     if (!candidates.contains(s)) {
@@ -2888,8 +2866,6 @@ public class DivisionOtcCommandManager {
                     ? aiShip.getFleetMember().getId()
                     : aiShip.getId();
             setPreferredPlayerOtcMemberId(BattlefieldFirepowerEvaluator.activePlayerGroupRef, mId);
-            BattlefieldFirepowerEvaluator.activePlayerGroupRef.otcDisabledUntilTime = -100f;
-            BattlefieldFirepowerEvaluator.activePlayerGroupRef.otcDisabledWarningActive = false;
             updateConvergenceCommandStates(engine, BattlefieldFirepowerEvaluator.activePlayerGroupRef);
             DivisionCombatLog.logOtcOrder(
                     engine,

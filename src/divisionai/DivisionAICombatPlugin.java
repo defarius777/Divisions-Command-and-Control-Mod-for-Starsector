@@ -536,7 +536,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         float now = engine.getTotalElapsedTime(false);
         DivisionAutoFormer.setActiveCombatEngine(engine);
 
-        // Flagship-loss command disruption (120s for fleet commander, 30s for lower-rank / no-rank)
+        // Flagship-loss command disruption (regular or Convergence, fleet flagship or other ship)
         if (!engine.isPaused() || DivisionOtcCommandManager.isEmergencyModalAutoOpenRequested()) {
             DivisionOtcCommandManager.updateFlagshipLossCommandDisruption(
                     engine, playerGroup, alliedAiGroup, enemyGroup, now);

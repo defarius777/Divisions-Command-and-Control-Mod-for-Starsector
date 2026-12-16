@@ -1841,6 +1841,8 @@ public class DivisionModel {
         public float lastOtcReassignmentTime = -100f;
         /** True once an Alpha Core assumes OTC during battle (deliberate swap, Convergence takeover, or deployed start). */
         public boolean alphaCoreOtcLockedInBattle = false;
+        /** The last deployed Convergence OTC withdrew; allow a new pick without cancelling prior disruption. */
+        public boolean playerOtcReleasedByRetreat = false;
         /** True when the player's OTC ship is destroyed and the game pauses to show the OTC selection screen. */
         public boolean emergencyOtcSelectionPending = false;
         /** Successor flagship chosen by the OTC/Flagship loss succession hierarchy. */

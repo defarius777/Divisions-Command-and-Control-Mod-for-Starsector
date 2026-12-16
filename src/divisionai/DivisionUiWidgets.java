@@ -1275,7 +1275,7 @@ public final class DivisionUiWidgets {
                 return new String[]{
                         "Change Tactical Commander (OTC)",
                         "Open the Tactical Commander selection window to designate which officer commands your battle group. Pre-battle reassignment is free (0 CP); mid-battle reassignment costs 75% of max Command Points unless your previous OTC flagship was destroyed.",
-                        "+ Convergence OTC enables Time-Space-Firepower Convergence.",
+                        "+ Convergence OTC locks Change in battle, even in reserve. The last deployed Convergence OTC retreat unlocks it.",
                         "- Undeployed OTC incurs -75% Max CP and -50% CP regeneration."
                 };
             case "OTC_AUTH_PREV":

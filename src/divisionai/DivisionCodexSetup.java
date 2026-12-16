@@ -497,8 +497,11 @@ public final class DivisionCodexSetup {
                         "Conduct of Battle", "that battle only"));
 
         secs.add(new SectionBlock("Command Ship Loss & Succession")
-                .p("Designate your OTC on the %s screen. Failing to deploy your designated OTC ship incurs %s and %s. If the OTC flagship is destroyed in combat, fleet-wide C2 is disrupted for %s before command passes to the next senior Division Leader.",
-                        "Fleet Organization", "-75% Max Command Points", "-50% CP regeneration", "120 seconds"));
+                .p("Select an OTC at %s. Keeping that ship in reserve costs %s and %s. A Convergence OTC locks Change once battle begins, even in reserve.",
+                        "deployment", "-75% Max Command Points", "-50% CP regeneration")
+                .p("If a deployed Convergence OTC retreats or is destroyed, another eligible warship in the same fleet takes command immediately. If none remains, retreat unlocks %s and destruction opens free emergency selection.", "Change")
+                .p("Destruction suspends new OTC orders even after a handoff. Fleet flagship / other ship: regular OTC %s; Convergence OTC %s. Retreat adds no delay.",
+                        "60s / 30s", "20s / 10s"));
 
         return new DivisionManualEntry(
                 ENTRY_OTC,

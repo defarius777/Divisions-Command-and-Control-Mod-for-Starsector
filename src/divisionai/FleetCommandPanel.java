@@ -283,9 +283,8 @@ public final class FleetCommandPanel {
                 float now = (engine != null) ? engine.getTotalElapsedTime(false) : 0f;
                 boolean disabledByAlpha = DivisionOtcCommandManager.isPlayerOtcLockedByAlphaCoreInBattle(
                         engine, fm, playerGroup, preBattle);
-                boolean emergency = DivisionOtcCommandManager.isEmergencyPlayerOtcSelectionPending(playerGroup);
-                boolean disabledByDisruption = !preBattle && !emergency
-                        && playerGroup != null && DivisionOtcCommandManager.isOtcDisabled(playerGroup, now);
+                boolean disabledByDisruption = !preBattle
+                        && DivisionOtcCommandManager.isPlayerOtcChangeDisrupted(playerGroup, now);
                 int disruptRemSec = (playerGroup != null && DivisionOtcCommandManager.isOtcDisabled(playerGroup, now))
                         ? Math.round(DivisionOtcCommandManager.getOtcDisabledSecondsRemaining(playerGroup, now))
                         : -1;

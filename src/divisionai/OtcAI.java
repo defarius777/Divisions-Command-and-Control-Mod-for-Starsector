@@ -5058,7 +5058,7 @@ public class OtcAI {
         updateOtcTheaterBalance(engine, myGroup, enemyGroup, visibleEnemyFp, netExcessEnemyReserveFp);
         float otcForceRatio = myGroup.otcTheaterForceRatio;
 
-        // If this side's OTC is disabled due to flagship destruction (120s for overall commander, 30s for lower/no station),
+        // If this side's OTC is disabled due to flagship destruction (duration depends on ship and OTC type),
         // suspend OTC phase changes, battle-plan retasking, and independent fleet signals until command is restored.
         if (DivisionOtcCommandManager.isOtcDisabled(myGroup, now)) {
             // Spec 01 C2-INV-02: no planner runs during the blackout, so the strike plan must lapse on its own clock.

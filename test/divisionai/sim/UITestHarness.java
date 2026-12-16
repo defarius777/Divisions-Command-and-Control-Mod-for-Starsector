@@ -2744,7 +2744,8 @@ public class UITestHarness {
                 && divisionai.DivisionOtcCommandManager.getPlayerCommandPointsLeft(mockEngine) == 2
                 && pGroup.useConvergence;
 
-        // 2. Flagship destruction: overall commander (120s blackout) vs lower/no station commander (30s blackout) + enemy flagship alert
+        divisionai.DivisionOtcCommandManager.resetForNewBattle();
+        // 2. Flagship destruction: overall commander (60s blackout) vs lower/no station commander (30s blackout) + enemy flagship alert
         final boolean[] overallAlive = new boolean[]{true};
         final com.fs.starfarer.api.characters.PersonAPI nonDefaultOfficer =
                 (com.fs.starfarer.api.characters.PersonAPI) Proxy.newProxyInstance(
@@ -2787,9 +2788,9 @@ public class UITestHarness {
         overallAlive[0] = false;
         nowRef[0] = 20f;
         divisionai.DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, pGroupLoss, nowRef[0], true);
-        boolean overallBlackout120sOk = Math.abs(divisionai.DivisionOtcCommandManager.getOtcDisabledSecondsRemaining(pGroupLoss, nowRef[0]) - 120f) < 0.01f
-                && divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupLoss, 139f)
-                && !divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupLoss, 141f);
+        boolean overallBlackout60sOk = Math.abs(divisionai.DivisionOtcCommandManager.getOtcDisabledSecondsRemaining(pGroupLoss, nowRef[0]) - 60f) < 0.01f
+                && divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupLoss, 79.9f)
+                && !divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupLoss, 80f);
 
         // Lower/no station flagship (successor flagship after overall commander lost, or default captain) -> 30s blackout
         final boolean[] lowerAlive = new boolean[]{false};
@@ -2851,7 +2852,7 @@ public class UITestHarness {
         boolean sawFriendlyWarning = false;
         boolean sawEnemyWarning = false;
         for (String msg : hudMessages) {
-            if (msg.contains("HSS Sovereign") && msg.contains("2 minutes (120s)")) sawFriendlyWarning = true;
+            if (msg.contains("HSS Sovereign") && msg.contains("60 seconds")) sawFriendlyWarning = true;
             if ((msg.contains("Enemy division leader") || msg.contains("Enemy flagship"))
                     && msg.contains("HSS Reliant") && msg.contains("30 seconds")) sawEnemyWarning = true;
             if (msg.contains("Seraphim")) retreatNoMalusOk = false;
@@ -2869,15 +2870,15 @@ public class UITestHarness {
 
         res.record(
                 midBattleHumanOk && rejectedWhenLowCp && alphaTransferFreeOk
-                        && overallBlackout120sOk && lowerBlackout30sOk && retreatNoMalusOk
+                        && overallBlackout60sOk && lowerBlackout30sOk && retreatNoMalusOk
                         && liveOverrideOk && baselineRestoredOk
                         && sawFriendlyWarning && sawEnemyWarning
                         && battleSummaryLogged && combatHandlesVerified,
-                "OTC Reassignment (75% CP / Alpha Core Free & Lock), Flagship Blackout (120s vs 30s, Retreat Exempt), Fleet/Battle Size Overrides & Battle Summary",
+                "OTC Reassignment (75% CP / Alpha Core Free & Lock), Flagship Blackout (60s vs 30s, Retreat Exempt), Fleet/Battle Size Overrides & Battle Summary",
                 String.format(Locale.ROOT,
-                        "cp75=%b, lowCpReject=%b, alphaFree=%b, blackout120s=%b, blackout30s=%b, retreatExempt=%b, sizeOverride=%b, hudWarn=[friendly=%b,enemy=%b], summary=%b, combatHandles=%b",
+                        "cp75=%b, lowCpReject=%b, alphaFree=%b, blackout60s=%b, blackout30s=%b, retreatExempt=%b, sizeOverride=%b, hudWarn=[friendly=%b,enemy=%b], summary=%b, combatHandles=%b",
                         midBattleHumanOk, rejectedWhenLowCp, alphaTransferFreeOk,
-                        overallBlackout120sOk, lowerBlackout30sOk, retreatNoMalusOk,
+                        overallBlackout60sOk, lowerBlackout30sOk, retreatNoMalusOk,
                         liveOverrideOk && baselineRestoredOk,
                         sawFriendlyWarning, sawEnemyWarning,
                         battleSummaryLogged, combatHandlesVerified));
@@ -3123,7 +3124,10 @@ public class UITestHarness {
             final com.fs.starfarer.api.characters.PersonAPI captain,
             final ShipAPI.HullSize hullSize,
             final float dp,
-            final boolean isFlagship) {
+            final boolean isFlagship, com.fs.starfarer.api.campaign.CampaignFleetAPI... origin) {
+        var fleetData = origin.length == 0 ? null : Proxy.newProxyInstance(UITestHarness.class.getClassLoader(),
+                new Class<?>[]{com.fs.starfarer.api.campaign.FleetDataAPI.class},
+                (p, m, a) -> "getFleet".equals(m.getName()) ? origin[0] : null);
         final com.fs.starfarer.api.combat.ShipHullSpecAPI spec =
                 (com.fs.starfarer.api.combat.ShipHullSpecAPI) Proxy.newProxyInstance(
                         UITestHarness.class.getClassLoader(),
@@ -3143,6 +3147,7 @@ public class UITestHarness {
                 new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
                 (p, m, a) -> {
                     if ("getId".equals(m.getName())) return id;
+                    if ("getFleetData".equals(m.getName())) return fleetData;
                     if ("getShipName".equals(m.getName())) return shipName;
                     if ("getCaptain".equals(m.getName())) return captain;
                     if ("getHullSpec".equals(m.getName())) return spec;
@@ -3162,7 +3167,7 @@ public class UITestHarness {
             final com.fs.starfarer.api.fleet.FleetMemberAPI member,
             final com.fs.starfarer.api.characters.PersonAPI captain,
             final ShipAPI.HullSize hullSize,
-            final boolean[] aliveHolder) {
+                        final boolean[] aliveHolder, boolean[]... retreat) {
         return (ShipAPI) Proxy.newProxyInstance(
                 UITestHarness.class.getClassLoader(),
                 new Class<?>[]{ShipAPI.class},
@@ -3175,6 +3180,7 @@ public class UITestHarness {
                     if ("getCaptain".equals(m.getName())) return captain;
                     if ("getHullSize".equals(m.getName())) return hullSize;
                     if ("getHullSpec".equals(m.getName())) return member != null ? member.getHullSpec() : null;
+                    if ("isRetreating".equals(m.getName())) return retreat.length > 0 && retreat[0][0];
                     if ("isAlive".equals(m.getName())) return aliveHolder[0];
                     if ("isHulk".equals(m.getName())) return !aliveHolder[0];
                     if ("getHitpoints".equals(m.getName())) return aliveHolder[0] ? 10000f : 0f;
@@ -3203,10 +3209,11 @@ public class UITestHarness {
         final com.fs.starfarer.api.characters.PersonAPI defaultCrew =
                 createMockPersonForOtcTest("Crew", false, null, true, 1);
 
+        var ownFleet = createMockStationOrNpcFleet(false, null);
         final com.fs.starfarer.api.fleet.FleetMemberAPI alphaMember1 =
-                createMockMemberForOtcTest("alpha_m1", "TTS Radiant", alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, 60f, false);
+                createMockMemberForOtcTest("alpha_m1", "TTS Radiant", alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, 60f, false, ownFleet);
         final com.fs.starfarer.api.fleet.FleetMemberAPI alphaMember2 =
-                createMockMemberForOtcTest("alpha_m2", "TTS Nova", alphaPerson2, ShipAPI.HullSize.CAPITAL_SHIP, 50f, false);
+                createMockMemberForOtcTest("alpha_m2", "TTS Nova", alphaPerson2, ShipAPI.HullSize.CAPITAL_SHIP, 50f, false, ownFleet);
         final com.fs.starfarer.api.fleet.FleetMemberAPI humanMember1 =
                 createMockMemberForOtcTest("human_m1", "HSS Sovereign", humanAdmiral, ShipAPI.HullSize.CAPITAL_SHIP, 60f, true);
         final com.fs.starfarer.api.fleet.FleetMemberAPI divCmdrMember =
@@ -3223,8 +3230,9 @@ public class UITestHarness {
         final boolean[] h1Alive = new boolean[]{true};
         final boolean[] dcAlive = new boolean[]{true};
 
-        final ShipAPI alphaShip1 = createMockShipForOtcTest("alpha_s1", "TTS Radiant", 0, alphaMember1, alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, a1Alive);
-        final ShipAPI alphaShip2 = createMockShipForOtcTest("alpha_s2", "TTS Nova", 0, alphaMember2, alphaPerson2, ShipAPI.HullSize.CAPITAL_SHIP, a2Alive);
+        final boolean[] retreat1 = {false}, retreat2 = {false};
+        final ShipAPI alphaShip1 = createMockShipForOtcTest("alpha_s1", "TTS Radiant", 0, alphaMember1, alphaPerson1, ShipAPI.HullSize.CAPITAL_SHIP, a1Alive, retreat1);
+        final ShipAPI alphaShip2 = createMockShipForOtcTest("alpha_s2", "TTS Nova", 0, alphaMember2, alphaPerson2, ShipAPI.HullSize.CAPITAL_SHIP, a2Alive, retreat2);
         final ShipAPI humanShip1 = createMockShipForOtcTest("human_s1", "HSS Sovereign", 0, humanMember1, humanAdmiral, ShipAPI.HullSize.CAPITAL_SHIP, h1Alive);
         final ShipAPI divCmdrShip = createMockShipForOtcTest("div_cmdr_s", "HSS Onslaught", 0, divCmdrMember, divCmdrPerson, ShipAPI.HullSize.CAPITAL_SHIP, dcAlive);
 
@@ -3268,6 +3276,8 @@ public class UITestHarness {
                     if (m.getReturnType() == int.class) return 0;
                     return null;
                 });
+        final ShipAPI[] piloted = {null};
+        final float[] combatTime = {25f};
         final CombatEngineAPI mockEngine = (CombatEngineAPI) Proxy.newProxyInstance(
                 UITestHarness.class.getClassLoader(),
                 new Class<?>[]{CombatEngineAPI.class},
@@ -3280,7 +3290,8 @@ public class UITestHarness {
                         return null;
                     }
                     if ("isPaused".equals(m.getName())) return enginePaused[0];
-                    if ("getTotalElapsedTime".equals(m.getName())) return 25f;
+                    if ("getPlayerShip".equals(m.getName())) return piloted[0];
+                    if ("getTotalElapsedTime".equals(m.getName())) return combatTime[0];
                     if (m.getReturnType() == boolean.class) return false;
                     if (m.getReturnType() == float.class) return 0f;
                     if (m.getReturnType() == int.class) return 0;
@@ -3314,6 +3325,53 @@ public class UITestHarness {
                 && "alpha_m1".equals(divisionai.DivisionOtcCommandManager.getPreferredPlayerOtcMemberId(pGroupA));
         boolean featureAOk = pickAlphaPreBattle && unpickAlphaPreBattle && swapToAlphaInBattle && lockedAfterInBattleAlphaSwap;
 
+        // Select in reserve, deploy late, transfer on a live retreat order, then withdraw the last core.
+        DivisionOtcCommandManager.resetForNewBattle();
+        BattlefieldFirepowerEvaluator.resetForNewBattle();
+        BattleGroupState relief = new BattleGroupState(0, new CommanderProfile(humanAdmiral, "Admiral"));
+        liveShips.clear();
+        deployedMembers.clear();
+        reserveMembers.clear();
+        reserveMembers.add(alphaMember1);
+        boolean selected = DivisionOtcCommandManager.selectPlayerOtcByMemberId(
+                mockEngine, relief, deployedMembers, reserveMembers, humanMember1, "alpha_m1", true);
+        liveShips.add(humanShip1);
+        liveShips.add(alphaShip2);
+        deployedMembers.add(humanMember1);
+        deployedMembers.add(alphaMember2);
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, relief);
+        res.record(selected && relief.activeFleetFlagship == null && relief.otc.person == alphaPerson1
+                        && DivisionOtcCommandManager.isPlayerOtcLockedByAlphaCoreInBattle(mockEngine, humanMember1, relief, false),
+                "Reserve Convergence OTC keeps Change locked even with another core in play", "selected=" + selected);
+        reserveMembers.clear();
+        liveShips.add(alphaShip1);
+        deployedMembers.add(alphaMember1);
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, relief);
+        boolean deployed = relief.activeFleetFlagship == alphaShip1;
+        retreat1[0] = true;
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, relief);
+        res.record(deployed && relief.activeFleetFlagship == alphaShip2 && relief.otc.person == alphaPerson2
+                        && DivisionOtcCommandManager.isAlphaCoreOtcLockedInBattle(relief)
+                        && !DivisionOtcCommandManager.isOtcDisabled(relief, 25f),
+                "Live retreat transfers Convergence command immediately", "transfers=" + relief.successionCount);
+        var foreign = createMockMemberForOtcTest("foreign", "Foreign", alphaPerson1, HullSize.CAPITAL_SHIP,
+                50f, true, createMockStationOrNpcFleet(false, null));
+        liveShips.add(createMockShipForOtcTest("foreign_s", "Foreign", 0, foreign, alphaPerson1,
+                HullSize.CAPITAL_SHIP, new boolean[]{true}));
+        retreat2[0] = true;
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, relief);
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, relief);
+        res.record(!relief.useConvergence && !DivisionOtcCommandManager.isOtcDisabled(relief, 25f)
+                        && !DivisionOtcCommandManager.isEmergencyPlayerOtcSelectionPending(relief)
+                        && !DivisionOtcCommandManager.isPlayerOtcLockedByAlphaCoreInBattle(mockEngine, alphaMember2, relief, false)
+                        && DivisionOtcCommandManager.selectPlayerOtcByMemberId(
+                                mockEngine, relief, deployedMembers, reserveMembers, alphaMember2, "human_m1", false),
+                "Last Convergence retreat ignores other fleets and permits human selection", "transfers=" + relief.successionCount);
+        cpStat.unmodify("divisionai_otc_reassignment");
+        retreat1[0] = retreat2[0] = false;
+        DivisionOtcCommandManager.resetForNewBattle();
+        BattlefieldFirepowerEvaluator.resetForNewBattle();
+
         // --- Feature B: Destroyed Alpha Core OTC automatically replaced by another deployed Alpha Core ship ---
         liveShips.clear();
         deployedMembers.clear();
@@ -3330,13 +3388,58 @@ public class UITestHarness {
         BattleGroupState pGroupB = new BattleGroupState(0, new CommanderProfile(alphaPerson1, "Alpha Core I"));
         pGroupB.useConvergence = true;
         pGroupB.activeFleetFlagship = alphaShip1;
-        a1Alive[0] = false; // Destroy Alpha Core I flagship!
+        combatTime[0] = 30f;
+        piloted[0] = alphaShip1;
+        a1Alive[0] = false; // Piloting the OTC ship does not make it the fleet flagship.
         divisionai.DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, pGroupB, 30f, true);
+        piloted[0] = null;
         boolean featureBOk = (pGroupB.activeFleetFlagship == alphaShip2)
-                && !divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupB, 30f)
+                && divisionai.DivisionOtcCommandManager.isOtcDisabled(pGroupB, 30f)
                 && pGroupB.useConvergence
                 && divisionai.DivisionOtcCommandManager.isAlphaCoreOtcLockedInBattle(pGroupB)
                 && !divisionai.DivisionOtcCommandManager.isEmergencyPlayerOtcSelectionPending(pGroupB);
+
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, pGroupB);
+        res.record(featureBOk && DivisionOtcCommandManager.isOtcDisabled(pGroupB, 39.9f)
+                        && !DivisionOtcCommandManager.isOtcDisabled(pGroupB, 40f),
+                "Non-flagship Convergence loss transfers immediately, disrupts for 10s", "until=" + pGroupB.otcDisabledUntilTime);
+        retreat2[0] = true;
+        combatTime[0] = 31f;
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, pGroupB);
+        boolean switched = DivisionOtcCommandManager.selectPlayerOtcByMemberId(
+                mockEngine, pGroupB, deployedMembers, reserveMembers, alphaMember2, "human_m1", false);
+        res.record(switched && pGroupB.activeFleetFlagship == humanShip1 && pGroupB.otcDisabledUntilTime == 40f,
+                "Last retreat during disruption permits Change without cancelling the timer", "switched=" + switched);
+        cpStat.unmodify("divisionai_otc_reassignment");
+        retreat2[0] = false;
+        combatTime[0] = 25f;
+
+        DivisionOtcCommandManager.resetForNewBattle();
+        BattlefieldFirepowerEvaluator.resetForNewBattle();
+        var coreFlag = createMockMemberForOtcTest("core_flag", "Flag", alphaPerson1, HullSize.CAPITAL_SHIP, 60f, true);
+        ShipAPI lost = createMockShipForOtcTest("core_flag_s", "Flag", 0, coreFlag, alphaPerson1, HullSize.CAPITAL_SHIP, a1Alive);
+        BattleGroupState chain = new BattleGroupState(0, new CommanderProfile(alphaPerson1, "Flag"));
+        chain.activeFleetFlagship = lost;
+        chain.useConvergence = true;
+        DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, chain, 25f, true);
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, chain);
+        boolean inherited = chain.activeFleetFlagship == alphaShip2 && chain.otc.person == alphaPerson2
+                && DivisionOtcCommandManager.isOtcDisabled(chain, 44.9f) && !DivisionOtcCommandManager.isOtcDisabled(chain, 45f);
+        a2Alive[0] = false;
+        DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, chain, 28f, true);
+        res.record(inherited && chain.otcDisabledUntilTime == 45f && !chain.useConvergence
+                        && !DivisionOtcCommandManager.isAlphaCoreOtcLockedInBattle(chain)
+                        && DivisionOtcCommandManager.isEmergencyPlayerOtcSelectionPending(chain),
+                "Convergence flagship loss: 20s survives succession and final emergency", "until=" + chain.otcDisabledUntilTime);
+        DivisionOtcCommandManager.resetForNewBattle();
+        BattlefieldFirepowerEvaluator.resetForNewBattle();
+        BattleGroupState finalCore = new BattleGroupState(0, new CommanderProfile(alphaPerson2, "Nova"));
+        finalCore.activeFleetFlagship = alphaShip2;
+        finalCore.useConvergence = true;
+        DivisionOtcCommandManager.checkGroupFlagshipLoss(mockEngine, finalCore, 25f, true);
+        res.record(finalCore.otcDisabledUntilTime == 35f && DivisionOtcCommandManager.isEmergencyPlayerOtcSelectionPending(finalCore),
+                "Final non-flagship Convergence loss: 10s and emergency selection", "until=" + finalCore.otcDisabledUntilTime);
+        a2Alive[0] = true;
 
         // --- Feature C: Player side's OTC ship destroyed -> pauses game and opens OTC selection screen ---
         divisionai.DivisionOtcCommandManager.resetForNewBattle();
@@ -3365,6 +3468,8 @@ public class UITestHarness {
                 && (pGroupC.activeFleetFlagship == divCmdrShip);
         cpStat.unmodify("zero_cp_test");
         boolean featureCOk = pausedAndPendingOnLoss && emergencySelectZeroCpOk;
+        res.record(featureCOk && pGroupC.otcDisabledUntilTime == 100f,
+                "Regular flagship loss: 60s even after emergency selection", "until=" + pGroupC.otcDisabledUntilTime);
 
         // --- Feature D: OTC/Flagship Loss Succession Hierarchy (especially for AI-controlled fleets) ---
         final boolean[] eAlphaAlive = new boolean[]{true};
@@ -3384,6 +3489,15 @@ public class UITestHarness {
         liveShips.add(eOfficerShip);
         liveShips.add(eCapShip);
         liveShips.add(eFrigShip);
+
+        BattleGroupState enemyRelief = new BattleGroupState(1, new CommanderProfile(alphaPerson2, "Flag"));
+        enemyRelief.activeFleetFlagship = createMockShipForOtcTest("e_flag", "Flag", 1, coreFlag,
+                alphaPerson1, HullSize.CAPITAL_SHIP, new boolean[]{false});
+        enemyRelief.useConvergence = true;
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, enemyRelief);
+        DivisionOtcCommandManager.updateConvergenceCommandStates(mockEngine, enemyRelief);
+        res.record(enemyRelief.activeFleetFlagship == eAlphaShip && enemyRelief.otcDisabledUntilTime == 45f,
+                "AI Convergence successor retains flagship cooldown on refresh", "until=" + enemyRelief.otcDisabledUntilTime);
 
         BattleGroupState aiGroupD = new BattleGroupState(1, new CommanderProfile(humanAdmiral, "AI Fleet Admiral"));
         DivisionState aiMainDiv = new DivisionState("ai_main_div", 1, 1, DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div I",

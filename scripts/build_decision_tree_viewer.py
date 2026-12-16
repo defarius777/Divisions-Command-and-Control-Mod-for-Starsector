@@ -330,7 +330,7 @@ def build_curated_sensors(sources: dict[str, list[str]], usage: dict[str, dict],
          "Set alongside linePassActive on a venting division when a friendly coverer is interposing in a passage-of-lines maneuver."),
         ("otcDisabledUntilTime", "D. Tactical Zones, Cohesion & Line Pass",
          [("DivisionOtcCommandManager.java", "updateFlagshipLossCommandDisruption")],
-         "OTC Command Disruption Shock timer (120s if overall commander / final Convergence OTC flagship lost, 30s for subordinate OTC) — suspends OTC retasking while succession executes."),
+         "OTC order disruption after destruction: fleet flagship / other ship = 60s / 30s regular, 20s / 10s Convergence. Retreat adds no delay."),
         ("assignedBattleZone", "D. Tactical Zones, Cohesion & Line Pass",
          [("OtcAI.java", "updateOtcBattleZones")],
          "Spec 01 C2-INV-18 OTC-assigned operational Battle Zone (VAN_RECON_SCREEN, CENTER_ANVIL, PORT_WING_SECTOR, STARBOARD_WING_SECTOR, REAR_SANCTUARY) bridging 13 Grand Formations into MARCH_IN_ZONE approach corridors and 2D wing TSFC force allocation."),
@@ -514,7 +514,7 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                 "Direct Warroom Orders: <code>ASSAULT</code>, <code>CAPTURE</code>, <code>ENGAGE</code>, <code>INTERCEPT</code>, <code>STRIKE</code>, <code>HARASS</code>, <code>ESCORT</code>, <code>WAYPOINT</code>, <code>FULL ASSAULT</code>"
             ],
             "upBus": [
-                "<strong>OTC Flagship Loss Shock:</strong> Destroying the OTC flagship sets <code>otcDisabledUntilTime</code> (<code>120s</code> overall commander / <code>30s</code> subordinate), freezing OTC retasking while hierarchy succession promotes a new flagship",
+                "<strong>OTC Flagship Loss Shock:</strong> Destroying the OTC flagship sets <code>otcDisabledUntilTime</code> (fleet flagship / other ship: regular 60s / 30s, Convergence 20s / 10s). A successor can take command before orders resume.",
                 "<strong>Undeployed OTC Penalty:</strong> Keeping the designated Player OTC off the field reduces max Command Points (<code>updatePlayerOtcNotDeployedCommandPointPenalty</code>)",
                 "<code>isDivisionUnderPlayerOverride(div)</code> &amp; <code>directOrderShipIds</code> detach player-tasked units from OTC interference"
             ],
@@ -543,8 +543,8 @@ def build_c2_layers(sources: dict[str, list[str]], missing_anchors: list[str]) -
                         ("DivisionOtcCommandManager.java", "selectSuccessorShipByHierarchy"),
                         ("DivisionOtcCommandManager.java", "updateConvergenceCommandStates"),
                     ]),
-                    "desc": "Tracks physical OTC flagship survival and Convergence OTC state. Flagship destruction inflicts C2 shock (120s/30s OTC freeze) before promoting the highest-ranking successor; Convergence OTC fleets share instantaneous geometric TSF scoring.",
-                    "code": "checkGroupFlagshipLoss() -> sets otcDisabledUntilTime (120s overall cmdr / 30s subordinate)\nselectSuccessorShipByHierarchy() -> promotes next officer/hull flagship when shock expires\nuseConvergence (Convergence OTC) -> enables computeConvergenceTargetScore()",
+                    "desc": "Tracks physical OTC flagship survival and Convergence OTC state. A deployed Convergence OTC hands off to an eligible warship of the same fleet on retreat or destruction. Only destruction interrupts orders. The last withdrawal unlocks Change.",
+                    "code": "checkGroupFlagshipLoss() -> sets otcDisabledUntilTime (flagship / other: regular 60s / 30s, Convergence 20s / 10s)\nfindBestDeployedAlphaCoreSuccessor() -> immediate handoff; order timer continues\nuseConvergence (Convergence OTC) -> enables computeConvergenceTargetScore()",
                     "inheritsDown": "Suspends Layer 2 OTC phase/order updates while isOtcDisabled() is true, forcing Layer 3 divisions onto autonomous initiative.",
                     "inheritsUp": "Triggers emergency player OTC selection modal or subordinate Convergence OTC command-request comms.",
                     "wiredSensors": ["otcDisabledUntilTime", "convergenceScore"],
@@ -2499,7 +2499,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <td><span class="pill pill-blind">suspended</span></td>
         <td><span class="pill pill-unwired">suspended</span></td>
         <td><span class="pill pill-unwired">suspended</span></td>
-        <td>OTC frozen for <code>120s</code> (overall cmdr lost) / <code>30s</code> (subordinate lost) during flagship succession shock</td>
+        <td>Destruction suspends orders (flagship / other): regular 60s / 30s; Convergence 20s / 10s. Retreat adds no disruption.</td>
         <td>100% division-level target selection (<code>findBestEnemyDivisionFor</code>) &amp; mission execution</td>
         <td>Each division acts on own sensors + Step 7 local mutual support until <code>selectSuccessorShipByHierarchy</code> restores OTC</td>
       </tr>

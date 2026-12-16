@@ -2684,6 +2684,12 @@ public class DivisionDeploymentDialogOrganizer {
             }
         }
 
+        if (!preBattle && playerGroup != null) {
+            all.removeIf(m -> DivisionOtcCommandManager.isLostPlayerOtcMember(playerGroup, m));
+            if (playerGroup.playerOtcReleasedByRetreat) {
+                return playerGroup.activeFleetFlagship == null ? null : playerGroup.activeFleetFlagship.getFleetMember();
+            }
+        }
         if (preBattle) {
             List<FleetMemberAPI> selectedForDeploy = null;
             Object activeFdd = (fdd != null) ? fdd : lastFddInstance;
