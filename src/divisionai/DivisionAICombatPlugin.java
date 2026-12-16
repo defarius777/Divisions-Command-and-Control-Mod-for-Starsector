@@ -85,7 +85,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     private long c2PerfVoidSumNs = 0L;
     // 4-frame staggered C2 pipeline state (active in live combat to split ~10ms C2 ticks into <=3.5ms sub-frames)
     private int c2StaggerStage = 0;
-    private float c2StaggerCycleNow = 0f;
+    private float c2StaggerCycleNow = -1f;
     private boolean c2StaggerRunOtc = false;
     private List<ShipAPI> c2StaggerPlayerHulls = Collections.emptyList();
     private List<ShipAPI> c2StaggerEnemyHulls = Collections.emptyList();
@@ -101,6 +101,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     private float wingLeaderGuardTimer = 0f;
     private int lastWingLeaderGuardShipCount = -1;
     private int lastCaptainSyncHullCount = -1;
+    private int lastInterceptWaveHullFingerprint = 0;
     private float captainSyncReverifyTimer = 0f;
     private final java.util.Set<String> loggedObfuscatedHookFailures = new java.util.HashSet<>();
     // Live DP snapshot [pSurv, pLost, pRet, eSurv, eLost, eRet] preserved across Starsector's post-combat teardown
@@ -109,6 +110,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     private final java.util.Map<String, Integer> seenShipSideById = new java.util.HashMap<>();
     // 0 = surviving, 1 = destroyed/disabled, 2 = retreated
     private final java.util.Map<String, Integer> seenShipStateById = new java.util.HashMap<>();
+    private final BattleFlightRecorder flightRecorder = new BattleFlightRecorder();
     private static DivisionAICombatPlugin pendingSummaryInstance = null;
 
     /**
@@ -131,8 +133,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                     || (inst.enemyGroup != null && !inst.enemyGroup.divisions.isEmpty());
             if (elapsed >= 1.0f && hasAnyDivs) {
                 inst.loggedBattleSummary = true;
-                logBattleSummaryWithCache(
+                String outcome = logBattleSummaryWithCache(
                         inst.engine, inst.playerGroup, inst.enemyGroup, inst.cachedSummaryDp, inst.buildSpecAndPerfSummarySuffix());
+                inst.flightRecorder.flushOnBattleEnd(
+                        inst.engine, inst.playerGroup, inst.enemyGroup, inst.cachedSummaryDp,
+                        outcome != null ? outcome : "DISENGAGE_OR_DRAW", elapsed, true);
             }
         } catch (Throwable ignored) {
         }
@@ -144,6 +149,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             flushPendingBattleSummaryIfNeeded();
         }
         this.engine = engine;
+        this.flightRecorder.reset();
+        BattleFlightRecorder.setActiveRecorder(this.flightRecorder);
         java.util.Arrays.fill(this.cachedSummaryDp, 0f);
         this.seenShipDpById.clear();
         this.seenShipSideById.clear();
@@ -161,7 +168,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         this.c2PerfDivSumNs = 0L;
         this.c2PerfVoidSumNs = 0L;
         this.c2StaggerStage = 0;
-        this.c2StaggerCycleNow = 0f;
+        this.c2StaggerCycleNow = -1f;
         this.c2StaggerRunOtc = false;
         this.c2StaggerPlayerHulls = Collections.emptyList();
         this.c2StaggerEnemyHulls = Collections.emptyList();
@@ -172,6 +179,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         this.wingLeaderGuardTimer = 0f;
         this.lastWingLeaderGuardShipCount = -1;
         this.lastCaptainSyncHullCount = -1;
+        this.lastInterceptWaveHullFingerprint = 0;
         this.captainSyncReverifyTimer = 0f;
         KNOWN_VALID_WING_LEADERS.clear();
         this.lastConvStateSyncShipsCount = -1;
@@ -195,6 +203,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         VoidstrikeCoordinator.resetForNewBattle();
         DivisionDeploymentPlanner.resetForNewBattle();
         ShipCaptainAI.resetForNewBattle();
+        ShipSystemCoordinator.resetForNewBattle();
         DivisionAutoFormer.setActiveCombatEngine(engine);
         if (engine != null && engine.getCustomData() != null) {
             engine.getCustomData().put(ENGINE_CUSTOM_DATA_KEY, this);
@@ -302,7 +311,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (engine == null || !initializedBattle || engine.isCombatOver() || viewport == null) {
             return;
         }
-        if (!TsfcWarroomRenderer.isTimeOverlayVisible()
+        if (!TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isTimeOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isConvergenceOverlayVisible()) {
@@ -358,7 +368,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (!BattlefieldFirepowerEvaluator.isRealCombatEngine(engine)) {
             return;
         }
-        if (!TsfcWarroomRenderer.isTimeOverlayVisible()
+        if (!TsfcWarroomRenderer.isC2OverlayVisible()
+                && !TsfcWarroomRenderer.isTimeOverlayVisible()
                 && !TsfcWarroomRenderer.isSpaceOverlayVisible()
                 && !TsfcWarroomRenderer.isOverlayVisible()
                 && !TsfcWarroomRenderer.isConvergenceOverlayVisible()) {
@@ -403,8 +414,10 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             return;
         }
         float tscBattleFade = Math.min(1.15f, battleFade * 3.20f);
-        // Render only the TSFC overlays (Time, Space, Convergence, Firepower) on the battle graphics layer;
+        // Render C2 and TSFC overlays (C2, Time, Space, Convergence, Firepower) on the battle graphics layer;
         // never render Warroom truescale ship or hulk icons on the battle graphics layer.
+        TsfcWarroomRenderer.renderC2OverlayScreenSpace(
+                engine, scale, offsetX, offsetY, tscBattleFade, playerGroup, alliedAiGroup, false);
         TsfcWarroomRenderer.renderTimeSpaceAndConvergenceScreenSpace(
                 engine, scale, offsetX, offsetY, tscBattleFade, playerGroup, alliedAiGroup, enemyGroup);
         TsfcWarroomRenderer.renderFirepowerRosesScreenSpace(
@@ -490,6 +503,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
         if (!initializedBattle) {
             initializeBattleGroups();
+        playerGroup.deploymentOrders = EncounterOrders.start(engine);
         }
 
         if (deploymentOrganizer == null) {
@@ -503,11 +517,11 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         deploymentOrganizer.advance(engine);
         DivisionDeploymentPlanner.ensureAttached(engine);
 
+        int combatHullFingerprint = computeLiveCombatHullFingerprint(engine);
         if (initializedBattle) {
             tacticalOverlay.setBattleGroups(playerGroup, alliedAiGroup, enemyGroup);
-            int currShipsCount = (engine.getShips() != null) ? engine.getShips().size() : 0;
-            if (currShipsCount != lastConvStateSyncShipsCount) {
-                lastConvStateSyncShipsCount = currShipsCount;
+            if (combatHullFingerprint != lastConvStateSyncShipsCount) {
+                lastConvStateSyncShipsCount = combatHullFingerprint;
                 DivisionOtcCommandManager.updateConvergenceCommandStates(engine, playerGroup);
                 DivisionOtcCommandManager.updateConvergenceCommandStates(engine, alliedAiGroup);
                 DivisionOtcCommandManager.updateConvergenceCommandStates(engine, enemyGroup);
@@ -522,7 +536,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         float now = engine.getTotalElapsedTime(false);
         DivisionAutoFormer.setActiveCombatEngine(engine);
 
-        // Flagship-loss command disruption (120s for fleet commander, 30s for lower-rank / no-rank)
+        // Flagship-loss command disruption (regular or Convergence, fleet flagship or other ship)
         if (!engine.isPaused() || DivisionOtcCommandManager.isEmergencyModalAutoOpenRequested()) {
             DivisionOtcCommandManager.updateFlagshipLossCommandDisruption(
                     engine, playerGroup, alliedAiGroup, enemyGroup, now);
@@ -535,10 +549,10 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         // the deployment dialog) so they form divisions and zoom into battle in formation immediately
         interceptNewlyDeployedWaves(now);
         if (initializedBattle) {
-            int curShipsSize = (engine.getShips() != null) ? engine.getShips().size() : 0;
+            combatHullFingerprint = computeLiveCombatHullFingerprint(engine);
             captainSyncReverifyTimer += amount;
-            if (curShipsSize != lastCaptainSyncHullCount || captainSyncReverifyTimer >= 0.20f) {
-                lastCaptainSyncHullCount = curShipsSize;
+            if (combatHullFingerprint != lastCaptainSyncHullCount || captainSyncReverifyTimer >= 0.35f) {
+                lastCaptainSyncHullCount = combatHullFingerprint;
                 captainSyncReverifyTimer = 0f;
                 ShipCaptainAI.syncBattleContextAndInstall(engine, playerGroup, alliedAiGroup, enemyGroup);
             }
@@ -549,8 +563,9 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             tacticalOverlay.sanitizeWarroomStaleFighterWingMenus();
         }
         if (initializedBattle) {
-            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, playerGroup);
-            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, alliedAiGroup);
+            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(
+                    engine, playerGroup, side1OpposingView != null ? side1OpposingView : enemyGroup);
+            DivisionCommanderAI.scrubPooledAutoAssignmentsEveryFrame(engine, alliedAiGroup, null);
             VoidstrikeCoordinator.advancePlayerFighterControlCycle(engine, playerGroup);
         }
 
@@ -575,7 +590,16 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             runStaggeredC2Stage2(now);
             ranC2SubStageThisFrame = true;
         } else if (c2StaggerStage == 3) {
-            runStaggeredC2Stage3(now);
+            runStaggeredC2Stage3PlayerOtc(now);
+            ranC2SubStageThisFrame = true;
+        } else if (c2StaggerStage == 4) {
+            runStaggeredC2Stage4EnemyOtc(now);
+            ranC2SubStageThisFrame = true;
+        } else if (c2StaggerStage == 5) {
+            runStaggeredC2Stage5PlayerDivisions(now);
+            ranC2SubStageThisFrame = true;
+        } else if (c2StaggerStage == 6) {
+            runStaggeredC2Stage6EnemyDivisionsAndVoidstrikes(now);
             ranC2SubStageThisFrame = true;
         } else if (divisionTimer >= DIVISION_EVAL_INTERVAL) {
             divisionTimer = 0f;
@@ -598,12 +622,17 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         VoidstrikeCoordinator.advanceEveryFrameStrikeCraftGunnery(engine, playerGroup, alliedAiGroup, enemyGroup, now);
 
         // Ensure every active FighterWing has a non-null leader and non-null leaderFlockingAI so vanilla
-        // FighterAI.advance never throws a NullPointerException when a wing leader is killed while returning
+        // FighterAI.advance never throws a NullPointerException when a wing leader is killed while returning.
+        // Only trigger an immediate out-of-timer sweep when entity count drops (a ship/fighter died), not on fighter launches!
         int curShipsSize = engine.getShips() != null ? engine.getShips().size() : 0;
-        if (curShipsSize != lastWingLeaderGuardShipCount || wingLeaderGuardTimer >= 0.10f) {
+        if (lastWingLeaderGuardShipCount < 0
+                || curShipsSize < lastWingLeaderGuardShipCount
+                || wingLeaderGuardTimer >= 0.10f) {
             lastWingLeaderGuardShipCount = curShipsSize;
             wingLeaderGuardTimer = 0f;
             ensureAllFighterWingsHaveValidLeaders(engine);
+        } else {
+            lastWingLeaderGuardShipCount = curShipsSize;
         }
         advanceMusicController(amount);
         maintainPlayerHudStatus();
@@ -612,6 +641,12 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         frame60HzSumNs += frameElapsedNs;
         if (frameElapsedNs > frame60HzMaxNs) {
             frame60HzMaxNs = frameElapsedNs;
+        }
+        if (initializedBattle) {
+            long avg60Ns = frame60HzCount > 0L ? (frame60HzSumNs / frame60HzCount) : 0L;
+            flightRecorder.sampleIfDue(
+                    engine, playerGroup, alliedAiGroup, enemyGroup, now,
+                    c2StageMaxFrameNs, avg60Ns, BattleFlightRecorder.captureInMemoryForTests);
         }
     }
 
@@ -628,6 +663,8 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         }
         alliedAiGroup = new BattleGroupState(0, alliedAiCmdr);
         alliedAiGroup.isAlliedAi = true;
+        playerGroup.coBelligerentAlliedGroup = alliedAiGroup;
+        alliedAiGroup.coBelligerentAlliedGroup = playerGroup;
         enemyGroup = new BattleGroupState(1, enemyCmdr);
 
         playerGroup.ensureCampaignDoctrineInherited();
@@ -648,8 +685,13 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             if (pendingSummaryInstance == this) {
                 pendingSummaryInstance = null;
             }
-            logBattleSummaryWithCache(
+            String outcome = logBattleSummaryWithCache(
                     engine, playerGroup, enemyGroup, cachedSummaryDp, buildSpecAndPerfSummarySuffix());
+            float elapsed = engine != null ? engine.getTotalElapsedTime(false) : 0f;
+            flightRecorder.flushOnBattleEnd(
+                    engine, playerGroup, enemyGroup, cachedSummaryDp,
+                    outcome != null ? outcome : "DISENGAGE_OR_DRAW", elapsed,
+                    !BattleFlightRecorder.captureInMemoryForTests);
         }
         if (!engine.isPaused()) {
             float overNow = engine.getTotalElapsedTime(false);
@@ -858,70 +900,110 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
     private void runStaggeredC2Stage2(float now) {
         long t0 = System.nanoTime();
+        // Reuse the Stage-0 cycle timestamp so captureOrBinDivisionKeyframeBeforeUpdate does not
+        // re-snapshot 0.033s after Stage 0 and collapse the Warroom TSFC interpolation window to 2 frames.
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
-                engine, now, playerGroup, alliedAiGroup, enemyGroup, side1OpposingView, side0OpposingView);
-        long tTsfc = System.nanoTime();
-        boolean playerHasDivisions = !playerGroup.divisions.isEmpty();
-        boolean alliedAiHasDivisions = !alliedAiGroup.divisions.isEmpty();
-        boolean enemyHasDivisions = !enemyGroup.divisions.isEmpty();
-        if (c2StaggerRunOtc) {
-            if (playerHasDivisions && side1OpposingView != null) {
-                OtcAI.evaluateOtcStrategy(engine, playerGroup, side1OpposingView, now);
-            }
-            if (alliedAiHasDivisions && side1OpposingView != null) {
-                OtcAI.evaluateOtcStrategy(engine, alliedAiGroup, side1OpposingView, now);
-            }
-            if (enemyHasDivisions && !enemyGroup.isPassiveOpposingView && side0OpposingView != null) {
-                OtcAI.evaluateOtcStrategy(engine, enemyGroup, side0OpposingView, now);
-            }
-        }
-        long tOtc = System.nanoTime();
-        if (playerHasDivisions && side1OpposingView != null) {
-            DivisionCommanderAI.evaluateAndExecuteDivisions(engine, playerGroup, side1OpposingView, now);
-        }
-        if (alliedAiHasDivisions && side1OpposingView != null) {
-            DivisionCommanderAI.evaluateAndExecuteDivisions(engine, alliedAiGroup, side1OpposingView, now);
-        }
+                engine, cycleNow, playerGroup, alliedAiGroup, enemyGroup, side1OpposingView, side0OpposingView);
         long tEnd = System.nanoTime();
-        this.c2StageViewNs += (tTsfc - t0);
-        this.c2StageOtcNs = tOtc - tTsfc;
-        this.c2StageDivNs = tEnd - tOtc;
+        this.c2StageViewNs += (tEnd - t0);
+        this.c2StageOtcNs = 0L;
+        this.c2StageDivNs = 0L;
         long frameNs = tEnd - t0;
         if (frameNs > this.c2StageMaxFrameNs) {
             this.c2StageMaxFrameNs = frameNs;
         }
-        this.c2StaggerStage = 3;
+        // When the 1.5s OTC planner fires, give Player+Allied OTC, Enemy OTC, and Player Divisions their own frames
+        // instead of stacking ~30ms of TSFC + 2x OTC Battlezone grids + Player Divisions onto a single render frame!
+        this.c2StaggerStage = c2StaggerRunOtc ? 3 : 5;
     }
 
-    private void runStaggeredC2Stage3(float now) {
+    private void runStaggeredC2Stage3PlayerOtc(float now) {
         long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
+        boolean playerHasDivisions = !playerGroup.divisions.isEmpty();
+        boolean alliedAiHasDivisions = !alliedAiGroup.divisions.isEmpty();
+        if (playerHasDivisions && side1OpposingView != null) {
+            OtcAI.evaluateOtcStrategy(engine, playerGroup, side1OpposingView, cycleNow);
+        }
+        if (alliedAiHasDivisions && side1OpposingView != null) {
+            OtcAI.evaluateOtcStrategy(engine, alliedAiGroup, side1OpposingView, cycleNow);
+        }
+        long tEnd = System.nanoTime();
+        long frameNs = tEnd - t0;
+        this.c2StageOtcNs += frameNs;
+        if (frameNs > this.c2StageMaxFrameNs) {
+            this.c2StageMaxFrameNs = frameNs;
+        }
+        boolean runEnemyOtc = !enemyGroup.divisions.isEmpty()
+                && !enemyGroup.isPassiveOpposingView
+                && side0OpposingView != null;
+        this.c2StaggerStage = runEnemyOtc ? 4 : 5;
+    }
+
+    private void runStaggeredC2Stage4EnemyOtc(float now) {
+        long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
+        if (!enemyGroup.divisions.isEmpty() && !enemyGroup.isPassiveOpposingView && side0OpposingView != null) {
+            OtcAI.evaluateOtcStrategy(engine, enemyGroup, side0OpposingView, cycleNow);
+        }
+        long tEnd = System.nanoTime();
+        long frameNs = tEnd - t0;
+        this.c2StageOtcNs += frameNs;
+        if (frameNs > this.c2StageMaxFrameNs) {
+            this.c2StageMaxFrameNs = frameNs;
+        }
+        this.c2StaggerStage = 5;
+    }
+
+    private void runStaggeredC2Stage5PlayerDivisions(float now) {
+        long t0 = System.nanoTime();
+        if (!playerGroup.divisions.isEmpty() && side1OpposingView != null) {
+            DivisionCommanderAI.evaluateAndExecuteDivisions(engine, playerGroup, side1OpposingView, now);
+        }
+        if (!alliedAiGroup.divisions.isEmpty() && side1OpposingView != null) {
+            DivisionCommanderAI.evaluateAndExecuteDivisions(engine, alliedAiGroup, side1OpposingView, now);
+        }
+        long tEnd = System.nanoTime();
+        long frameNs = tEnd - t0;
+        this.c2StageDivNs += frameNs;
+        if (frameNs > this.c2StageMaxFrameNs) {
+            this.c2StageMaxFrameNs = frameNs;
+        }
+        this.c2StaggerStage = 6;
+    }
+
+    private void runStaggeredC2Stage6EnemyDivisionsAndVoidstrikes(float now) {
+        long t0 = System.nanoTime();
+        float cycleNow = (c2StaggerCycleNow >= 0f) ? c2StaggerCycleNow : now;
         boolean enemyHasDivisions = !enemyGroup.divisions.isEmpty();
         if (enemyHasDivisions && side0OpposingView != null && !side0OpposingView.divisions.isEmpty()) {
             DivisionCommanderAI.evaluateAndExecuteDivisions(engine, enemyGroup, side0OpposingView, now);
         }
         BattlefieldFirepowerEvaluator.refreshConvergenceTargetsAndWatermarksAfterC2(
-                engine, now, playerGroup, alliedAiGroup, enemyGroup);
+                engine, cycleNow, playerGroup, alliedAiGroup, enemyGroup);
         long tDiv = System.nanoTime();
         VoidstrikeCoordinator.updateVoidstrikes(engine, playerGroup, alliedAiGroup, enemyGroup, now);
         long tEnd = System.nanoTime();
 
-        long stage3DivNs = tDiv - t0;
-        long stage3VoidNs = tEnd - tDiv;
+        long stageDivNs = tDiv - t0;
+        long stageVoidNs = tEnd - tDiv;
         long frameNs = tEnd - t0;
         if (frameNs > this.c2StageMaxFrameNs) {
             this.c2StageMaxFrameNs = frameNs;
         }
         this.c2StaggerStage = 0;
+        this.c2StaggerCycleNow = -1f;
         this.c2StaggerPlayerHulls = Collections.emptyList();
         this.c2StaggerEnemyHulls = Collections.emptyList();
         recordC2TickPerformanceDurations(
-                c2StaggerCycleNow > 0f ? c2StaggerCycleNow : now,
+                cycleNow,
                 c2StageSyncNs,
                 c2StageTelNs,
                 c2StageViewNs,
                 c2StageOtcNs,
-                c2StageDivNs + stage3DivNs,
-                stage3VoidNs,
+                c2StageDivNs + stageDivNs,
+                stageVoidNs,
                 c2StageMaxFrameNs);
         updateCachedBattleSummaryDp(engine);
     }
@@ -1236,6 +1318,25 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     }
 
     /**
+     * Zero-allocation fingerprint of live non-fighter combat hulls so launching/dying fighters never thrash
+     * combat-hull Captain AI, Convergence C2, or wave-interception dirty guards at 60 Hz.
+     */
+    private static int computeLiveCombatHullFingerprint(CombatEngineAPI engine) {
+        if (engine == null) return 0;
+        List<ShipAPI> ships = engine.getShips();
+        if (ships == null || ships.isEmpty()) return 0;
+        int fp = 1;
+        int count = 0;
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI s = ships.get(i);
+            if (s == null || s.isFighter() || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
+            fp = 31 * fp + System.identityHashCode(s);
+            count++;
+        }
+        return (fp * 31) ^ count;
+    }
+
+    /**
      * Detects any newly deployed combat ships on their first frame (including while paused right after clicking Deploy)
      * and invokes {@link OtcAI#hijackNewlyDeployedWaveIntoFormation} so fleets and divisions enter the battlefield
      * under travel drive already formed up in their Fleet-Wide and Intra-Division formations.
@@ -1243,12 +1344,19 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
     private void interceptNewlyDeployedWaves(float now) {
         if (engine == null || engine.getShips() == null) return;
         flushPendingEngineAdds(engine);
+        int hullFp = computeLiveCombatHullFingerprint(engine);
+        if (hullFp == lastInterceptWaveHullFingerprint) {
+            return;
+        }
+        if (playerGroup != null) playerGroup.deploymentOrders.observe(engine);
         List<ShipAPI> newPlayerWave = null;
         List<ShipAPI> newAlliedWave = null;
         List<ShipAPI> newEnemyWave = null;
 
-        for (ShipAPI s : engine.getShips()) {
-            if (!DivisionAutoFormer.isEligibleCombatHull(s)) continue;
+        List<ShipAPI> ships = engine.getShips();
+        for (int i = 0, n = ships.size(); i < n; i++) {
+            ShipAPI s = ships.get(i);
+            if (s == null || s.isFighter() || !DivisionAutoFormer.isEligibleCombatHull(s)) continue;
             String id = s.getId();
             if (id == null) continue;
             // Vanilla CombatFleetManager.new pre-advances newly instantiated ships 10 x 0.2s = 2.0s at creation!
@@ -1274,6 +1382,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         }
 
         if (newPlayerWave == null && newAlliedWave == null && newEnemyWave == null) {
+            lastInterceptWaveHullFingerprint = hullFp;
             return;
         }
         if (tacticalOverlay != null) {
@@ -1367,6 +1476,10 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         BattlefieldFirepowerEvaluator.setActiveOpposingViews(s1View, s0View);
         BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
                 engine, now, playerGroup, alliedAiGroup, enemyGroup, s1View, s0View);
+        if (this.c2StaggerStage > 0 && now > this.c2StaggerCycleNow) {
+            this.c2StaggerCycleNow = now;
+        }
+        lastInterceptWaveHullFingerprint = computeLiveCombatHullFingerprint(engine);
     }
 
     /**
@@ -1501,7 +1614,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                 float bestFp = -1f;
                 for (int i = 0; i < remaining.size(); i++) {
                     ShipAPI s = remaining.get(i);
-                    float fp = ShipCapabilityProfile.resolveShipFpStrength(s);
+                    float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
                     if (fp > bestFp) {
                         bestFp = fp;
                         bestSeedIdx = i;
@@ -1628,6 +1741,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                         contactArch,
                         namePrefix + num,
                         dummyCmdr);
+                created.isAlliedDivision = (side == 0 && lead != null && lead.isAlly());
                 pool.add(created);
                 assignedDivs[cIdx] = created;
                 claimedPoolSlots.add(created);
@@ -1818,7 +1932,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (m.getHullSpec() != null && m.getHullSpec().getSuppliesToRecover() > 0f) {
             return m.getHullSpec().getSuppliesToRecover();
         }
-        return (float) m.getFleetPointCost();
+        return ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m);
     }
 
     public static void logBattleSummary(
@@ -1841,14 +1955,46 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
                 if (d != null) rapidFlips += d.rapidFlipAuditCount;
             }
         }
+        // Spec 01 C2-INV-35: player-side frontage (L:D around the enemy, line extensions, saturations) vs enemy L:D
+        int frontExt = 0;
+        int frontSat = 0;
+        // Spec 01 C2-INV-36/37: player/ally & symmetric enemy marginal-exchange telemetry
+        int exPicks = 0;
+        int exBad = 0;
+        int exRuns = 0;
+        int exRunsX = 0;
+        int exHolds = 0;
+        for (int g = 0; g < 2; g++) {
+            BattleGroupState bg = (g == 0) ? playerGroup : alliedAiGroup;
+            if (bg == null) continue;
+            frontExt += bg.frontageExtensions;
+            frontSat += bg.frontageSaturations;
+            exPicks += bg.exchangePickSamples;
+            exBad += bg.exchangeBadPickSamples;
+            exRuns += bg.strikeRunsLaunched;
+            exRunsX += bg.strikeRunsByExchange;
+            exHolds += bg.bearingHolds;
+        }
+        int eExPicks = (enemyGroup != null) ? enemyGroup.exchangePickSamples : 0;
+        int eExBad = (enemyGroup != null) ? enemyGroup.exchangeBadPickSamples : 0;
+        int eExHolds = (enemyGroup != null) ? enemyGroup.bearingHolds : 0;
+        float playerLd = (playerGroup != null && playerGroup.frontageLdSamples > 0)
+                ? playerGroup.frontageLdSum / playerGroup.frontageLdSamples : 0f;
+        float enemyLd = (enemyGroup != null && enemyGroup.frontageLdSamples > 0)
+                ? enemyGroup.frontageLdSum / enemyGroup.frontageLdSamples : 0f;
         float avg60HzMs = (frame60HzCount > 0L) ? (frame60HzSumNs / (frame60HzCount * 1e6f)) : 0f;
         float maxFrameMs = frame60HzMaxNs / 1e6f;
         float peakEng = (musicController != null) ? musicController.getPeakBattleEngagementLevel() : 0f;
         boolean musicTrig = (musicController != null) && musicController.hasAnyCombatTrackTriggered();
         return String.format(
                 java.util.Locale.ROOT,
-                " | spec=[vetoes=%d, rapidFlips=%d] | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
-                vetoes, rapidFlips, avg60HzMs, maxFrameMs, peakEng, musicTrig);
+                " | spec=[vetoes=%d, rapidFlips=%d] | frontage=[L:D=%.1f, ext=%d, sat=%d, enemyL:D=%.1f]"
+                        + " | exchange=[badPicks=%.0f%%, strikeRuns=%d, byExchange=%d, bearingHolds=%d, enemyBadPicks=%.0f%%, enemyBearingHolds=%d]"
+                        + " | perf=[avg60Hz=%.2fms, maxFrame=%.1fms] | music=[peakEng=%.2f, trig=%b]",
+                vetoes, rapidFlips, playerLd, frontExt, frontSat, enemyLd,
+                (exPicks > 0) ? (100f * exBad / exPicks) : 0f, exRuns, exRunsX, exHolds,
+                (eExPicks > 0) ? (100f * eExBad / eExPicks) : 0f, eExHolds,
+                avg60HzMs, maxFrameMs, peakEng, musicTrig);
     }
 
     public static void logBattleSummaryWithCache(
@@ -1859,13 +2005,25 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         logBattleSummaryWithCache(engine, playerGroup, enemyGroup, cachedDp, "");
     }
 
-    public static void logBattleSummaryWithCache(
+    /** Package-private helper allowing headless test harnesses to flush the active flight recorder directly. */
+    public void flushFlightRecorderForSimTest(String outcome) {
+        if (engine != null) {
+            updateCachedBattleSummaryDp(engine);
+        }
+        float elapsed = engine != null ? engine.getTotalElapsedTime(false) : 0f;
+        flightRecorder.flushOnBattleEnd(
+                engine, playerGroup, enemyGroup, cachedSummaryDp,
+                outcome != null ? outcome : "SIM_COMPLETE", elapsed, false);
+    }
+
+    public static String logBattleSummaryWithCache(
             CombatEngineAPI engine,
             BattleGroupState playerGroup,
             BattleGroupState enemyGroup,
             float[] cachedDp,
             String extraSuffix) {
-        if (engine == null) return;
+        if (engine == null) return "UNKNOWN";
+        String resolvedOutcome = "DISENGAGE_OR_DRAW";
         try {
             float duration = engine.getTotalElapsedTime(false);
             int winSide = -1;
@@ -1896,6 +2054,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
             String outcome = (winSide == 0)
                     ? "PLAYER_VICTORY"
                     : (winSide == 1 ? "ENEMY_VICTORY" : (eDestroyedDp > pDestroyedDp ? "PLAYER_ADVANTAGE" : "DISENGAGE_OR_DRAW"));
+            resolvedOutcome = outcome;
             String pAuth = (playerGroup != null && playerGroup.authority != null) ? playerGroup.authority.shortName : "Vanilla";
             boolean pConv = (playerGroup != null && playerGroup.useConvergence);
             String pForm = (playerGroup != null && playerGroup.activeFleetWideFormation != null)
@@ -1915,11 +2074,12 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
             String line = String.format(
                     java.util.Locale.ROOT,
-                    "[DivisionAI] BATTLE SUMMARY: outcome=%s duration=%.1fs | Player(divs=%d, auth=%s, conduct=%s, conv=%b, form=%s, survDP=%.0f, lostDP=%.0f, retDP=%.0f) vs Enemy(faction=%s, divs=%d, survDP=%.0f, lostDP=%.0f, retDP=%.0f)%s",
+                    "[DivisionAI] BATTLE SUMMARY: outcome=%s duration=%.1fs | Player(divs=%d, auth=%s, conduct=%s, conv=%b, form=%s, survDP=%.0f, lostDP=%.0f, retDP=%.0f) vs Enemy(faction=%s, divs=%d, survDP=%.0f, lostDP=%.0f, retDP=%.0f) tuning=%s%s",
                     outcome,
                     duration,
                     pDivs, pAuth, pConduct, pConv, pForm, pDeployedDp, pDestroyedDp, pRetreatedDp,
                     eFaction, eDivs, eDeployedDp, eDestroyedDp, eRetreatedDp,
+                    DivisionTuning.TUNING_ID,
                     extraSuffix != null ? extraSuffix : "");
             if (DivisionAISettings.isDebugLoggingEnabled()) {
                 LOG.info(line);
@@ -1930,6 +2090,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         } catch (Throwable t) {
             LOG.warn("[DivisionAI] Failed to emit battle summary: " + t);
         }
+        return resolvedOutcome;
     }
 
     private static float sumFleetMemberDp(CombatEngineAPI engine, int side, String bucket) {

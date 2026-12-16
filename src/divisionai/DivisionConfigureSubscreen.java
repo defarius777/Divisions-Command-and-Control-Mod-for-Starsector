@@ -239,8 +239,12 @@ final class DivisionConfigureSubscreen {
         FleetDoctrineConfig doctrineCfg = PermanentDivisionManager.getFleetDoctrine();
         int effIntra = PermanentDivisionManager.resolveEffectiveStationSpacing(spec, doctrineCfg);
         int effInter = PermanentDivisionManager.resolveEffectiveDivisionInterval(spec, doctrineCfg);
-        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
+        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg, fleet);
         int longestGunRange = PermanentDivisionManager.computeDivisionLongestGunRange(spec, fleet);
+        int effStrike = PermanentDivisionManager.resolveEffectiveStrikeRange(spec, doctrineCfg, fleet);
+        int matchedStrikeRange = PermanentDivisionManager.computeDivisionMatchedStrikeRange(spec, fleet);
+        int effCarrierStandoff = PermanentDivisionManager.resolveEffectiveCarrierStandoffRange(spec, doctrineCfg, fleet);
+        int matchedFighterRange = PermanentDivisionManager.computeDivisionMatchedFighterStandoff(spec, fleet);
         LineStation effPrefSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
         DivisionFormation effFormation = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
         DivisionMovementStickiness effStickiness =
@@ -329,18 +333,57 @@ final class DivisionConfigureSubscreen {
                 darkColor,
                 positive);
 
-        // 5. Line Standoff distance row (with Match Guns button)
-        addDivisionStandoffRow(
-                dialog,
-                leftCol,
-                colWidth - 16f,
-                effStandoff,
-                longestGunRange,
-                spec.customStandoffRange != null && spec.customStandoffManual,
-                baseColor,
-                darkColor,
-                highlight,
-                positive);
+        // 5. Line Standoff / Carrier Standoff distance rows
+        boolean openIsCarrierStandoff = effOpenMis == DivisionMissionType.CARRIER_STANDOFF
+                || (effOpenMis != null && effOpenMis.isCarrierMission);
+        boolean mainIsCarrierStandoff = effMainMis == DivisionMissionType.CARRIER_STANDOFF
+                || (effMainMis != null && effMainMis.isCarrierMission);
+        boolean usesCarrierStandoff = openIsCarrierStandoff || mainIsCarrierStandoff;
+        boolean usesGunStandoff = !openIsCarrierStandoff || !mainIsCarrierStandoff;
+        if (usesGunStandoff) {
+            addDivisionStandoffRow(
+                    dialog,
+                    leftCol,
+                    colWidth - 16f,
+                    effStandoff,
+                    longestGunRange,
+                    !spec.customStandoffMatchGuns && spec.customStandoffRange != null && spec.customStandoffManual,
+                    spec.customStandoffMatchGuns,
+                    baseColor,
+                    darkColor,
+                    highlight,
+                    positive);
+            addDivisionStrikeRangeRow(
+                    dialog,
+                    leftCol,
+                    colWidth - 16f,
+                    effStrike,
+                    matchedStrikeRange,
+                    effStandoff,
+                    !spec.customStrikeMatchWeapons && spec.customStrikeRange != null && spec.customStrikeManual,
+                    spec.customStrikeMatchWeapons,
+                    baseColor,
+                    darkColor,
+                    highlight,
+                    positive);
+        }
+        if (usesCarrierStandoff) {
+            addDivisionCarrierStandoffRow(
+                    dialog,
+                    leftCol,
+                    colWidth - 16f,
+                    effCarrierStandoff,
+                    matchedFighterRange,
+                    !spec.customCarrierStandoffMatchFighterRange
+                            && spec.customCarrierStandoffRange != null
+                            && spec.customCarrierStandoffManual,
+                    spec.customCarrierStandoffMatchFighterRange,
+                    PermanentDivisionManager.isEffectiveCarrierStandoffMatchFighterRange(spec, doctrineCfg),
+                    baseColor,
+                    darkColor,
+                    highlight,
+                    positive);
+        }
 
         leftCol.addSectionHeading(
                 "Formation & Tactical Tuning",
@@ -946,7 +989,8 @@ final class DivisionConfigureSubscreen {
             float rowWidth,
             int effStandoff,
             int longestGunRange,
-            boolean isCustom,
+            boolean isManualCustom,
+            boolean isExplicitMatchGuns,
             Color baseColor,
             Color darkColor,
             Color highlight,
@@ -955,10 +999,12 @@ final class DivisionConfigureSubscreen {
         CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 26f, dialog.subPanelPlugin);
         TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 26f, false);
 
+        boolean isInherit = !isManualCustom && !isExplicitMatchGuns;
         String label = longestGunRange > 0
                 ? String.format(Locale.ROOT, "Standoff: %du (Guns %du)", effStandoff, longestGunRange)
                 : String.format(Locale.ROOT, "Standoff: %du", effStandoff);
-        LabelAPI stLbl = rowUi.addPara(label, 0f, isCustom ? highlight : baseColor, label);
+        Color lblColor = isManualCustom ? highlight : (isExplicitMatchGuns ? positive : baseColor);
+        LabelAPI stLbl = rowUi.addPara(label, 0f, lblColor, label);
         float stLblBot = DivisionUiWidgets.wrapLabelInPlace(stLbl, CONTROL_COL_X - 12f, 4f, 4f);
         DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) stLbl, "Standoff Range:");
 
@@ -980,16 +1026,146 @@ final class DivisionConfigureSubscreen {
                 ? ("Match (" + longestGunRange + "u)")
                 : "Match Guns";
         ButtonAPI bAuto = dialog.registerButton(
-                rowUi.addButton(autoLabel, "DIV_STANDOFF_RANGE:AUTO", positive, darkColor, Alignment.MID, CutStyle.TL_BR, 148f, 20f, 0f),
+                rowUi.addButton(autoLabel, "DIV_STANDOFF_RANGE:AUTO", isExplicitMatchGuns ? positive : baseColor, darkColor, Alignment.MID, CutStyle.TL_BR, 148f, 20f, 0f),
                 "DIV_STANDOFF_RANGE:AUTO");
-        bAuto.setEnabled(longestGunRange > 0);
+        if (isExplicitMatchGuns) bAuto.highlight();
         bAuto.getPosition().inTL(x + 124f, 3f);
 
         ButtonAPI bInh = dialog.registerButton(
-                rowUi.addButton("Inherit", "DIV_STANDOFF_RANGE:INHERIT", !isCustom ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 86f, 20f, 0f),
+                rowUi.addButton("Inherit", "DIV_STANDOFF_RANGE:INHERIT", isInherit ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 86f, 20f, 0f),
                 "DIV_STANDOFF_RANGE:INHERIT");
-        if (!isCustom) bInh.highlight();
+        if (isInherit) bInh.highlight();
         bInh.getPosition().inTL(x + 278f, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(26f, stLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        col.addCustom(rowPanel, 2f);
+    }
+
+    private static void addDivisionStrikeRangeRow(
+            final DivisionEditorDialog dialog,
+            TooltipMakerAPI col,
+            float rowWidth,
+            int effStrike,
+            int matchedStrikeRange,
+            int effStandoff,
+            boolean isManualCustom,
+            boolean isExplicitMatchWeapons,
+            Color baseColor,
+            Color darkColor,
+            Color highlight,
+            Color positive) {
+        boolean isInherit = !isManualCustom && !isExplicitMatchWeapons;
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 26f, dialog.subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 26f, false);
+
+        String label = matchedStrikeRange > 0
+                ? String.format(Locale.ROOT, "Strike: %du (Match %du)", effStrike, matchedStrikeRange)
+                : String.format(Locale.ROOT, "Strike: %du", effStrike);
+        Color lblColor = isManualCustom ? highlight : (isExplicitMatchWeapons ? positive : baseColor);
+        LabelAPI stLbl = rowUi.addPara(label, 0f, lblColor, label);
+        float stLblBot = DivisionUiWidgets.wrapLabelInPlace(stLbl, CONTROL_COL_X - 12f, 4f, 4f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) stLbl, "Strike Range:");
+
+        float x = CONTROL_COL_X;
+        int srStep = CombatPhysicsProfile.isGlobalScaledEnvironment() ? 150 : 50;
+        int maxStrikeVal = Math.max(
+                PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS,
+                Math.min(PermanentDivisionManager.getEffectiveMaxStrikeRangeUnits(), effStandoff));
+        String decAct = "DIV_STRIKE_RANGE:" + Math.max(PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS, effStrike - srStep);
+        ButtonAPI bDec = dialog.registerButton(
+                rowUi.addButton("-" + srStep + "u", decAct, baseColor, darkColor, Alignment.MID, CutStyle.ALL, 56f, 20f, 0f),
+                decAct);
+        bDec.getPosition().inTL(x, 3f);
+
+        String incAct = "DIV_STRIKE_RANGE:" + Math.min(maxStrikeVal, effStrike + srStep);
+        ButtonAPI bInc = dialog.registerButton(
+                rowUi.addButton("+" + srStep + "u", incAct, baseColor, darkColor, Alignment.MID, CutStyle.ALL, 56f, 20f, 0f),
+                incAct);
+        bInc.getPosition().inTL(x + 62f, 3f);
+
+        String autoLabel = matchedStrikeRange > 0
+                ? ("Match (" + matchedStrikeRange + "u)")
+                : "Match Weapons";
+        ButtonAPI bAuto = dialog.registerButton(
+                rowUi.addButton(autoLabel, "DIV_STRIKE_RANGE:AUTO", isExplicitMatchWeapons ? positive : baseColor, darkColor, Alignment.MID, CutStyle.TL_BR, 148f, 20f, 0f),
+                "DIV_STRIKE_RANGE:AUTO");
+        if (isExplicitMatchWeapons) bAuto.highlight();
+        bAuto.getPosition().inTL(x + 124f, 3f);
+
+        ButtonAPI bInh = dialog.registerButton(
+                rowUi.addButton("Inherit", "DIV_STRIKE_RANGE:INHERIT", isInherit ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 86f, 20f, 0f),
+                "DIV_STRIKE_RANGE:INHERIT");
+        if (isInherit) bInh.highlight();
+        bInh.getPosition().inTL(x + 278f, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(26f, stLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        col.addCustom(rowPanel, 2f);
+    }
+
+    private static void addDivisionCarrierStandoffRow(
+            final DivisionEditorDialog dialog,
+            TooltipMakerAPI col,
+            float rowWidth,
+            int effCarrierStandoff,
+            int matchedFighterRange,
+            boolean isManualCustom,
+            boolean isExplicitMatchFighters,
+            boolean effIsMatchFighters,
+            Color baseColor,
+            Color darkColor,
+            Color highlight,
+            Color positive) {
+
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 26f, dialog.subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 26f, false);
+
+        boolean isInherit = !isManualCustom && !isExplicitMatchFighters;
+        String label;
+        if (effIsMatchFighters) {
+            label = matchedFighterRange > 0
+                    ? String.format(Locale.ROOT, "Carrier Range: %du (Match)", matchedFighterRange)
+                    : "Carrier Range: Match Fighter";
+        } else {
+            label = matchedFighterRange > 0
+                    ? String.format(Locale.ROOT, "Carrier Range: %du (LPC %du)", effCarrierStandoff, matchedFighterRange)
+                    : String.format(Locale.ROOT, "Carrier Range: %du", effCarrierStandoff);
+        }
+        Color lblColor = isManualCustom ? highlight : (isExplicitMatchFighters ? positive : baseColor);
+        LabelAPI stLbl = rowUi.addPara(label, 0f, lblColor, label);
+        float stLblBot = DivisionUiWidgets.wrapLabelInPlace(stLbl, CONTROL_COL_X - 12f, 4f, 4f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) stLbl, "Carrier Standoff:");
+
+        float x = CONTROL_COL_X;
+        int cvStep = CombatPhysicsProfile.isGlobalScaledEnvironment() ? 500 : 200;
+        String decAct = "DIV_CARRIER_STANDOFF_RANGE:" + Math.max(
+                PermanentDivisionManager.MIN_CARRIER_STANDOFF_RANGE_UNITS, effCarrierStandoff - cvStep);
+        ButtonAPI bDec = dialog.registerButton(
+                rowUi.addButton("-" + cvStep + "u", decAct, baseColor, darkColor, Alignment.MID, CutStyle.ALL, 56f, 20f, 0f),
+                decAct);
+        bDec.getPosition().inTL(x, 3f);
+
+        String incAct = "DIV_CARRIER_STANDOFF_RANGE:" + Math.min(
+                PermanentDivisionManager.getEffectiveMaxCarrierStandoffRangeUnits(), effCarrierStandoff + cvStep);
+        ButtonAPI bInc = dialog.registerButton(
+                rowUi.addButton("+" + cvStep + "u", incAct, baseColor, darkColor, Alignment.MID, CutStyle.ALL, 56f, 20f, 0f),
+                incAct);
+        bInc.getPosition().inTL(x + 62f, 3f);
+
+        ButtonAPI bAuto = dialog.registerButton(
+                rowUi.addButton("Match Fighter Range", "DIV_CARRIER_STANDOFF_RANGE:AUTO",
+                        isExplicitMatchFighters ? positive : baseColor, darkColor, Alignment.MID, CutStyle.TL_BR, 152f, 20f, 0f),
+                "DIV_CARRIER_STANDOFF_RANGE:AUTO");
+        if (isExplicitMatchFighters) bAuto.highlight();
+        bAuto.getPosition().inTL(x + 124f, 3f);
+
+        ButtonAPI bInh = dialog.registerButton(
+                rowUi.addButton("Inherit", "DIV_CARRIER_STANDOFF_RANGE:INHERIT",
+                        isInherit ? positive : baseColor, darkColor, Alignment.MID, CutStyle.ALL, 82f, 20f, 0f),
+                "DIV_CARRIER_STANDOFF_RANGE:INHERIT");
+        if (isInherit) bInh.highlight();
+        bInh.getPosition().inTL(x + 282f, 3f);
 
         DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(26f, stLblBot + 4f));
         rowPanel.addUIElement(rowUi).inTL(0f, 0f);
@@ -2142,6 +2318,30 @@ final class DivisionConfigureSubscreen {
                 Integer val = "INHERIT".equals(arg) ? null : Integer.parseInt(arg);
                 PermanentDivisionManager.updateIndividualDivisionSettings(
                         activeDivisionId, false, null, false, null, true, val, false, null, false, null);
+            }
+            dialog.rebuildContent();
+            return true;
+        }
+        if (cmd.startsWith("DIV_STRIKE_RANGE:") && activeDivisionId != null) {
+            dialog.savePendingNameFieldIfAny();
+            String arg = cmd.substring("DIV_STRIKE_RANGE:".length());
+            if ("AUTO".equals(arg)) {
+                PermanentDivisionManager.autoSetDivisionStrikeRange(activeDivisionId);
+            } else {
+                Integer val = "INHERIT".equals(arg) ? null : Integer.parseInt(arg);
+                PermanentDivisionManager.updateDivisionStrikeRange(activeDivisionId, val);
+            }
+            dialog.rebuildContent();
+            return true;
+        }
+        if (cmd.startsWith("DIV_CARRIER_STANDOFF_RANGE:") && activeDivisionId != null) {
+            dialog.savePendingNameFieldIfAny();
+            String arg = cmd.substring("DIV_CARRIER_STANDOFF_RANGE:".length());
+            if ("AUTO".equals(arg)) {
+                PermanentDivisionManager.autoSetDivisionCarrierStandoffRange(activeDivisionId);
+            } else {
+                Integer val = "INHERIT".equals(arg) ? null : Integer.parseInt(arg);
+                PermanentDivisionManager.updateDivisionCarrierStandoffRange(activeDivisionId, val);
             }
             dialog.rebuildContent();
             return true;

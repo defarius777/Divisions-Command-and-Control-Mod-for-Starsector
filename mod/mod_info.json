@@ -8,7 +8,7 @@
 		"minor": "26a"
 	},
 	"description": "A Combat AI overhaul for Starsector.",
-	"gameVersion": "0.98.5a-RC9",
+	"gameVersion": "0.98.5a-RC10",
 	"jars": [ "jars/DivisionAI.jar" ],
 	"modPlugin": "divisionai.DivisionAIModPlugin"
 }

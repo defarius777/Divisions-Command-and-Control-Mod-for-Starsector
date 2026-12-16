@@ -349,7 +349,7 @@ public final class FightingStyleModalDialog {
                 final float colW = Math.max(180f, Math.min(260f, (rowW - colGap * 2f) / 3f));
                 final float totalSpan = colW * 3f + colGap * 2f;
                 final float colStartX = Math.max(6f, (rowW - totalSpan) * 0.5f);
-                final float tplPanelH = topPad + cardSize + 50f;
+                final float tplPanelH = topPad + cardSize + 114f;
                 final CustomPanelAPI[] tplBannerRef = new CustomPanelAPI[1];
 
                 BaseCustomUIPanelPlugin tplPlugin = new BaseCustomUIPanelPlugin() {
@@ -437,15 +437,58 @@ public final class FightingStyleModalDialog {
                             tpl.summary + " Applies to this battle only; individual axes below can also be adjusted.");
                 }
 
-                String statusRaw = (matchedTpl != null)
-                        ? matchedTpl.summary
-                        : "Custom Conduct active - select a preset above or fine-tune axes below.";
+                PermanentDivisionManager.OtcAuthority modalAuth = (pg != null && pg.authority != null)
+                        ? pg.authority
+                        : PermanentDivisionManager.OtcAuthority.COMMAND_BY_DIRECTION;
+                OperationalAnchor modalAnc = (pg != null && pg.operationalAnchor != null)
+                        ? pg.operationalAnchor
+                        : OperationalAnchor.BATTLE_LINE;
+                DecisiveArm modalArm = (pg != null && pg.decisiveArm != null)
+                        ? pg.decisiveArm
+                        : DecisiveArm.SURFACE_GUNFIRE;
+                EngagementDiscipline modalDisc = (pg != null && pg.engagementDiscipline != null)
+                        ? pg.engagementDiscipline
+                        : EngagementDiscipline.LINE_COHESION;
+                String couplingTitle = PermanentDivisionManager.resolveOtcConductCouplingTitle(
+                        modalAuth, modalAnc, modalArm, modalDisc);
+                String couplingSummary = PermanentDivisionManager.resolveOtcConductCouplingSummary(
+                        modalAuth, modalAnc, modalArm, modalDisc);
+                String conductLabel = (matchedTpl != null) ? matchedTpl.displayName : "Custom Conduct";
+                String bracketTag = "[" + modalAuth.dropdownLabel + " + " + conductLabel + "]";
+                String hdrRaw = bracketTag + " - " + couplingTitle;
                 LabelAPI sumLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
-                sumLbl.setColor(matchedTpl != null ? new Color(195, 225, 245, 245) : goldActive);
+                sumLbl.setColor(activeColor);
                 sumLbl.setAlignment(Alignment.MID);
                 DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(sumLbl);
                 tplPanel.addComponent((UIComponentAPI) sumLbl).setSize(rowW - 20f, 16f).inTL(10f, topPad + cardSize + 30f);
-                sumLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(statusRaw, sumLbl, rowW - 28f));
+                String fittedHdr = CampaignFleetTooltipOrganizer.fitSingleLineToWidth(hdrRaw, sumLbl, rowW - 28f);
+                sumLbl.setText(fittedHdr);
+                if (fittedHdr.startsWith(bracketTag)) {
+                    sumLbl.setHighlight(bracketTag);
+                    sumLbl.setHighlightColor(goldActive);
+                }
+
+                DivisionUiWidgets.addWrappedCenteredLines(
+                        tplPanel,
+                        couplingSummary,
+                        Fonts.GROUP_NUM_FONT,
+                        new Color(205, 224, 238, 245),
+                        10f,
+                        topPad + cardSize + 47f,
+                        rowW - 20f,
+                        15f,
+                        4,
+                        true);
+                DivisionUiWidgets.addTooltip(
+                        tplUi,
+                        (UIComponentAPI) sumLbl,
+                        couplingTitle,
+                        bracketTag + " " + couplingSummary,
+                        bracketTag,
+                        goldActive,
+                        null,
+                        null,
+                        DivisionCodexSetup.ENTRY_OTC);
 
                 tplUi.setHeightSoFar(tplPanelH);
                 tplPanel.addUIElement(tplUi).inTL(0f, 0f);

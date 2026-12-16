@@ -149,6 +149,12 @@ public class DivisionDeploymentDialogOrganizer {
     private MethodHandle iconGetDeployStateHandle;
     private MethodHandle iconSetDeployStateHandle;
     private MethodHandle iconSetDeployTextHandle;
+    private MethodHandle iconGetHullSpriteHandle;
+    private MethodHandle spriteSetTextureHandle;
+    private MethodHandle iconSetRenderWeaponsHandle;
+    private MethodHandle iconSetRenderModulesHandle;
+    private MethodHandle iconSetRenderHologramHandle;
+    private MethodHandle buttonGetGlowAmountHandle;
     private MethodHandle memberCanDeployLeftRightHandle;
 
     public static final class IndexedMemberList extends ArrayList<FleetMemberAPI> {
@@ -194,12 +200,115 @@ public class DivisionDeploymentDialogOrganizer {
     private CustomPanelAPI activeFleetCommandPanel = null;
     private CustomPanelAPI activeOtcSelectorPanel = null;
     private CustomPanelAPI activeFightingStylePanel = null;
+    private UIPanelAPI activeWingsParent = null;
+    private CustomPanelAPI activeLeftWingPanel = null;
+    private CustomPanelAPI activeRightWingPanel = null;
+    private String lastLeftWingSig = "";
+    private String lastRightWingSig = "";
+    // Battle-scoped frozen Enemy Intel assessment: captured once at initial deployment and held fixed
+    // across mid-battle deployment dialog reopens, wing toggles, casualties, retreats, and OTC changes.
+    private DeploymentBriefingWings.EnemyWingModel latchedEnemyWingModel = null;
+    private boolean latchedEnemyWingFinalized = false;
+    private CombatEngineAPI latchedEnemyWingEngine = null;
+    private BattleGroupState latchedEnemyWingGroup = null;
+    private int compactOpenWingSide = 0; // 720p single-wing toggle: -1 = left, +1 = right, 0 = closed
+    private boolean wideLeftWingOpen = true; // Wide-screen independent left-wing toggle (default open)
+    private boolean wideRightWingOpen = true; // Wide-screen independent right-wing toggle (default open)
+    private boolean compactWingModeActive = false;
     private UIPanelAPI standaloneEmergencyModalParent = null;
     private boolean otcSelectorWindowOpen = false;
     private boolean fightingStyleWindowOpen = false;
     private Runnable activeOtcSelectorPollHook = null;
     private Runnable activeFightingStylePollHook = null;
     private IndexedMemberList lastIndexedReserveMembers = new IndexedMemberList();
+
+    private static final float DEPLOYMENT_TILE_SCALE_DOWN_MAGNITUDE = 0.25f;
+    private final FleetMemberPreviewRenderer deploymentPreviewRenderer =
+            new FleetMemberPreviewRenderer(DEPLOYMENT_TILE_SCALE_DOWN_MAGNITUDE);
+    private final Set<Object> suppressedVanillaIcons =
+            Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+    private final Set<String> visiblePreviewKeysScratch = new HashSet<>();
+    private PositionAPI activeReservesScrollerPos = null;
+    private long lastPreviewAdvanceNanos = 0L;
+    private int frameVisibleDeploymentTilesRendered = 0;
+    private int frameCulledDeploymentTilesSkipped = 0;
+
+    public void toggleBriefingWing(int side) {
+        if (side == 0) {
+            compactOpenWingSide = 0;
+            wideLeftWingOpen = false;
+            wideRightWingOpen = false;
+        } else if (compactWingModeActive) {
+            int normalized = side < 0 ? -1 : 1;
+            compactOpenWingSide = (compactOpenWingSide == normalized) ? 0 : normalized;
+        } else if (side < 0) {
+            wideLeftWingOpen = !wideLeftWingOpen;
+        } else {
+            wideRightWingOpen = !wideRightWingOpen;
+        }
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
+
+    public void closeBriefingWing(int side) {
+        if (side == 0) {
+            compactOpenWingSide = 0;
+            wideLeftWingOpen = false;
+            wideRightWingOpen = false;
+        } else if (compactWingModeActive) {
+            if ((side < 0 && compactOpenWingSide < 0) || (side > 0 && compactOpenWingSide > 0)) {
+                compactOpenWingSide = 0;
+            }
+        } else if (side < 0) {
+            wideLeftWingOpen = false;
+        } else {
+            wideRightWingOpen = false;
+        }
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
+
+    public void toggleCompactWing(int side) {
+        toggleBriefingWing(side);
+    }
+
+    public boolean isLeftWingOpen() {
+        return compactWingModeActive ? (compactOpenWingSide < 0) : wideLeftWingOpen;
+    }
+
+    public boolean isRightWingOpen() {
+        return compactWingModeActive ? (compactOpenWingSide > 0) : wideRightWingOpen;
+    }
+
+    public int getCompactOpenWingSide() {
+        return compactOpenWingSide;
+    }
+
+    public boolean isCompactWingModeActive() {
+        return compactWingModeActive;
+    }
+
+    private void clearBriefingWings() {
+        if (activeWingsParent != null) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    activeWingsParent.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (activeRightWingPanel != null) {
+                try {
+                    activeWingsParent.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        activeLeftWingPanel = null;
+        activeRightWingPanel = null;
+        activeWingsParent = null;
+        lastLeftWingSig = "";
+        lastRightWingSig = "";
+    }
 
     public IndexedMemberList getLastIndexedReserveMembers() {
         return lastIndexedReserveMembers;
@@ -252,11 +361,72 @@ public class DivisionDeploymentDialogOrganizer {
                     && org.iconGetDeployStateHandle != null
                     && org.iconSetDeployStateHandle != null
                     && org.iconSetDeployTextHandle != null
+                    && org.iconGetHullSpriteHandle != null
+                    && org.spriteSetTextureHandle != null
+                    && org.iconSetRenderWeaponsHandle != null
+                    && org.iconSetRenderModulesHandle != null
+                    && org.iconSetRenderHologramHandle != null
+                    && org.buttonGetGlowAmountHandle != null
                     && org.fddFleetMemberClickedHandle != null
                     && org.fddGetSelectedHandle != null;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * Test hook verifying that both Deployment Dialog obfuscated UI handles (including
+     * {@code FleetMemberIcon} hull/weapons/modules/hologram suppression + button hover glow handles)
+     * and the shared native {@link FleetMemberPreviewRenderer} bridge bind cleanly on the active
+     * Starsector JAR without requiring an OpenGL context.
+     */
+    public static boolean verifyOptimizedShipPreviewHandles(ClassLoader cl) {
+        return verifyObfuscatedHandles(cl)
+                && FleetMemberPreviewRenderer.verifyNativeShipPreviewBridgeForTests(cl);
+    }
+
+    /**
+     * Fast screen-space AABB viewport visibility test for deployment ship tiles against the
+     * scrolling list viewport bounds, preventing off-screen tiles from creating or rendering
+     * native previews.
+     */
+    public static boolean isDeploymentTileVisible(PositionAPI tilePos, PositionAPI scrollerPos) {
+        return FleetMemberPreviewRenderer.isRectIntersectingBounds(tilePos, scrollerPos, 4f);
+    }
+
+    public int getDeploymentPreviewCacheSizeForTests() {
+        return deploymentPreviewRenderer.getCacheSize();
+    }
+
+    public int getDeploymentPreviewsCreatedForTests() {
+        return deploymentPreviewRenderer.getTotalPreviewsCreated();
+    }
+
+    public int getDeploymentPreviewsAdvancedForTests() {
+        return deploymentPreviewRenderer.getTotalPreviewsAdvanced();
+    }
+
+    public int getFrameVisibleDeploymentTilesRenderedForTests() {
+        return frameVisibleDeploymentTilesRendered;
+    }
+
+    public int getFrameCulledDeploymentTilesSkippedForTests() {
+        return frameCulledDeploymentTilesSkipped;
+    }
+
+    /**
+     * Releases all cached native ship previews ({@code Ship[]} entities + OpenGL display lists)
+     * and resets tile-suppression state whenever the Deployment Dialog closes, switches FDD
+     * instances, or combat resumes.
+     */
+    public void clearDeploymentShipPreviewCache() {
+        deploymentPreviewRenderer.cleanupAll();
+        suppressedVanillaIcons.clear();
+        visiblePreviewKeysScratch.clear();
+        activeReservesScrollerPos = null;
+        lastPreviewAdvanceNanos = 0L;
+        frameVisibleDeploymentTilesRendered = 0;
+        frameCulledDeploymentTilesSkipped = 0;
     }
 
     private void ensureHandles(Object combatUi) {
@@ -490,6 +660,43 @@ public class DivisionDeploymentDialogOrganizer {
                         setDeployTextMethod,
                         MethodType.methodType(void.class, String.class));
                 try {
+                    Class<?> spriteClass = Class.forName("com.fs.graphics.Sprite", false, cl);
+                    Class<?> textureClass = ObfuscatedBytecodeBridge.resolveMethodReturnClass(
+                            cl, "com.fs.graphics.Sprite", "getTexture", "()");
+                    if (textureClass != null) {
+                        this.spriteSetTextureHandle = lookup.findVirtual(
+                                        spriteClass,
+                                        "setTexture",
+                                        MethodType.methodType(void.class, textureClass))
+                                .asType(MethodType.methodType(void.class, Object.class, Object.class));
+                    }
+                    String getHullSpriteMethod = ObfuscatedBytecodeBridge.resolveMethodNameByDescriptor(
+                            cl, iconClass, null, "()Lcom/fs/graphics/Sprite;");
+                    if (getHullSpriteMethod != null) {
+                        this.iconGetHullSpriteHandle = lookup.findVirtual(
+                                        iconClass,
+                                        getHullSpriteMethod,
+                                        MethodType.methodType(spriteClass))
+                                .asType(MethodType.methodType(Object.class, Object.class));
+                    }
+                    String[] guardFields = ObfuscatedBytecodeBridge.resolveFleetMemberIconRenderGuardFields(cl, iconClass);
+                    if (guardFields != null && guardFields.length == 3) {
+                        MethodHandles.Lookup iconLookup = MethodHandles.privateLookupIn(iconClass, lookup);
+                        this.iconSetRenderWeaponsHandle = iconLookup.findSetter(iconClass, guardFields[0], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                        this.iconSetRenderModulesHandle = iconLookup.findSetter(iconClass, guardFields[1], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                        this.iconSetRenderHologramHandle = iconLookup.findSetter(iconClass, guardFields[2], boolean.class)
+                                .asType(MethodType.methodType(void.class, Object.class, boolean.class));
+                    }
+                    this.buttonGetGlowAmountHandle = lookup.findVirtual(
+                                    buttonImplClass,
+                                    "getGlowAmount",
+                                    MethodType.methodType(float.class))
+                            .asType(MethodType.methodType(float.class, Object.class));
+                } catch (Throwable ignored) {
+                }
+                try {
                     this.memberCanDeployLeftRightHandle = lookup.findVirtual(
                             fleetMemberImplClass,
                             "canDeployLeftRight",
@@ -508,13 +715,26 @@ public class DivisionDeploymentDialogOrganizer {
 
     public void advance(CombatEngineAPI engine) {
         if (engine == null || BattlefieldFirepowerEvaluator.isSimulationEngine(engine)) return;
+        // Latch the initial Enemy Intel assessment at battle start (before combat casualties/retreats or
+        // mid-battle OTC state mutations), even if the right wing starts closed (e.g. 720p compact mode)
+        // or the encounter opens directly into combat.
+        if (enemyGroup != null
+                && (!latchedEnemyWingFinalized
+                        || latchedEnemyWingModel == null
+                        || engine != latchedEnemyWingEngine
+                        || enemyGroup != latchedEnemyWingGroup)) {
+            resolveOrLatchEnemyWingModel(engine, null, null);
+        }
         CombatUIAPI ui = engine.getCombatUI();
         if (ui == null) return;
         // Fast path during combat / Warroom when the deployment dialog is closed and no emergency OTC modal is active
         if (!ui.isShowingDeploymentDialog()
                 && standaloneEmergencyModalParent == null
                 && !DivisionOtcCommandManager.isEmergencyModalAutoOpenRequested()
-                && lastFddInstance == null) {
+                && lastFddInstance == null
+                && activeLeftWingPanel == null
+                && activeRightWingPanel == null
+                && deploymentPreviewRenderer.getCacheSize() == 0) {
             return;
         }
         if (!"com.fs.starfarer.combat.CombatState".equals(ui.getClass().getName())) {
@@ -531,6 +751,9 @@ public class DivisionDeploymentDialogOrganizer {
             boolean showingDeploy = (boolean) isShowingDeploymentDialogHandle.invoke(ui);
             UIPanelAPI widgetPanel = (UIPanelAPI) getWidgetPanelHandle.invoke(ui);
             if (!showingDeploy) {
+                clearBriefingWings();
+                clearDeploymentShipPreviewCache();
+                compactOpenWingSide = 0;
                 lastFddInstance = null;
                 cachedDeployedGridForActiveFdd = null;
                 cachedReservesGridForActiveFdd = null;
@@ -572,15 +795,24 @@ public class DivisionDeploymentDialogOrganizer {
                     activeFdd = child;
                 }
             }
-            if (activeFdd == null) return;
+            if (activeFdd == null) {
+                clearBriefingWings();
+                clearDeploymentShipPreviewCache();
+                return;
+            }
 
             int ownerId = (int) fddGetOwnerIdHandle.invoke(activeFdd);
             boolean multiDeploy = (boolean) fddIsMultiDeployHandle.invoke(activeFdd);
             if (ownerId != 0 || multiDeploy) {
+                clearBriefingWings();
+                clearDeploymentShipPreviewCache();
                 return;
             }
 
             if (activeFdd != lastFddInstance) {
+                clearBriefingWings();
+                clearDeploymentShipPreviewCache();
+                compactOpenWingSide = 0;
                 cachedEntriesForActiveFdd.clear();
                 cachedDeployedGridForActiveFdd = null;
                 cachedReservesGridForActiveFdd = null;
@@ -594,7 +826,13 @@ public class DivisionDeploymentDialogOrganizer {
                 lastReservesSignature = "";
             }
 
+            float previewDt = computeDeploymentPreviewAdvanceDt();
+            frameVisibleDeploymentTilesRendered = 0;
+            frameCulledDeploymentTilesSkipped = 0;
+
             if (otcSelectorWindowOpen || fightingStyleWindowOpen) {
+                advanceActiveDeploymentShipPreviews(previewDt);
+                syncBriefingWingsOnModalTick(engine, widgetPanel, activeFdd);
                 return;
             }
 
@@ -632,6 +870,8 @@ public class DivisionDeploymentDialogOrganizer {
                     : enlargeDeploymentDialogIfNeeded(activeFdd, innerPanel, deployedGrid, reservesGrid);
             String sig = buildMembersSignature(deployedMembers, reserveMembers, nonEmptyDivisions, targetCols);
             if (activeFdd == lastFddInstance && sig.equals(lastReservesSignature)) {
+                advanceActiveDeploymentShipPreviews(previewDt);
+                syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivisions);
                 return;
             }
 
@@ -651,6 +891,11 @@ public class DivisionDeploymentDialogOrganizer {
                     nonEmptyDivisions,
                     targetCols);
 
+            advanceActiveDeploymentShipPreviews(previewDt);
+
+            // Compute compact wing mode BEFORE mounting FleetCommandPanel so 720p toggles render immediately
+            updateCompactWingModeFlag(activeFdd);
+
             // Requirements C, D, E: Replace the former 'deployed ships' section with the Fleet Command section
             mountFleetCommandSection(
                     engine,
@@ -660,6 +905,9 @@ public class DivisionDeploymentDialogOrganizer {
                     reservesGrid,
                     deployedMembers,
                     reserveMembers);
+
+            // Mount / refresh side tactical briefing wings flanking the Deployment Dialog
+            syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivisions);
 
             lastFddInstance = activeFdd;
             lastReservesSignature = buildMembersSignature(deployedMembers, reserveMembers, nonEmptyDivisions, targetCols);
@@ -1167,6 +1415,9 @@ public class DivisionDeploymentDialogOrganizer {
         // 4. Update scroller content size for the enlarged column count
         int totalRows = (currentSlotIndex + totalCols - 1) / totalCols;
         Object scroller = listGetScrollerHandle.invoke(scrollingList);
+        activeReservesScrollerPos = (scroller instanceof UIComponentAPI)
+                ? ((UIComponentAPI) scroller).getPosition()
+                : ((reservesGrid instanceof UIComponentAPI) ? ((UIComponentAPI) reservesGrid).getPosition() : null);
         if (scroller != null) {
             if (scroller instanceof UIComponentAPI) {
                 sanitizePositionTree(((UIComponentAPI) scroller).getPosition());
@@ -1476,7 +1727,6 @@ public class DivisionDeploymentDialogOrganizer {
                 float g = accentColor.getGreen() / 255f;
                 float b = accentColor.getBlue() / 255f;
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1511,7 +1761,9 @@ public class DivisionDeploymentDialogOrganizer {
                     GL11.glEnd();
                 }
 
-                GL11.glPopAttrib();
+                GL11.glLineWidth(1.0f);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
 
                 // Render 12x12 Formation Icon Box aligned with the division name
                 PermanentDivisionManager.DivisionFormation activeDivFm = (divSpec != null)
@@ -1534,7 +1786,9 @@ public class DivisionDeploymentDialogOrganizer {
 
             @Override
             public void render(float alphaMult) {
-                renderGoldenSquaresForGroupEntries(fdd, groupEntries, alphaMult);
+                PositionAPI clipPos = activeReservesScrollerPos;
+                renderGoldenSquaresForGroupEntries(fdd, groupEntries, clipPos, alphaMult);
+                renderDeploymentRowShipPreviews(groupEntries, clipPos, alphaMult);
             }
 
             @Override
@@ -1949,6 +2203,172 @@ public class DivisionDeploymentDialogOrganizer {
         }
     }
 
+    private float computeDeploymentPreviewAdvanceDt() {
+        long now = System.nanoTime();
+        float dt = 0.016f;
+        if (lastPreviewAdvanceNanos > 0L) {
+            long elapsed = now - lastPreviewAdvanceNanos;
+            if (elapsed > 0L) {
+                dt = Math.min(0.1f, elapsed / 1_000_000_000f);
+            } else {
+                dt = 0f;
+            }
+        }
+        lastPreviewAdvanceNanos = now;
+        return dt;
+    }
+
+    /**
+     * Advances ONLY currently visible cached deployment ship previews each frame so Starsector's
+     * {@code CombatEngine.cleanUpShipsInHolo()} keeps their compiled OpenGL display lists and
+     * {@code Ship[]} entities alive while allowing off-screen tiles to stay lightweight.
+     */
+    private void advanceActiveDeploymentShipPreviews(float amount) {
+        if (deploymentPreviewRenderer.getCacheSize() <= 0) return;
+        float dt = Float.isFinite(amount) ? Math.max(0f, Math.min(0.1f, amount)) : 0f;
+        if (cachedEntriesForActiveFdd.isEmpty()) {
+            deploymentPreviewRenderer.advanceAll(dt);
+            return;
+        }
+        visiblePreviewKeysScratch.clear();
+        PositionAPI clipPos = activeReservesScrollerPos;
+        for (MemberIconEntry e : cachedEntriesForActiveFdd.values()) {
+            if (e == null || e.member == null) continue;
+            if (e.button instanceof UIComponentAPI) {
+                PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
+                if (bp != null && !isDeploymentTileVisible(bp, clipPos)) {
+                    continue;
+                }
+            }
+            visiblePreviewKeysScratch.add(FleetMemberPreviewRenderer.resolveMemberKey(e.member));
+        }
+        deploymentPreviewRenderer.advanceVisible(dt, visiblePreviewKeysScratch);
+    }
+
+    private boolean canUseNativeDeploymentPreview(FleetMemberAPI member) {
+        return member != null
+                && iconGetHullSpriteHandle != null
+                && spriteSetTextureHandle != null
+                && iconSetRenderWeaponsHandle != null
+                && iconSetRenderModulesHandle != null
+                && iconSetRenderHologramHandle != null
+                && FleetMemberPreviewRenderer.isNativeFleetMember(member);
+    }
+
+    /**
+     * Suppresses ONLY the redundant static hull sprite, immediate-mode weapon pass, static module pass,
+     * and hologram overlay on a vanilla {@code FleetMemberIcon} once the native {@link FleetMemberPreviewRenderer}
+     * is active for that tile — preserving 100% of vanilla overlays (officer portrait, D/S-mod pips,
+     * CR/hull bars, flagship star, disabled warning icon, DEPLOY text, tooltips, and click handling).
+     */
+    private boolean ensureVanillaIconHullSuppressed(Object icon, FleetMemberAPI member) {
+        if (icon == null || !canUseNativeDeploymentPreview(member)) return false;
+        if (suppressedVanillaIcons.contains(icon)) return true;
+        try {
+            Object hullSprite = iconGetHullSpriteHandle.invokeExact(icon);
+            if (hullSprite == null) return false;
+            iconSetRenderWeaponsHandle.invokeExact(icon, false);
+            iconSetRenderModulesHandle.invokeExact(icon, false);
+            iconSetRenderHologramHandle.invokeExact(icon, false);
+            spriteSetTextureHandle.invokeExact(hullSprite, (Object) null);
+            suppressedVanillaIcons.add(icon);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private float readButtonHoverGlow(Object button) {
+        if (button == null || buttonGetGlowAmountHandle == null) return 0f;
+        try {
+            float g = (float) buttonGetGlowAmountHandle.invokeExact(button);
+            return Float.isFinite(g) ? Math.max(0f, Math.min(1f, g)) : 0f;
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+    }
+
+    /**
+     * Renders viewport-culled native ship previews (fitted weapons, D-mod damage decals, modules,
+     * fighter wings, and hull/mothball/disabled states) for all visible ship tiles in a division row,
+     * running immediately before the row's vanilla {@code Button} / {@code FleetMemberIcon} overlays.
+     */
+    private void renderDeploymentRowShipPreviews(
+            List<MemberIconEntry> groupEntries,
+            PositionAPI clipPos,
+            float alphaMult) {
+        if (groupEntries == null || groupEntries.isEmpty() || alphaMult <= 0.001f) return;
+        float clampedAlpha = Math.max(0f, Math.min(1f, alphaMult));
+        boolean anyRendered = false;
+
+        for (MemberIconEntry e : groupEntries) {
+            if (e == null || e.member == null || !(e.button instanceof UIComponentAPI)) continue;
+            PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
+            if (bp == null) continue;
+            if (!isDeploymentTileVisible(bp, clipPos)) {
+                frameCulledDeploymentTilesSkipped++;
+                continue;
+            }
+            frameVisibleDeploymentTilesRendered++;
+
+            if (!ensureVanillaIconHullSuppressed(e.icon, e.member)) {
+                continue;
+            }
+
+            boolean hullDestroyed = e.member.getStatus() != null && e.member.getStatus().getHullFraction() <= 0f;
+            boolean disabledLook = hullDestroyed
+                    || e.member.isMothballed()
+                    || (!e.isAlreadyDeployed && !FleetMemberPreviewRenderer.safeCanBeDeployed(e.member));
+            String memberKey = FleetMemberPreviewRenderer.resolveMemberKey(e.member);
+            int sig = FleetMemberPreviewRenderer.computeMemberVisualSignature(e.member, disabledLook);
+
+            float pad = 3f;
+            float maxW = Math.max(8f, bp.getWidth() - pad * 2f);
+            float maxH = Math.max(8f, bp.getHeight() - pad * 2f);
+            float cx = bp.getX() + bp.getWidth() * 0.5f;
+            float cy = bp.getY() + bp.getHeight() * 0.5f;
+
+            deploymentPreviewRenderer.renderMemberPreview(
+                    e.member, memberKey, disabledLook, sig, cx, cy, maxW, maxH, clampedAlpha);
+            anyRendered = true;
+
+            // Smooth hover highlight feedback without invalidating oO0O's cached GL display list on mouseover
+            float glow = readButtonHoverGlow(e.button);
+            if (glow > 0.01f) {
+                float hx = bp.getX() + 2f;
+                float hy = bp.getY() + 2f;
+                float hw = bp.getWidth() - 4f;
+                float hh = bp.getHeight() - 4f;
+                if (hw > 4f && hh > 4f) {
+                    GL11.glDisable(GL11.GL_TEXTURE_2D);
+                    GL11.glEnable(GL11.GL_BLEND);
+                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                    GL11.glColor4f(0.55f, 0.92f, 1.0f, 0.16f * glow * clampedAlpha);
+                    GL11.glBegin(GL11.GL_QUADS);
+                    GL11.glVertex2f(hx, hy);
+                    GL11.glVertex2f(hx + hw, hy);
+                    GL11.glVertex2f(hx + hw, hy + hh);
+                    GL11.glVertex2f(hx, hy + hh);
+                    GL11.glEnd();
+                    GL11.glLineWidth(1.5f);
+                    GL11.glColor4f(0.65f, 0.96f, 1.0f, 0.65f * glow * clampedAlpha);
+                    GL11.glBegin(GL11.GL_LINE_LOOP);
+                    GL11.glVertex2f(hx, hy);
+                    GL11.glVertex2f(hx + hw, hy);
+                    GL11.glVertex2f(hx + hw, hy + hh);
+                    GL11.glVertex2f(hx, hy + hh);
+                    GL11.glEnd();
+                }
+            }
+        }
+
+        if (anyRendered) {
+            GL11.glLineWidth(1.0f);
+            GL11.glColor4f(1f, 1f, 1f, 1f);
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+        }
+    }
+
     /**
      * Requirement B: Marks out both already-deployed ships and ships selected to deploy with golden squares
      * on their icons inside their division rows.
@@ -1957,6 +2377,7 @@ public class DivisionDeploymentDialogOrganizer {
     private void renderGoldenSquaresForGroupEntries(
             Object fdd,
             List<MemberIconEntry> groupEntries,
+            PositionAPI clipPos,
             float alphaMult) {
         if (groupEntries == null || groupEntries.isEmpty()) return;
         Set<String> selectedIds = new HashSet<>();
@@ -1972,7 +2393,6 @@ public class DivisionDeploymentDialogOrganizer {
         } catch (Throwable ignored) {
         }
 
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1985,7 +2405,7 @@ public class DivisionDeploymentDialogOrganizer {
             if (!showGold || !(e.button instanceof UIComponentAPI)) continue;
 
             PositionAPI bp = ((UIComponentAPI) e.button).getPosition();
-            if (bp == null) continue;
+            if (bp == null || !isDeploymentTileVisible(bp, clipPos)) continue;
             float bx = bp.getX() + 3f;
             float by = bp.getY() + 3f;
             float bw = bp.getWidth() - 6f;
@@ -2022,7 +2442,9 @@ public class DivisionDeploymentDialogOrganizer {
             GL11.glEnd();
         }
 
-        GL11.glPopAttrib();
+        GL11.glLineWidth(1.0f);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
     }
 
     /**
@@ -2262,6 +2684,12 @@ public class DivisionDeploymentDialogOrganizer {
             }
         }
 
+        if (!preBattle && playerGroup != null) {
+            all.removeIf(m -> DivisionOtcCommandManager.isLostPlayerOtcMember(playerGroup, m));
+            if (playerGroup.playerOtcReleasedByRetreat) {
+                return playerGroup.activeFleetFlagship == null ? null : playerGroup.activeFleetFlagship.getFleetMember();
+            }
+        }
         if (preBattle) {
             List<FleetMemberAPI> selectedForDeploy = null;
             Object activeFdd = (fdd != null) ? fdd : lastFddInstance;
@@ -2309,11 +2737,14 @@ public class DivisionDeploymentDialogOrganizer {
             }
         }
         FleetMemberAPI best = null;
-        float bestDp = -1f;
+        float bestSurv = -1f;
         for (FleetMemberAPI m : all) {
-            if (m != null && m.getDeploymentPointsCost() > bestDp) {
-                bestDp = m.getDeploymentPointsCost();
-                best = m;
+            if (m != null) {
+                float surv = ShipCapabilityProfile.computeFleetMemberSurvivabilityScore(m);
+                if (surv > bestSurv) {
+                    bestSurv = surv;
+                    best = m;
+                }
             }
         }
         return best;
@@ -2393,6 +2824,287 @@ public class DivisionDeploymentDialogOrganizer {
         }
     }
 
+    private void updateCompactWingModeFlag(Object activeFdd) {
+        if (activeFdd == null) return;
+        try {
+            float screenW = Global.getSettings().getScreenWidth();
+            float fddW = 960f;
+            if (activeFdd instanceof UIComponentAPI && ((UIComponentAPI) activeFdd).getPosition() != null) {
+                float w = ((UIComponentAPI) activeFdd).getPosition().getWidth();
+                if (w > 200f) fddW = w;
+            }
+            compactWingModeActive = DeploymentBriefingWings.isCompactSingleWingMode(screenW, fddW);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncBriefingWingsOnModalTick(
+            CombatEngineAPI engine,
+            UIPanelAPI widgetPanel,
+            Object activeFdd) {
+        try {
+            List<FleetMemberAPI> deployedMembers = new ArrayList<>();
+            if (cachedDeployedGridForActiveFdd != null && gridGetMembersHandle != null) {
+                List<FleetMemberAPI> raw = (List<FleetMemberAPI>) gridGetMembersHandle.invoke(cachedDeployedGridForActiveFdd);
+                deployedMembers = filterNonAllyMembers(raw);
+            }
+            List<FleetMemberAPI> reserveMembers = new ArrayList<>();
+            if (cachedReservesGridForActiveFdd != null && gridGetMembersHandle != null) {
+                List<FleetMemberAPI> rawR = (List<FleetMemberAPI>) gridGetMembersHandle.invoke(cachedReservesGridForActiveFdd);
+                if (rawR != null) reserveMembers = rawR;
+            }
+            List<PermanentDivisionSpec> nonEmptyDivs = PermanentDivisionManager.getNonEmptyPermanentDivisions();
+            syncBriefingWings(engine, widgetPanel, activeFdd, deployedMembers, reserveMembers, nonEmptyDivs);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncBriefingWings(
+            CombatEngineAPI engine,
+            UIPanelAPI widgetPanel,
+            Object activeFdd,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> reserveMembers,
+            List<PermanentDivisionSpec> nonEmptyDivisions) {
+        if (widgetPanel == null || !(activeFdd instanceof UIComponentAPI)) return;
+        PositionAPI fddPos = ((UIComponentAPI) activeFdd).getPosition();
+        if (fddPos == null || fddPos.getWidth() < 200f || fddPos.getHeight() < 120f) return;
+
+        float screenW = Global.getSettings().getScreenWidth();
+        float screenH = Global.getSettings().getScreenHeight();
+        boolean modalBlocking = (otcSelectorWindowOpen || fightingStyleWindowOpen);
+        int effCompactSide = modalBlocking ? 0 : compactOpenWingSide;
+        boolean effWideLeft = !modalBlocking && wideLeftWingOpen;
+        boolean effWideRight = !modalBlocking && wideRightWingOpen;
+        DeploymentBriefingWings.WingLayout layout = DeploymentBriefingWings.computeWingLayout(
+                screenW, screenH,
+                fddPos.getX(), fddPos.getY(), fddPos.getWidth(), fddPos.getHeight(),
+                effWideLeft, effWideRight, effCompactSide);
+        compactWingModeActive = !layout.dualMode;
+
+        if (activeWingsParent != null && activeWingsParent != widgetPanel) {
+            clearBriefingWings();
+        }
+        activeWingsParent = widgetPanel;
+
+        // Collect currently ticked/selected reserve ships from activeFdd
+        List<FleetMemberAPI> selectedMembers = new ArrayList<>();
+        try {
+            if (fddGetSelectedHandle != null) {
+                List<FleetMemberAPI> sel = (List<FleetMemberAPI>) fddGetSelectedHandle.invoke(activeFdd);
+                if (sel != null) {
+                    for (FleetMemberAPI m : sel) {
+                        if (m != null && !m.isAlly()) selectedMembers.add(m);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Build lightweight signatures so wings ONLY rebuild when selection, doctrine, or layout actually changes
+        String leftSig = buildLeftWingSignature(layout, deployedMembers, selectedMembers, nonEmptyDivisions);
+        if (!layout.showLeft) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeLeftWingPanel = null;
+            }
+            lastLeftWingSig = "";
+        } else if (activeLeftWingPanel == null || !leftSig.equals(lastLeftWingSig)) {
+            if (activeLeftWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeLeftWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeLeftWingPanel = null;
+            }
+            DeploymentBriefingWings.PlayerWingModel pModel = DeploymentBriefingWings.buildPlayerWingModel(
+                    engine, playerGroup, deployedMembers, selectedMembers, nonEmptyDivisions);
+            CustomPanelAPI leftPanel = DeploymentBriefingWings.createPlayerWingPanel(
+                    pModel,
+                    layout.wingWidth,
+                    layout.maxWingHeight,
+                    true,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            closeBriefingWing(-1);
+                        }
+                    });
+            activeLeftWingPanel = leftPanel;
+            PositionAPI lp = widgetPanel.addComponent(leftPanel);
+            if (lp != null) {
+                lp.inTL(layout.leftX, layout.topOffset);
+            }
+            lastLeftWingSig = leftSig;
+        }
+
+        // Always ensure the battle's opening Enemy Intel assessment is latched before visibility checks
+        // so toggling the wing open later mid-battle displays the fixed deployment-time assessment.
+        DeploymentBriefingWings.EnemyWingModel latchedEnemyModel = resolveOrLatchEnemyWingModel(
+                engine, deployedMembers, reserveMembers);
+        String rightSig = buildRightWingSignature(layout, latchedEnemyModel);
+        if (!layout.showRight) {
+            if (activeRightWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeRightWingPanel = null;
+            }
+            lastRightWingSig = "";
+        } else if (activeRightWingPanel == null || !rightSig.equals(lastRightWingSig)) {
+            if (activeRightWingPanel != null) {
+                try {
+                    widgetPanel.removeComponent(activeRightWingPanel);
+                } catch (Throwable ignored) {
+                }
+                activeRightWingPanel = null;
+            }
+            CustomPanelAPI rightPanel = DeploymentBriefingWings.createEnemyWingPanel(
+                    latchedEnemyModel,
+                    layout.wingWidth,
+                    layout.maxWingHeight,
+                    true,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            closeBriefingWing(1);
+                        }
+                    });
+            activeRightWingPanel = rightPanel;
+            PositionAPI rp = widgetPanel.addComponent(rightPanel);
+            if (rp != null) {
+                rp.inTL(layout.rightX, layout.topOffset);
+            }
+            lastRightWingSig = rightSig;
+        }
+    }
+
+    /**
+     * Captures the Enemy Intel assessment once at initial deployment and returns the exact frozen model
+     * for the remainder of the battle (resetting only when a new {@link CombatEngineAPI} or enemy
+     * {@link BattleGroupState} begins).
+     */
+    public DeploymentBriefingWings.EnemyWingModel resolveOrLatchEnemyWingModel(
+            CombatEngineAPI engine,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> reserveMembers) {
+        if (engine != latchedEnemyWingEngine || enemyGroup != latchedEnemyWingGroup) {
+            latchedEnemyWingModel = null;
+            latchedEnemyWingFinalized = false;
+            latchedEnemyWingEngine = engine;
+            latchedEnemyWingGroup = enemyGroup;
+        }
+        if (latchedEnemyWingFinalized && latchedEnemyWingModel != null) {
+            return latchedEnemyWingModel;
+        }
+        float elapsed = 0f;
+        try {
+            if (engine != null) elapsed = engine.getTotalElapsedTime(false);
+        } catch (Throwable ignored) {
+        }
+        boolean combatStarted = elapsed > 0.05f;
+        if (latchedEnemyWingModel != null && combatStarted) {
+            latchedEnemyWingFinalized = true;
+            return latchedEnemyWingModel;
+        }
+        List<FleetMemberAPI> playerRefRoster = new ArrayList<>();
+        if (deployedMembers != null) playerRefRoster.addAll(deployedMembers);
+        if (reserveMembers != null) playerRefRoster.addAll(filterNonAllyMembers(reserveMembers));
+        if (playerRefRoster.isEmpty() && engine != null) {
+            try {
+                playerRefRoster.addAll(DeploymentBriefingWings.collectFullSideRoster(engine.getFleetManager(0), true));
+            } catch (Throwable ignored) {
+            }
+        }
+        DeploymentBriefingWings.EnemyWingModel candidate = DeploymentBriefingWings.buildEnemyWingModel(
+                engine, enemyGroup, null, playerRefRoster);
+        if (latchedEnemyWingModel == null
+                || candidate.totalEnemyShips > 0
+                || DeploymentBriefingWings.isDwellerModel(candidate)) {
+            latchedEnemyWingModel = candidate;
+        }
+        if (latchedEnemyWingModel != null
+                && (latchedEnemyWingModel.totalEnemyShips > 0
+                        || DeploymentBriefingWings.isDwellerModel(latchedEnemyWingModel)
+                        || combatStarted)) {
+            latchedEnemyWingFinalized = true;
+        }
+        return latchedEnemyWingModel;
+    }
+
+    private String buildLeftWingSignature(
+            DeploymentBriefingWings.WingLayout layout,
+            List<FleetMemberAPI> deployedMembers,
+            List<FleetMemberAPI> selectedMembers,
+            List<PermanentDivisionSpec> nonEmptyDivisions) {
+        StringBuilder sb = new StringBuilder(256);
+        if (playerGroup != null) sb.append("orders:").append(playerGroup.deploymentOrders.revision).append('|');
+        sb.append(layout.dualMode ? 'D' : 'C')
+                .append('|').append(Math.round(layout.wingWidth))
+                .append('x').append(Math.round(layout.maxWingHeight))
+                .append('@').append(Math.round(layout.leftX))
+                .append(',').append(Math.round(layout.topOffset));
+        PermanentDivisionManager.FleetDoctrineConfig doc = PermanentDivisionManager.getFleetDoctrine();
+        if (playerGroup != null) {
+            sb.append('|').append(playerGroup.authority)
+                    .append('|').append(playerGroup.operationalAnchor)
+                    .append('|').append(playerGroup.objectiveCapturePolicy)
+                .append('|').append(playerGroup.decisiveArm)
+                    .append('|').append(playerGroup.engagementDiscipline)
+                    .append('|').append(playerGroup.fleetWideFormation)
+                    .append('|').append(playerGroup.useConvergence ? '1' : '0');
+        } else if (doc != null) {
+            sb.append('|').append(doc.getOtcAuthority())
+                    .append('|').append(doc.getOperationalAnchor())
+                    .append('|').append(doc.getObjectiveCapturePolicy())
+                .append('|').append(doc.getDecisiveArm())
+                    .append('|').append(doc.getEngagementDiscipline())
+                    .append('|').append(doc.getFleetWideFormation());
+        }
+        sb.append("|D:");
+        if (deployedMembers != null) {
+            for (FleetMemberAPI m : deployedMembers) {
+                if (m != null && m.getId() != null) sb.append(m.getId()).append(',');
+            }
+        }
+        sb.append("|S:");
+        if (selectedMembers != null) {
+            for (FleetMemberAPI m : selectedMembers) {
+                if (m != null && m.getId() != null) sb.append(m.getId()).append(',');
+            }
+        }
+        sb.append("|V:");
+        if (nonEmptyDivisions != null) {
+            for (PermanentDivisionSpec spec : nonEmptyDivisions) {
+                if (spec == null) continue;
+                sb.append(spec.id).append(':').append(spec.name).append(':')
+                        .append(spec.customMainMission).append(':')
+                        .append(spec.customStrikeCraftMainMission).append(':')
+                        .append(spec.customVoidstrikeTargetingBias).append(';');
+            }
+        }
+        return sb.toString();
+    }
+
+    private String buildRightWingSignature(
+            DeploymentBriefingWings.WingLayout layout,
+            DeploymentBriefingWings.EnemyWingModel latchedModel) {
+        StringBuilder sb = new StringBuilder(64);
+        sb.append(layout.dualMode ? 'D' : 'C')
+                .append('|').append(Math.round(layout.wingWidth))
+                .append('x').append(Math.round(layout.maxWingHeight))
+                .append('@').append(Math.round(layout.rightX))
+                .append(',').append(Math.round(layout.topOffset))
+                .append("|M:").append(System.identityHashCode(latchedModel));
+        return sb.toString();
+    }
+
 
     private CustomPanelAPI createFleetCommandPanel(
             final CombatEngineAPI engine,
@@ -2443,6 +3155,8 @@ public class DivisionDeploymentDialogOrganizer {
             PermanentDivisionManager.PermanentDivisionSpec divSpec,
             PermanentDivisionManager.FleetDoctrineConfig docCfg) {
         if (divSpec == null) return null;
+        if (playerGroup != null && playerGroup.deploymentOrders.formation(divSpec.id) != null)
+            return playerGroup.deploymentOrders.formation(divSpec.id);
         if (playerGroup != null && playerGroup.battleDivisionFormationsHarmonized) {
             PermanentDivisionManager.DivisionFormation overrideFm =
                     playerGroup.battleDivisionFormationOverrides.get(divSpec.id);
@@ -2514,7 +3228,12 @@ public class DivisionDeploymentDialogOrganizer {
             final float fallbackWidth,
             final boolean preBattle,
             final Runnable onStyleChangedCallback) {
-        if (innerPanel == null || !preBattle) return;
+        if (preBattle) openDeploymentEditor(innerPanel, reservesGrid, fallbackWidth, onStyleChangedCallback, null);
+    }
+
+    void openDeploymentEditor(UIPanelAPI innerPanel, Object reservesGrid, float fallbackWidth,
+            Runnable onStyleChangedCallback, DeploymentOrdersDialog ordersDialog) {
+        if (innerPanel == null) return;
         boolean wasModalAlreadyHidingReserves = otcSelectorWindowOpen || fightingStyleWindowOpen;
         if (activeOtcSelectorPanel != null) {
             try {
@@ -2571,14 +3290,9 @@ public class DivisionDeploymentDialogOrganizer {
             } catch (Throwable ignored) {
             }
         }
-
-        CustomPanelAPI winPanel = FightingStyleModalDialog.createWindowPanel(
-                this,
-                innerPanel,
-                reservesGrid,
-                winW,
-                winH,
-                onStyleChangedCallback);
+        CustomPanelAPI winPanel = ordersDialog != null
+                ? ordersDialog.create(this, innerPanel, reservesGrid, winW, winH)
+                : FightingStyleModalDialog.createWindowPanel(this, innerPanel, reservesGrid, winW, winH, onStyleChangedCallback);
         activeFightingStylePanel = winPanel;
         fightingStyleWindowOpen = true;
         PositionAPI wp = innerPanel.addComponent(winPanel);
@@ -3074,9 +3788,10 @@ public class DivisionDeploymentDialogOrganizer {
         for (int i = 0; i < playerGroup.divisions.size(); i++) {
             DivisionState d = playerGroup.divisions.get(i);
             if (d == null) continue;
-            PermanentDivisionManager.DivisionFormation overrideFm = (d.id != null)
-                    ? playerGroup.battleDivisionFormationOverrides.get(d.id)
-                    : null;
+            String baseId = d.id != null && (d.id.endsWith("#L") || d.id.endsWith("#R"))
+                    ? d.id.substring(0, d.id.length()-2) : d.id;
+            PermanentDivisionManager.DivisionFormation overrideFm = playerGroup.deploymentOrders.formation(baseId);
+            if (overrideFm == null) overrideFm = playerGroup.battleDivisionFormationOverrides.get(baseId);
             if (overrideFm == null) {
                 overrideFm = computeHarmonizedDivisionFormationForSlot(fleetFm, i);
             }

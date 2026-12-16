@@ -7,6 +7,7 @@ import com.fs.starfarer.api.campaign.CustomUIPanelPlugin;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
+import com.fs.starfarer.api.impl.campaign.DModManager;
 import com.fs.starfarer.api.input.InputEventAPI;
 import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.ButtonAPI;
@@ -41,6 +42,7 @@ import org.lwjgl.opengl.GL11;
 
 import java.awt.Color;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -183,6 +185,14 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
     private long lastDivClickTimeMs = 0L;
 
     private LabelAPI dragFloatingLabel = null;
+    private final FleetMemberPreviewRenderer shipPreviewRenderer = new FleetMemberPreviewRenderer();
+    private final Map<String, SpriteAPI> portraitSpriteCache = new LinkedHashMap<>();
+    private SpriteAPI cachedGoldStarSprite = null;
+    private SpriteAPI cachedSilverStarSprite = null;
+    private int frameVisibleTilesRendered = 0;
+    private int frameCulledTilesSkipped = 0;
+    private int frameVisibleCardsRendered = 0;
+    private int frameCulledCardsSkipped = 0;
 
     final CustomUIPanelPlugin subPanelPlugin = new BaseCustomUIPanelPlugin() {
         @Override
@@ -314,6 +324,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         dropTargetZones.clear();
         pressedTile = null;
         isDraggingShip = false;
+        clearShipPreviewCache();
         if (hostCoreUI != null && rootModalPanel != null) {
             hostCoreUI.removeComponent(rootModalPanel);
         }
@@ -354,6 +365,14 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             pendingAction = null;
             handleAction(cmd);
         }
+
+        if (!closed) {
+            advanceActiveShipPreviews(amount);
+        }
+    }
+
+    private void advanceActiveShipPreviews(float amount) {
+        shipPreviewRenderer.advanceAll(amount);
     }
 
 
@@ -454,7 +473,6 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 float w = p.getWidth();
                 float h = p.getHeight();
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -475,7 +493,9 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 GL11.glVertex2f(x + w, y + h);
                 GL11.glVertex2f(x, y + h);
                 GL11.glEnd();
-                GL11.glPopAttrib();
+                GL11.glLineWidth(1.0f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
             }
 
             @Override
@@ -732,7 +752,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         rightCol.addSectionHeading("OTC Command Style", baseColor, darkColor, Alignment.MID, 4f);
         CustomPanelAPI otcPennantPanel = createOtcCommandStylePennantPanel(
                 rightWidth - 16f,
-                rightDocCfg.getOtcAuthority());
+                rightDocCfg.getOtcAuthority(),
+                rightCol);
         rightCol.addCustom(otcPennantPanel, 4f);
 
         String poolHeading = "Unassigned Ships (" + unassigned.size() + ")";
@@ -761,7 +782,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
     private CustomPanelAPI createOtcCommandStylePennantPanel(
             float panelWidth,
-            final OtcAuthority currentAuthority) {
+            final OtcAuthority currentAuthority,
+            final UIComponentAPI clipContainer) {
         final OtcAuthority current = (currentAuthority != null)
                 ? currentAuthority
                 : OtcAuthority.COMMAND_BY_DIRECTION;
@@ -782,18 +804,25 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         final float lineStep = 15f;
         final float panelHeight = 142f + totalWrappedLines * lineStep + 14f;
         final CustomPanelAPI[] panelRef = new CustomPanelAPI[1];
+        final List<LabelAPI> pennantLabels = new ArrayList<>();
+        final boolean[] lastPennantLabelsVisible = new boolean[]{true};
 
         BaseCustomUIPanelPlugin plugin = new BaseCustomUIPanelPlugin() {
             @Override
             public void renderBelow(float alphaMult) {
                 if (panelRef[0] == null || panelRef[0].getPosition() == null) return;
                 PositionAPI p = panelRef[0].getPosition();
+                boolean visible = isRectIntersectingViewport(p, clipContainer);
+                if (visible != lastPennantLabelsVisible[0]) {
+                    lastPennantLabelsVisible[0] = visible;
+                    setLabelsOpacity(pennantLabels, visible ? 1f : 0f);
+                }
+                if (!visible) return;
                 float px = p.getX();
                 float py = p.getY();
                 float pw = p.getWidth();
                 float ph = p.getHeight();
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -812,13 +841,20 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 GL11.glVertex2f(px + pw, py + ph);
                 GL11.glVertex2f(px, py + ph);
                 GL11.glEnd();
-                GL11.glPopAttrib();
+                GL11.glLineWidth(1.0f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
 
                 float cardBottomY = py + ph - 6f - cardH;
+                boolean mouseInViewport = clipContainer == null
+                        || ((clipContainer instanceof UIPanelAPI)
+                        ? isPointInsidePanel(mouseX, mouseY, (UIPanelAPI) clipContainer)
+                        : DivisionUiWidgets.isPointInsideComponent(mouseX, mouseY, clipContainer));
                 for (int i = 0; i < allAuths.length; i++) {
                     OtcAuthority auth = allAuths[i];
                     float cx = px + startX + i * (cardW + cardGap);
-                    boolean hovered = (mouseX >= cx && mouseX <= cx + cardW
+                    boolean hovered = mouseInViewport
+                            && (mouseX >= cx && mouseX <= cx + cardW
                             && mouseY >= cardBottomY && mouseY <= cardBottomY + cardH);
                     FleetDoctrineDialog.renderOtcAuthorityPennantBox(
                             auth, cx, cardBottomY, cardW, cardH, auth == current, hovered, alphaMult);
@@ -831,13 +867,15 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         for (int i = 0; i < allAuths.length; i++) {
             float relX = startX + i * (cardW + cardGap);
             float relY = panelHeight - 6f - cardH;
-            otcPennantTiles.add(new DivisionUiWidgets.OtcPennantBox(allAuths[i], panel, relX, relY, cardW, cardH));
+            otcPennantTiles.add(new DivisionUiWidgets.OtcPennantBox(
+                    allAuths[i], panel, clipContainer, relX, relY, cardW, cardH));
         }
 
         LabelAPI headerLbl = Global.getSettings().createLabel(current.dropdownLabel, Fonts.ORBITRON_20AA);
         headerLbl.setColor(new Color(255, 222, 90, 255));
         headerLbl.setAlignment(Alignment.MID);
         panel.addComponent((UIComponentAPI) headerLbl).setSize(textWidth, 22f).inTL(8f, 114f);
+        pennantLabels.add(headerLbl);
         DivisionUiWidgets.addTooltip(
                 null,
                 (UIComponentAPI) headerLbl,
@@ -853,6 +891,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             lbl.setColor(descColor);
             lbl.setAlignment(Alignment.MID);
             panel.addComponent((UIComponentAPI) lbl).setSize(textWidth, 15f).inTL(8f, textY);
+            pennantLabels.add(lbl);
             textY += lineStep;
         }
         textY += 3f;
@@ -862,6 +901,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             lbl.setColor(posColor);
             lbl.setAlignment(Alignment.MID);
             panel.addComponent((UIComponentAPI) lbl).setSize(textWidth, 15f).inTL(8f, textY);
+            pennantLabels.add(lbl);
             textY += lineStep;
         }
         textY += 3f;
@@ -871,6 +911,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             lbl.setColor(negColor);
             lbl.setAlignment(Alignment.MID);
             panel.addComponent((UIComponentAPI) lbl).setSize(textWidth, 15f).inTL(8f, textY);
+            pennantLabels.add(lbl);
             textY += lineStep;
         }
 
@@ -922,7 +963,12 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         float gridHeight = members.isEmpty() ? 52f : (iconRows * 84f + 6f);
         float cardHeight = 68f + gridHeight;
 
-        final String divId = spec.id;
+        final CustomPanelAPI[] cardRef = new CustomPanelAPI[1];
+        final LabelAPI[] cardLabels = new LabelAPI[2];
+        final boolean[] lastCardLabelsVisible = new boolean[]{true};
+        final float cardBaseR = baseColor.getRed() / 255f;
+        final float cardBaseG = baseColor.getGreen() / 255f;
+        final float cardBaseB = baseColor.getBlue() / 255f;
         CustomPanelAPI cardPanel = Global.getSettings().createCustom(cardWidth, cardHeight, new BaseCustomUIPanelPlugin() {
             @Override
             public void buttonPressed(Object buttonId) {
@@ -931,8 +977,20 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
             @Override
             public void renderBelow(float alphaMult) {
-                PositionAPI p = getPanelPosition();
+                CustomPanelAPI self = cardRef[0];
+                if (self == null) return;
+                PositionAPI p = self.getPosition();
                 if (p == null) return;
+                boolean visible = isRectIntersectingViewport(p, clipContainer);
+                if (visible != lastCardLabelsVisible[0]) {
+                    lastCardLabelsVisible[0] = visible;
+                    setLabelsOpacity(cardLabels, visible ? 1f : 0f);
+                }
+                if (!visible) {
+                    frameCulledCardsSkipped++;
+                    return;
+                }
+                frameVisibleCardsRendered++;
                 float x = p.getX();
                 float y = p.getY();
                 float w = p.getWidth();
@@ -940,7 +998,6 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
                 boolean hoveredDrop = isDraggingShip && isPointInside(mouseX, mouseY, p);
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -965,11 +1022,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 } else if (isSelected) {
                     GL11.glColor4f(1.00f, 0.84f, 0.22f, 0.95f * alphaMult);
                 } else {
-                    GL11.glColor4f(
-                            baseColor.getRed() / 255f,
-                            baseColor.getGreen() / 255f,
-                            baseColor.getBlue() / 255f,
-                            0.55f * alphaMult);
+                    GL11.glColor4f(cardBaseR, cardBaseG, cardBaseB, 0.55f * alphaMult);
                 }
                 GL11.glBegin(GL11.GL_LINE_LOOP);
                 GL11.glVertex2f(x, y);
@@ -977,18 +1030,12 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 GL11.glVertex2f(x + w, y + h);
                 GL11.glVertex2f(x, y + h);
                 GL11.glEnd();
-                GL11.glPopAttrib();
-            }
-
-            private PositionAPI getPanelPosition() {
-                for (DropTargetZone z : dropTargetZones) {
-                    if (z.panel != null && divId.equals(z.targetDivisionId)) {
-                        return z.panel.getPosition();
-                    }
-                }
-                return null;
+                GL11.glLineWidth(1.0f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
             }
         });
+        cardRef[0] = cardPanel;
 
         // Header bar inside card
         TooltipMakerAPI topUi = cardPanel.createUIElement(cardWidth - 8f, 60f, false);
@@ -1042,11 +1089,17 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         bDel.getPosition().inTL(cardWidth - 106f, 4f);
 
         int effIntra = PermanentDivisionManager.resolveEffectiveStationSpacing(spec, doctrineCfg);
-        int effStandoff = PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
-        LineStation effSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
-        final DivisionFormation effForm = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
         DivisionMissionType effOpen = PermanentDivisionManager.resolveEffectiveOpeningMission(spec, doctrineCfg);
         DivisionMissionType effMain = PermanentDivisionManager.resolveEffectiveMainMission(spec, doctrineCfg);
+        boolean pureCarrierStandoffCard = (effOpen == DivisionMissionType.CARRIER_STANDOFF
+                || (effOpen != null && effOpen.isCarrierMission))
+                && (effMain == DivisionMissionType.CARRIER_STANDOFF
+                || (effMain != null && effMain.isCarrierMission));
+        int effStandoff = pureCarrierStandoffCard
+                ? PermanentDivisionManager.resolveEffectiveCarrierStandoffRange(spec, doctrineCfg)
+                : PermanentDivisionManager.resolveEffectiveStandoffRange(spec, doctrineCfg);
+        LineStation effSpace = PermanentDivisionManager.resolveEffectiveLineStation(spec, doctrineCfg);
+        final DivisionFormation effForm = PermanentDivisionManager.resolveEffectiveFormation(spec, doctrineCfg);
         StrikeCraftMissionType effScOpen = PermanentDivisionManager.resolveEffectiveStrikeCraftOpeningMission(spec, doctrineCfg);
         StrikeCraftMissionType effScMain = PermanentDivisionManager.resolveEffectiveStrikeCraftMainMission(spec, doctrineCfg);
         boolean hasIndepSc = effScOpen != StrikeCraftMissionType.MATCH_DIVISION
@@ -1073,6 +1126,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 effMain.shortName,
                 scTag);
         sub1.getPosition().inTL(26f, 30f);
+        cardLabels[0] = sub1;
         DivisionUiWidgets.addTooltip(
                 topUi,
                 (UIComponentAPI) sub1,
@@ -1096,6 +1150,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 CustomPanelAPI self = badgeRef[0];
                 if (self == null || self.getPosition() == null) return;
                 PositionAPI p = self.getPosition();
+                if (!isRectIntersectingViewport(p, clipContainer)) return;
                 FleetDoctrineDialog.renderFormationIcon(
                         effForm,
                         p.getX() + 9f,
@@ -1120,7 +1175,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         // Ship Icon Grid inside card
         if (members.isEmpty()) {
             TooltipMakerAPI emptyUi = cardPanel.createUIElement(cardWidth - 16f, 44f, false);
-            emptyUi.addPara(
+            cardLabels[1] = emptyUi.addPara(
                     "Empty division - drag or right-click ships from the right panel to assign.",
                     gray,
                     10f);
@@ -1239,14 +1294,35 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         final Color positive = Misc.getPositiveHighlightColor();
 
         final PersonAPI captain = member.getCaptain();
-        final boolean hasCommander = (captain != null && !captain.isDefault());
+        final boolean hasCommander = captain != null && !captain.isDefault();
         final int commanderLevel = (hasCommander && captain.getStats() != null)
                 ? captain.getStats().getLevel()
                 : 0;
         final boolean showCommanderLevel = hasCommander && commanderLevel >= 1;
         final float portraitBoxSize = 24f;
+        final int numDMods = countMemberDMods(member);
+        final int numSMods = countMemberSMods(member);
+        final boolean isMothballed = member.isMothballed();
+        final boolean cannotDeploy = !isMothballed && !safeCanBeDeployed(member);
+        final boolean disabledLook = isMothballed || cannotDeploy;
+        final int precomputedVisualSig = computeMemberVisualSignature(member, disabledLook);
+        final String precomputedMemberKey = (member.getId() != null && !member.getId().isEmpty())
+                ? member.getId()
+                : String.valueOf(System.identityHashCode(member));
+        final boolean isFleetFlag = member.isFlagship();
+        final float tileBaseR = baseColor.getRed() / 255f;
+        final float tileBaseG = baseColor.getGreen() / 255f;
+        final float tileBaseB = baseColor.getBlue() / 255f;
+        final float hullFraction = (member.getStatus() != null)
+                ? Math.max(0f, Math.min(1f, member.getStatus().getHullFraction()))
+                : 1f;
+        final float crFraction = (member.getRepairTracker() != null)
+                ? Math.max(0f, Math.min(1f, member.getRepairTracker().getCR()))
+                : 1f;
 
         final CustomPanelAPI[] panelRef = new CustomPanelAPI[1];
+        final LabelAPI[] tileLabels = new LabelAPI[3];
+        final boolean[] lastTileLabelsVisible = new boolean[]{true};
         CustomPanelAPI tilePanel = Global.getSettings().createCustom(width, height, new BaseCustomUIPanelPlugin() {
             @Override
             public void renderBelow(float alphaMult) {
@@ -1254,6 +1330,17 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 if (selfPanel == null) return;
                 PositionAPI p = selfPanel.getPosition();
                 if (p == null) return;
+
+                boolean visible = isRectIntersectingViewport(p, clipContainer);
+                if (visible != lastTileLabelsVisible[0]) {
+                    lastTileLabelsVisible[0] = visible;
+                    setLabelsOpacity(tileLabels, visible ? 1f : 0f);
+                }
+                if (!visible) {
+                    frameCulledTilesSkipped++;
+                    return;
+                }
+                frameVisibleTilesRendered++;
 
                 float x = p.getX();
                 float y = p.getY();
@@ -1265,7 +1352,6 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 boolean beingDragged = isDraggingShip && pressedTile != null && pressedTile.member == member;
                 float effAlpha = beingDragged ? 0.45f * alphaMult : alphaMult;
 
-                GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                 GL11.glDisable(GL11.GL_TEXTURE_2D);
                 GL11.glEnable(GL11.GL_BLEND);
                 GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1294,11 +1380,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 } else if (isFlagship) {
                     GL11.glColor4f(1.00f, 0.84f, 0.20f, 0.95f * alphaMult);
                 } else {
-                    GL11.glColor4f(
-                            baseColor.getRed() / 255f,
-                            baseColor.getGreen() / 255f,
-                            baseColor.getBlue() / 255f,
-                            0.65f * alphaMult);
+                    GL11.glColor4f(tileBaseR, tileBaseG, tileBaseB, 0.65f * alphaMult);
                 }
                 GL11.glBegin(GL11.GL_LINE_LOOP);
                 GL11.glVertex2f(x, y);
@@ -1306,23 +1388,40 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 GL11.glVertex2f(x + w, y + h);
                 GL11.glVertex2f(x, y + h);
                 GL11.glEnd();
+                GL11.glLineWidth(1.0f);
+                GL11.glEnable(GL11.GL_TEXTURE_2D);
+                GL11.glColor4f(1f, 1f, 1f, 1f);
 
-                GL11.glPopAttrib();
-
-                // Render Ship Hull Sprite centered in upper portion of tile
+                // Render Ship with fitted weapons, D-mod damage decals, modules, and hull/mothball state
                 renderShipMemberSprite(
                         member,
+                        precomputedMemberKey,
+                        disabledLook,
+                        precomputedVisualSig,
                         x + w * 0.5f,
                         y + h * 0.56f,
-                        w - 14f,
-                        h - 30f,
+                        w - 10f,
+                        h - 28f,
                         effAlpha);
+
+                // Render Fleet-window D-mod / S-mod vertical pips and hull / CR / mothballed indicators
+                renderFleetMemberStatusOverlays(
+                        x,
+                        y,
+                        w,
+                        h,
+                        effAlpha,
+                        numDMods,
+                        numSMods,
+                        isMothballed,
+                        cannotDeploy,
+                        hullFraction,
+                        crFraction);
 
                 // Render Commander Portrait on the upper-left side of the ship icon box
                 float px = x + 2f;
                 float py = y + h - portraitBoxSize - 16f;
                 if (hasCommander) {
-                    GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                     GL11.glDisable(GL11.GL_TEXTURE_2D);
                     GL11.glEnable(GL11.GL_BLEND);
                     GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1335,9 +1434,10 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                     GL11.glVertex2f(px + portraitBoxSize, py + portraitBoxSize);
                     GL11.glVertex2f(px, py + portraitBoxSize);
                     GL11.glEnd();
-                    GL11.glPopAttrib();
+                    GL11.glEnable(GL11.GL_TEXTURE_2D);
+                    GL11.glColor4f(1f, 1f, 1f, 1f);
 
-                    renderCommanderPortraitSprite(
+                    renderCommanderPortraitSpriteCached(
                             captain,
                             px + portraitBoxSize * 0.5f,
                             py + portraitBoxSize * 0.5f,
@@ -1345,18 +1445,13 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                             portraitBoxSize - 2f,
                             effAlpha);
 
-                    GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
                     GL11.glDisable(GL11.GL_TEXTURE_2D);
                     GL11.glEnable(GL11.GL_BLEND);
                     GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
 
                     // Crisp border around commander portrait
                     GL11.glLineWidth(1.1f);
-                    GL11.glColor4f(
-                            baseColor.getRed() / 255f,
-                            baseColor.getGreen() / 255f,
-                            baseColor.getBlue() / 255f,
-                            0.90f * effAlpha);
+                    GL11.glColor4f(tileBaseR, tileBaseG, tileBaseB, 0.90f * effAlpha);
                     GL11.glBegin(GL11.GL_LINE_LOOP);
                     GL11.glVertex2f(px, py);
                     GL11.glVertex2f(px + portraitBoxSize, py);
@@ -1381,18 +1476,17 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                         GL11.glEnd();
                     }
 
-                    GL11.glPopAttrib();
+                    GL11.glLineWidth(1.0f);
+                    GL11.glEnable(GL11.GL_TEXTURE_2D);
+                    GL11.glColor4f(1f, 1f, 1f, 1f);
                 }
 
                 // Per Item D: Division/Fleet flagship star renders directly under the commander portrait on the left side
                 // of the ship icon if a commander exists; if there is no commander, the star replaces the commander portrait.
-                boolean isFleetFlag = member.isFlagship();
                 if (isFleetFlag || isFlagship) {
-                    try {
-                        SpriteAPI starSprite = Global.getSettings().getSprite(
-                                "division_ai",
-                                isFleetFlag ? "star_gold" : "star_silver");
-                        if (starSprite != null) {
+                    SpriteAPI starSprite = getCachedStarSprite(isFleetFlag);
+                    if (starSprite != null) {
+                        try {
                             float starSize = 16f;
                             float starX = px + portraitBoxSize * 0.5f;
                             float starY = hasCommander
@@ -1403,8 +1497,8 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                             starSprite.setAlphaMult(Math.min(1f, effAlpha * 0.96f));
                             starSprite.setAngle(0f);
                             starSprite.renderAtCenter(starX, starY);
+                        } catch (Throwable ignored) {
                         }
-                    } catch (Throwable ignored) {
                     }
                 }
             }
@@ -1417,11 +1511,13 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
                 + String.format(Locale.ROOT, "%.0f DP", member.getDeploymentPointsCost());
         LabelAPI topLbl = textUi.addPara(topBadge, isFlagship ? highlight : positive, 0f);
         topLbl.getPosition().inTL(3f, 2f);
+        tileLabels[0] = topLbl;
 
         String hullName = member.getHullSpec() != null ? member.getHullSpec().getHullName() : member.getShipName();
         int maxHullChars = 12;
         LabelAPI botLbl = textUi.addPara(truncateText(hullName, maxHullChars), baseColor, 0f);
         botLbl.getPosition().inTL(3f, height - 17f);
+        tileLabels[1] = botLbl;
 
         String officerDesc = hasCommander
                 ? (captain.getNameString()
@@ -1431,9 +1527,22 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         String roleDesc = isFlagship
                 ? "Division Leader (*LDR)"
                 : (sourceDivisionId != null ? "Assigned Division Member" : "Unassigned Fleet Pool");
+        StringBuilder statusExtras = new StringBuilder();
+        if (isMothballed) {
+            statusExtras.append(" | MOTHBALLED");
+        } else if (cannotDeploy) {
+            statusExtras.append(" | Not Combat-Ready");
+        }
+        statusExtras.append(String.format(Locale.ROOT, " | Hull %.0f%% | CR %.0f%%", hullFraction * 100f, crFraction * 100f));
+        if (numSMods > 0) {
+            statusExtras.append(" | ").append(numSMods).append(numSMods == 1 ? " S-Mod" : " S-Mods");
+        }
+        if (numDMods > 0) {
+            statusExtras.append(" | ").append(numDMods).append(numDMods == 1 ? " D-Mod" : " D-Mods");
+        }
         String tileTipTitle = (member.getShipName() != null ? member.getShipName() + " - " : "")
                 + hullName + String.format(Locale.ROOT, " (%.0f DP)", member.getDeploymentPointsCost());
-        String tileTipBody = "Officer: " + officerDesc + " | Status: " + roleDesc
+        String tileTipBody = "Officer: " + officerDesc + " | Status: " + roleDesc + statusExtras
                 + ". Left-Click: Set Division Leader (in division) or assign to selected division. "
                 + "Right-Click: Quick-assign or unassign. Drag & Drop: Move between divisions or swap order.";
         DivisionUiWidgets.addTooltip(textUi, (UIComponentAPI) topLbl, tileTipTitle, tileTipBody);
@@ -1451,6 +1560,7 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             float lvlX = 2f + portraitBoxSize - lvlW - 1f;
             float lvlY = 16f;
             lvlLbl.getPosition().inTL(lvlX, lvlY);
+            tileLabels[2] = lvlLbl;
             textUi.setParaFontDefault();
         }
 
@@ -1459,6 +1569,54 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
         shipIconTiles.add(new ShipIconTile(member, sourceDivisionId, isFlagship, tilePanel, clipContainer));
         return tilePanel;
+    }
+
+    private SpriteAPI getCachedStarSprite(boolean fleetFlagship) {
+        SpriteAPI cached = fleetFlagship ? cachedGoldStarSprite : cachedSilverStarSprite;
+        if (cached != null) {
+            try {
+                if (cached.getTextureId() > 0) return cached;
+            } catch (Throwable ignored) {
+                return cached;
+            }
+        }
+        try {
+            SpriteAPI sprite = Global.getSettings().getSprite(
+                    "division_ai",
+                    fleetFlagship ? "star_gold" : "star_silver");
+            if (fleetFlagship) {
+                cachedGoldStarSprite = sprite;
+            } else {
+                cachedSilverStarSprite = sprite;
+            }
+            return sprite;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void renderCommanderPortraitSpriteCached(
+            PersonAPI captain,
+            float centerX,
+            float centerY,
+            float drawW,
+            float drawH,
+            float alpha) {
+        if (captain == null) return;
+        String portraitPath = captain.getPortraitSprite();
+        if (portraitPath == null || portraitPath.isEmpty()) return;
+        try {
+            SpriteAPI sprite = portraitSpriteCache.get(portraitPath);
+            if (sprite == null) {
+                sprite = Global.getSettings().getSprite(portraitPath);
+                if (sprite != null) {
+                    portraitSpriteCache.put(portraitPath, sprite);
+                }
+            }
+            if (sprite == null) return;
+            renderPortraitSpriteInternal(sprite, centerX, centerY, drawW, drawH, alpha);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void renderCommanderPortraitSprite(
@@ -1474,72 +1632,233 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         try {
             SpriteAPI sprite = Global.getSettings().getSprite(captain.getPortraitSprite());
             if (sprite == null) return;
-            float origW = sprite.getWidth();
-            float origH = sprite.getHeight();
-            float origCx = sprite.getCenterX();
-            float origCy = sprite.getCenterY();
-            Color oldColor = sprite.getColor();
-            float oldAngle = sprite.getAngle();
-
-            sprite.setSize(drawW, drawH);
-            sprite.setCenter(drawW * 0.5f, drawH * 0.5f);
-            sprite.setAngle(0f);
-            sprite.setColor(new Color(255, 255, 255, Math.max(0, Math.min(255, Math.round(alpha * 255f)))));
-            sprite.renderAtCenter(centerX, centerY);
-
-            sprite.setSize(origW, origH);
-            sprite.setCenter(origCx, origCy);
-            sprite.setAngle(oldAngle);
-            if (oldColor != null) {
-                sprite.setColor(oldColor);
-            }
+            renderPortraitSpriteInternal(sprite, centerX, centerY, drawW, drawH, alpha);
         } catch (Throwable ignored) {
         }
     }
 
-    private static void renderShipMemberSprite(
+    private static void renderPortraitSpriteInternal(
+            SpriteAPI sprite,
+            float centerX,
+            float centerY,
+            float drawW,
+            float drawH,
+            float alpha) {
+        float origW = sprite.getWidth();
+        float origH = sprite.getHeight();
+        float origCx = sprite.getCenterX();
+        float origCy = sprite.getCenterY();
+        Color oldColor = sprite.getColor();
+        float oldAlpha = sprite.getAlphaMult();
+        float oldAngle = sprite.getAngle();
+
+        sprite.setSize(drawW, drawH);
+        sprite.setCenter(drawW * 0.5f, drawH * 0.5f);
+        sprite.setAngle(0f);
+        sprite.setColor(Color.WHITE);
+        sprite.setAlphaMult(Math.max(0f, Math.min(1f, alpha)));
+        sprite.renderAtCenter(centerX, centerY);
+
+        sprite.setSize(origW, origH);
+        sprite.setCenter(origCx, origCy);
+        sprite.setAngle(oldAngle);
+        sprite.setAlphaMult(oldAlpha);
+        if (oldColor != null) {
+            sprite.setColor(oldColor);
+        }
+    }
+
+    /**
+     * Test hook for {@code UITestHarness} / {@code StarsectorUISimulator} verifying that the native
+     * {@code FleetMember} ship preview class and all 10 unobfuscated {@link java.lang.invoke.MethodHandle}s
+     * (including {@code advance(float)} to keep cached {@code Ship[]} + display lists alive across
+     * {@code CombatEngine.cleanUpShipsInHolo()}) bind cleanly against the active obfuscated
+     * {@code starfarer_obf.jar} without requiring an OpenGL context.
+     */
+    public static boolean verifyNativeShipPreviewBridgeForTests(ClassLoader cl) {
+        return FleetMemberPreviewRenderer.verifyNativeShipPreviewBridgeForTests(cl);
+    }
+
+    private void clearShipPreviewCache() {
+        shipPreviewRenderer.cleanupAll();
+        portraitSpriteCache.clear();
+        cachedGoldStarSprite = null;
+        cachedSilverStarSprite = null;
+    }
+
+    private static int computeMemberVisualSignature(FleetMemberAPI member, boolean disabledLook) {
+        return FleetMemberPreviewRenderer.computeMemberVisualSignature(member, disabledLook);
+    }
+
+    private static int countMemberDMods(FleetMemberAPI member) {
+        if (member == null || member.getVariant() == null) return 0;
+        try {
+            return Math.max(0, DModManager.getNumDMods(member.getVariant()));
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static int countMemberSMods(FleetMemberAPI member) {
+        if (member == null || member.getVariant() == null) return 0;
+        try {
+            Collection<String> smods = member.getVariant().getSMods();
+            return smods != null ? smods.size() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean safeCanBeDeployed(FleetMemberAPI member) {
+        return FleetMemberPreviewRenderer.safeCanBeDeployed(member);
+    }
+
+    private static void renderFleetMemberStatusOverlays(
+            float x,
+            float y,
+            float w,
+            float h,
+            float effAlpha,
+            int numDMods,
+            int numSMods,
+            boolean isMothballed,
+            boolean cannotDeploy,
+            float hullFraction,
+            float crFraction) {
+        boolean showHullBar = hullFraction < 0.985f;
+        boolean showLowCrBar = !isMothballed && crFraction < 0.45f;
+        if (numDMods <= 0 && numSMods <= 0 && !isMothballed && !cannotDeploy && !showHullBar && !showLowCrBar) {
+            return;
+        }
+        Color dModCol = Misc.getNegativeHighlightColor();
+        Color sModCol = Misc.getStoryOptionColor();
+
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glBegin(GL11.GL_QUADS);
+
+        // Status strip just above the bottom hull-name label (y + 15.5f)
+        float barLeft = x + 3f;
+        float barRight = x + w - 3f;
+        float barY = y + 15.5f;
+        if (isMothballed || cannotDeploy) {
+            float r = isMothballed ? (dModCol.getRed() / 255f) : 0.95f;
+            float g = isMothballed ? (dModCol.getGreen() / 255f) : 0.65f;
+            float b = isMothballed ? (dModCol.getBlue() / 255f) : 0.15f;
+            GL11.glColor4f(r, g, b, 0.72f * effAlpha);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barRight, barY);
+            GL11.glVertex2f(barRight, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+            barY += 3.0f;
+        }
+        if (showHullBar) {
+            float bw = Math.max(4f, barRight - barLeft);
+            GL11.glColor4f(0.03f, 0.05f, 0.08f, 0.82f * effAlpha);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barRight, barY);
+            GL11.glVertex2f(barRight, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+
+            float fillW = bw * Math.max(0.06f, hullFraction);
+            GL11.glColor4f(0.98f, 0.48f, 0.16f, 0.92f * effAlpha);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barLeft + fillW, barY);
+            GL11.glVertex2f(barLeft + fillW, barY + 2.2f);
+            GL11.glVertex2f(barLeft, barY + 2.2f);
+            barY += 3.0f;
+        }
+        if (showLowCrBar) {
+            float bw = Math.max(4f, barRight - barLeft);
+            float fillW = bw * Math.max(0.06f, crFraction);
+            GL11.glColor4f(0.92f, 0.25f, 0.22f, 0.85f * effAlpha);
+            GL11.glVertex2f(barLeft, barY);
+            GL11.glVertex2f(barLeft + fillW, barY);
+            GL11.glVertex2f(barLeft + fillW, barY + 1.8f);
+            GL11.glVertex2f(barLeft, barY + 1.8f);
+            barY += 2.6f;
+        }
+
+        // Regular Fleet window vertical D-mod (orange/red) and S-mod (story green) pip bars at lower-right of ship box
+        float pipW = 2.8f;
+        float pipH = 6.5f;
+        float pipGapY = 1.6f;
+        float pipBaseY = Math.max(y + 18f, barY + 1.5f);
+        float rightColX = x + w - 3f - pipW;
+
+        if (numDMods > 0) {
+            int shownD = Math.min(5, numDMods);
+            float dr = dModCol.getRed() / 255f;
+            float dg = dModCol.getGreen() / 255f;
+            float db = dModCol.getBlue() / 255f;
+            for (int i = 0; i < shownD; i++) {
+                float py = pipBaseY + i * (pipH + pipGapY);
+                if (py + pipH > y + h - 14f) break;
+                GL11.glColor4f(0.02f, 0.03f, 0.05f, 0.88f * effAlpha);
+                GL11.glVertex2f(rightColX - 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py + pipH + 0.7f);
+                GL11.glVertex2f(rightColX - 0.7f, py + pipH + 0.7f);
+
+                GL11.glColor4f(dr, dg, db, 0.95f * effAlpha);
+                GL11.glVertex2f(rightColX, py);
+                GL11.glVertex2f(rightColX + pipW, py);
+                GL11.glVertex2f(rightColX + pipW, py + pipH);
+                GL11.glVertex2f(rightColX, py + pipH);
+            }
+            rightColX -= (pipW + 2.2f);
+        }
+
+        if (numSMods > 0) {
+            int shownS = Math.min(5, numSMods);
+            float sr = sModCol.getRed() / 255f;
+            float sg = sModCol.getGreen() / 255f;
+            float sb = sModCol.getBlue() / 255f;
+            for (int i = 0; i < shownS; i++) {
+                float py = pipBaseY + i * (pipH + pipGapY);
+                if (py + pipH > y + h - 14f) break;
+                GL11.glColor4f(0.02f, 0.03f, 0.05f, 0.88f * effAlpha);
+                GL11.glVertex2f(rightColX - 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py - 0.7f);
+                GL11.glVertex2f(rightColX + pipW + 0.7f, py + pipH + 0.7f);
+                GL11.glVertex2f(rightColX - 0.7f, py + pipH + 0.7f);
+
+                GL11.glColor4f(sr, sg, sb, 0.95f * effAlpha);
+                GL11.glVertex2f(rightColX, py);
+                GL11.glVertex2f(rightColX + pipW, py);
+                GL11.glVertex2f(rightColX + pipW, py + pipH);
+                GL11.glVertex2f(rightColX, py + pipH);
+            }
+        }
+
+        GL11.glEnd();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+    }
+
+    private void renderShipMemberSprite(
+            FleetMemberAPI member,
+            String memberKey,
+            boolean disabledLook,
+            int visualSignature,
+            float centerX,
+            float centerY,
+            float maxW,
+            float maxH,
+            float alpha) {
+        shipPreviewRenderer.renderMemberPreview(
+                member, memberKey, disabledLook, visualSignature, centerX, centerY, maxW, maxH, alpha);
+    }
+
+    private void renderDragGhostShipSprite(
             FleetMemberAPI member,
             float centerX,
             float centerY,
             float maxW,
             float maxH,
             float alpha) {
-        if (member == null || member.getHullSpec() == null) return;
-        String spriteName = member.getHullSpec().getSpriteName();
-        if (spriteName == null || spriteName.isEmpty()) return;
-
-        try {
-            SpriteAPI sprite = Global.getSettings().getSprite(spriteName);
-            if (sprite == null) return;
-
-            float origW = sprite.getWidth();
-            float origH = sprite.getHeight();
-            if (origW <= 0f || origH <= 0f) return;
-            float origCx = sprite.getCenterX();
-            float origCy = sprite.getCenterY();
-
-            float scale = Math.min(maxW / origW, maxH / origH);
-            scale = Math.min(scale, 0.85f);
-            float drawW = origW * scale;
-            float drawH = origH * scale;
-
-            Color oldColor = sprite.getColor();
-            float oldAngle = sprite.getAngle();
-
-            sprite.setSize(drawW, drawH);
-            sprite.setCenter(drawW * 0.5f, drawH * 0.5f);
-            sprite.setAngle(0f);
-            sprite.setColor(new Color(255, 255, 255, Math.max(0, Math.min(255, Math.round(alpha * 255f)))));
-            sprite.renderAtCenter(centerX, centerY);
-
-            sprite.setSize(origW, origH);
-            sprite.setCenter(origCx, origCy);
-            sprite.setAngle(oldAngle);
-            if (oldColor != null) {
-                sprite.setColor(oldColor);
-            }
-        } catch (Throwable ignored) {
-        }
+        shipPreviewRenderer.renderTransientGhostPreview(member, centerX, centerY, maxW, maxH, alpha);
     }
 
 
@@ -1864,7 +2183,6 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         float gx = mouseX - ghostW * 0.5f;
         float gy = mouseY - ghostH * 0.5f;
 
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -1889,9 +2207,11 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         GL11.glVertex2f(gx + ghostW, gy + ghostH);
         GL11.glVertex2f(gx, gy + ghostH);
         GL11.glEnd();
-        GL11.glPopAttrib();
+        GL11.glLineWidth(1.0f);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
 
-        renderShipMemberSprite(m, mouseX, mouseY + 4f, ghostW - 14f, ghostH - 24f, 0.95f * alphaMult);
+        renderDragGhostShipSprite(m, mouseX, mouseY + 4f, ghostW - 10f, ghostH - 22f, 0.95f * alphaMult);
 
         String actionDesc;
         if (hoveredShipTile != null
@@ -1975,9 +2295,10 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
             if (event.isLMBDownEvent()) {
                 float ex = event.getX();
                 float ey = event.getY();
-                if (activeDivisionId == null) {
+                if (activeDivisionId == null && !isPointOverAnyButton(ex, ey)) {
                     for (DivisionUiWidgets.OtcPennantBox pTile : otcPennantTiles) {
-                        if (pTile != null && pTile.contains(ex, ey)) {
+                        if (pTile != null && pTile.contains(ex, ey)
+                                && DivisionUiWidgets.isPanelVisibleOnScreen(pTile.hostPanel)) {
                             event.consume();
                             try {
                                 Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
@@ -2242,6 +2563,81 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
         return x >= px && x <= (px + pw) && y >= py && y <= (py + ph);
     }
 
+    /**
+     * Fast screen-space / ScrollPanel viewport intersection check so off-screen division cards,
+     * ship tiles, formation badges, and pennant panels skip OpenGL work, native ship preview
+     * creation/drawing, and bitmap label rendering while outside the visible scroll viewport.
+     */
+    public static boolean isRectIntersectingViewport(PositionAPI itemPos, UIComponentAPI clipContainer) {
+        if (itemPos == null) return false;
+        PositionAPI clipPos = null;
+        if (clipContainer != null) {
+            if (clipContainer instanceof TooltipMakerAPI) {
+                ScrollPanelAPI scroller = ((TooltipMakerAPI) clipContainer).getExternalScroller();
+                if (scroller != null && scroller.getPosition() != null) {
+                    clipPos = scroller.getPosition();
+                }
+            }
+            if (clipPos == null) {
+                clipPos = clipContainer.getPosition();
+            }
+        }
+        return FleetMemberPreviewRenderer.isRectIntersectingBounds(itemPos, clipPos, 4f);
+    }
+
+    private static void setLabelsOpacity(LabelAPI[] labels, float opacity) {
+        if (labels == null) return;
+        for (LabelAPI lbl : labels) {
+            if (lbl != null) {
+                try {
+                    lbl.setOpacity(opacity);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void setLabelsOpacity(List<LabelAPI> labels, float opacity) {
+        if (labels == null) return;
+        for (int i = 0; i < labels.size(); i++) {
+            LabelAPI lbl = labels.get(i);
+            if (lbl != null) {
+                try {
+                    lbl.setOpacity(opacity);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    public int getLastVisibleTileCountForTests() {
+        return frameVisibleTilesRendered;
+    }
+
+    public int getLastCulledTileCountForTests() {
+        return frameCulledTilesSkipped;
+    }
+
+    public int getLastVisibleCardCountForTests() {
+        return frameVisibleCardsRendered;
+    }
+
+    public int getLastCulledCardCountForTests() {
+        return frameCulledCardsSkipped;
+    }
+
+    public int getShipPreviewCacheSizeForTests() {
+        return shipPreviewRenderer.getCacheSize();
+    }
+
+    public int getTotalPreviewsCreatedForTests() {
+        return shipPreviewRenderer.getTotalPreviewsCreated();
+    }
+
+    public int getTotalPreviewsAdvancedForTests() {
+        return shipPreviewRenderer.getTotalPreviewsAdvanced();
+    }
+
     private static String truncateText(String s, int maxLen) {
         if (s == null) return "";
         if (s.length() <= maxLen) return s;
@@ -2264,6 +2660,10 @@ public class DivisionEditorDialog extends BaseCustomUIPanelPlugin {
 
     @Override
     public void renderBelow(float alphaMult) {
+        frameVisibleTilesRendered = 0;
+        frameCulledTilesSkipped = 0;
+        frameVisibleCardsRendered = 0;
+        frameCulledCardsSkipped = 0;
         if (rootModalPanel == null || contentContainer == null) return;
         DivisionUiWidgets.renderModalDialogBackdrop(
                 contentContainer, 0.0f, 0.0f, 0.0f, 0.72f, 0.04f, 0.06f, 0.09f, 0.90f, alphaMult);

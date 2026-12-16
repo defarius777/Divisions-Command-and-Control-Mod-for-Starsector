@@ -47,12 +47,15 @@ public class DivisionAISettings {
     public static final String SETTINGS_JSON_ENABLE_BATTLE_MUSIC_KEY = "divisionai_enableDynamicBattleMusic";
     public static final String ENABLE_DEBUG_LOGGING_FIELD_ID = "divai_enable_debug_logging";
     public static final String VERBOSE_AI_DEBUG_LOGGING_FIELD_ID = "divai_verbose_ai_debug_logging";
+    public static final String ENABLE_BATTLE_FLIGHT_RECORDER_FIELD_ID = "divai_enable_battle_flight_recorder";
     public static final String SETTINGS_JSON_ENABLE_DEBUG_LOGGING_KEY = "divisionai_enableDebugLogging";
     public static final String SETTINGS_JSON_VERBOSE_AI_DEBUG_LOGGING_KEY = "divisionai_verboseAiDebugLogging";
+    public static final String SETTINGS_JSON_ENABLE_BATTLE_FLIGHT_RECORDER_KEY = "divisionai_enableBattleFlightRecorder";
 
     /** Optional overrides used by headless unit tests (null in normal gameplay). */
     public static Boolean testDebugLoggingEnabledOverride = null;
     public static Boolean testVerboseAiDebugLoggingOverride = null;
+    public static Boolean testBattleFlightRecorderEnabledOverride = null;
 
     public static final String OVERRIDE_FLEET_BATTLE_SIZE_FIELD_ID = "divai_override_fleet_battle_size";
     public static final String MAX_BATTLE_SIZE_FIELD_ID = "divai_max_battle_size";
@@ -84,8 +87,9 @@ public class DivisionAISettings {
     private static boolean starfarerSettingsHandlesResolved = false;
 
     public enum BattleMusicControlMode {
-        MOD_DYNAMIC("Division AI Dynamic Music"),
-        VANILLA_DEFAULT("Vanilla Default");
+        AUTO("Auto"),
+        MOD_DYNAMIC("Always Division AI"),
+        VANILLA_DEFAULT("Vanilla or Music Mods");
 
         public final String displayName;
 
@@ -93,23 +97,39 @@ public class DivisionAISettings {
             this.displayName = displayName;
         }
 
+        public boolean isEngineEnabled() {
+            return this != VANILLA_DEFAULT;
+        }
+
+        public boolean yieldsToExternalModMusic() {
+            return this == AUTO;
+        }
+
         public static BattleMusicControlMode fromSettingString(String raw) {
-            if (raw == null) return MOD_DYNAMIC;
+            if (raw == null) return AUTO;
             String trimmed = raw.trim();
             if ("Vanilla".equalsIgnoreCase(trimmed)
                     || "Vanilla Default".equalsIgnoreCase(trimmed)
+                    || "Vanilla or Music Mods".equalsIgnoreCase(trimmed)
                     || "VANILLA_DEFAULT".equalsIgnoreCase(trimmed)
                     || "Disabled".equalsIgnoreCase(trimmed)
                     || "Off".equalsIgnoreCase(trimmed)
                     || "false".equalsIgnoreCase(trimmed)) {
                 return VANILLA_DEFAULT;
             }
-            return MOD_DYNAMIC;
+            if ("Always Division AI".equalsIgnoreCase(trimmed)
+                    || "MOD_DYNAMIC".equalsIgnoreCase(trimmed)
+                    || "Always".equalsIgnoreCase(trimmed)) {
+                return MOD_DYNAMIC;
+            }
+            // "Auto" and legacy v1.26a default "Division AI Dynamic Music" resolve to AUTO
+            return AUTO;
         }
     }
 
     /** Optional override used by headless unit tests or runtime programmatic toggles (null in normal gameplay). */
     public static Boolean testBattleMusicEnabledOverride = null;
+    public static BattleMusicControlMode testBattleMusicControlModeOverride = null;
 
     public enum TsfcGraphicsQuality {
         HIGH("High"),
@@ -331,8 +351,76 @@ public class DivisionAISettings {
      * This method synchronizes live widget values into LunaSettingsLoader.getSettings() and
      * persists them immediately to division_ai.json.data.
      */
+    /**
+     * Migrates legacy v1.26a {@code division_ai.json.data} music keys ({@code divai_enable_battle_music: false},
+     * {@code "Division AI Dynamic Music"}, {@code "Vanilla Default"}) to the canonical 3-option
+     * {@link BattleMusicControlMode#displayName} values so {@link LunaUIRadioButton} highlights the active
+     * radio choice immediately when opening Mod Settings.
+     */
+    private static Class<?> resolveJsonObjectClass(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null && !"org.json.JSONObject".equals(cur.getName())) {
+            cur = cur.getSuperclass();
+        }
+        return (cur != null) ? cur : cls;
+    }
+
+    public static void migrateLegacyBattleMusicLunaSettings() {
+        if (!isLunaLibEnabled()) return;
+        try {
+            Map<String, ?> allSettings = LunaSettingsLoader.getSettings();
+            Object modJson = (allSettings != null) ? allSettings.get(MOD_ID) : null;
+            if (modJson == null) return;
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Class<?> jsonCls = resolveJsonObjectClass(modJson.getClass());
+            MethodHandle hasHandle = lookup.findVirtual(jsonCls, "has", MethodType.methodType(boolean.class, String.class));
+            MethodHandle getHandle = lookup.findVirtual(jsonCls, "get", MethodType.methodType(Object.class, String.class));
+            MethodHandle putHandle = lookup.findVirtual(jsonCls, "put", MethodType.methodType(jsonCls, String.class, Object.class));
+            MethodHandle removeHandle = lookup.findVirtual(jsonCls, "remove", MethodType.methodType(Object.class, String.class));
+
+            boolean dirty = false;
+            Boolean legacyEnable = null;
+            if ((boolean) hasHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID)) {
+                Object rawEn = getHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID);
+                if (rawEn instanceof Boolean) {
+                    legacyEnable = (Boolean) rawEn;
+                } else if (rawEn != null) {
+                    legacyEnable = Boolean.valueOf(String.valueOf(rawEn));
+                }
+                removeHandle.invoke(modJson, ENABLE_BATTLE_MUSIC_FIELD_ID);
+                dirty = true;
+            }
+            String existingCtrl = null;
+            if ((boolean) hasHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID)) {
+                Object rawCtrl = getHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID);
+                if (rawCtrl != null) {
+                    existingCtrl = String.valueOf(rawCtrl);
+                }
+            }
+            BattleMusicControlMode resolved = (Boolean.FALSE.equals(legacyEnable))
+                    ? BattleMusicControlMode.VANILLA_DEFAULT
+                    : BattleMusicControlMode.fromSettingString(existingCtrl);
+            if (!resolved.displayName.equals(existingCtrl)) {
+                putHandle.invoke(modJson, BATTLE_MUSIC_CONTROL_FIELD_ID, resolved.displayName);
+                dirty = true;
+            }
+            if (dirty) {
+                cachedLunaValues.put(BATTLE_MUSIC_CONTROL_FIELD_ID, resolved.displayName);
+                cachedLunaValues.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);
+                lastSettingsCacheRefreshMs = 0L;
+                try {
+                    MethodHandle saveHandle = lookup.findVirtual(modJson.getClass(), "save", MethodType.methodType(void.class));
+                    saveHandle.invoke(modJson);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void syncAndPersistLunaSettings() {
         if (!isLunaLibEnabled()) return;
+        migrateLegacyBattleMusicLunaSettings();
         try {
             Map<String, ?> allSettings = LunaSettingsLoader.getSettings();
             Object modJson = (allSettings != null) ? allSettings.get(MOD_ID) : null;
@@ -481,6 +569,24 @@ public class DivisionAISettings {
         return getBool(VERBOSE_AI_DEBUG_LOGGING_FIELD_ID, defaultVal);
     }
 
+    /**
+     * Returns true if 2D battle flight-recorder replay capture is enabled (default false).
+     * Controlled via LunaSettings 'divai_enable_battle_flight_recorder' or settings.json 'divisionai_enableBattleFlightRecorder'.
+     */
+    public static boolean isBattleFlightRecorderEnabled() {
+        if (testBattleFlightRecorderEnabledOverride != null) {
+            return testBattleFlightRecorderEnabledOverride;
+        }
+        boolean defaultVal = false;
+        try {
+            if (Global.getSettings() != null) {
+                defaultVal = Global.getSettings().getBoolean(SETTINGS_JSON_ENABLE_BATTLE_FLIGHT_RECORDER_KEY);
+            }
+        } catch (Throwable ignored) {
+        }
+        return getBool(ENABLE_BATTLE_FLIGHT_RECORDER_FIELD_ID, defaultVal);
+    }
+
     public static boolean isCriticalDivisionIntent(DivisionIntentType intent) {
         if (intent == null) return false;
         switch (intent) {
@@ -596,10 +702,6 @@ public class DivisionAISettings {
         }
     }
 
-    public static boolean isTacticalMapOverlayEnabled() {
-        return getBool("divai_show_tactical_overlay", true);
-    }
-
     public static float getDivisionCircleBaseAlpha() {
         int pct = getInt("divai_circle_alpha_pct", 18);
         return Math.max(0.05f, Math.min(0.50f, pct / 100f));
@@ -649,12 +751,17 @@ public class DivisionAISettings {
     }
 
     /**
-     * Returns true when Division AI's dynamic battle music engine is enabled, or false when disabled
-     * (in which case combat music control is yielded to vanilla Starsector default).
+     * Resolves the active {@link BattleMusicControlMode} from test overrides, {@code settings.json},
+     * legacy {@code divai_enable_battle_music} overrides, and the {@code divai_battle_music_control} LunaLib radio setting.
      */
-    public static boolean isDynamicBattleMusicEnabled() {
+    public static BattleMusicControlMode getBattleMusicControlMode() {
+        if (testBattleMusicControlModeOverride != null) {
+            return testBattleMusicControlModeOverride;
+        }
         if (testBattleMusicEnabledOverride != null) {
-            return testBattleMusicEnabledOverride.booleanValue();
+            return testBattleMusicEnabledOverride.booleanValue()
+                    ? BattleMusicControlMode.AUTO
+                    : BattleMusicControlMode.VANILLA_DEFAULT;
         }
         boolean defaultFromSettingsJson = true;
         try {
@@ -664,17 +771,43 @@ public class DivisionAISettings {
         } catch (Throwable ignored) {
             defaultFromSettingsJson = true;
         }
-        boolean enabledToggle = getBool(ENABLE_BATTLE_MUSIC_FIELD_ID, defaultFromSettingsJson);
-        if (!enabledToggle) {
-            return false;
+        if (!defaultFromSettingsJson) {
+            return BattleMusicControlMode.VANILLA_DEFAULT;
         }
-        String controlRaw = getString(BATTLE_MUSIC_CONTROL_FIELD_ID, BattleMusicControlMode.MOD_DYNAMIC.displayName);
-        if (BattleMusicControlMode.fromSettingString(controlRaw) == BattleMusicControlMode.VANILLA_DEFAULT) {
-            return false;
+        Object legacyLiveBool = liveSettingOverrides.get(ENABLE_BATTLE_MUSIC_FIELD_ID);
+        if (Boolean.FALSE.equals(legacyLiveBool)) {
+            return BattleMusicControlMode.VANILLA_DEFAULT;
         }
-        return true;
+        String controlRaw = getString(BATTLE_MUSIC_CONTROL_FIELD_ID, BattleMusicControlMode.AUTO.displayName);
+        return BattleMusicControlMode.fromSettingString(controlRaw);
     }
 
+    /**
+     * Returns true when Division AI's dynamic battle music engine is enabled ({@code Auto} or {@code Always Division AI}),
+     * or false when disabled ({@code Vanilla or Music Mods}).
+     */
+    public static boolean isDynamicBattleMusicEnabled() {
+        return getBattleMusicControlMode().isEngineEnabled();
+    }
+
+    /**
+     * Returns true when Division AI should automatically yield combat music control if another mod,
+     * boss script, or music overhaul provides custom combat music for the battle.
+     */
+    public static boolean shouldYieldBattleMusicToExternalMods() {
+        return getBattleMusicControlMode().yieldsToExternalModMusic();
+    }
+
+    public static void setBattleMusicControlModeOverride(BattleMusicControlMode mode) {
+        testBattleMusicControlModeOverride = mode;
+        if (mode != null) {
+            liveSettingOverrides.put(BATTLE_MUSIC_CONTROL_FIELD_ID, mode.displayName);
+            liveSettingOverrides.put(ENABLE_BATTLE_MUSIC_FIELD_ID, Boolean.valueOf(mode.isEngineEnabled()));
+        } else {
+            liveSettingOverrides.remove(BATTLE_MUSIC_CONTROL_FIELD_ID);
+            liveSettingOverrides.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);
+        }
+    }
 
     public static void setDynamicBattleMusicEnabled(Boolean enabled) {
         testBattleMusicEnabledOverride = enabled;
@@ -683,7 +816,7 @@ public class DivisionAISettings {
             liveSettingOverrides.put(
                     BATTLE_MUSIC_CONTROL_FIELD_ID,
                     enabled.booleanValue()
-                            ? BattleMusicControlMode.MOD_DYNAMIC.displayName
+                            ? BattleMusicControlMode.AUTO.displayName
                             : BattleMusicControlMode.VANILLA_DEFAULT.displayName);
         } else {
             liveSettingOverrides.remove(ENABLE_BATTLE_MUSIC_FIELD_ID);

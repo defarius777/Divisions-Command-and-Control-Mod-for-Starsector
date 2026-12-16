@@ -41,14 +41,107 @@ import java.util.List;
  */
 public class DivisionFormationNavigator {
 
-    public static Vector2f computeShipFormationSlot(
-            CombatEngineAPI engine,
-            ShipAPI ship,
-            int shipIdx,
-            List<ShipAPI> alive,
-            DivisionState div,
-            BattleGroupState myGroup) {
+    private static final class DivisionFormationFrame {
+        boolean closingUp;
+        boolean uncapturedObjectiveMarch;
+        float effectiveSlotSpacing;
+        Vector2f rawCenter;
+        float centerX;
+        float centerY;
+        DivisionFormation formation;
+        float marchDirX;
+        float marchDirY;
+        float marchDist;
+        boolean divisionInEntryTravelDrive;
+        float fwdX;
+        float fwdY;
+        float latX;
+        float latY;
+        float anchorX;
+        float anchorY;
+        float curCenterX;
+        float curCenterY;
+        int n;
+        int leadIdx;
+        boolean isCircularFormation;
+        float[] slotLx;
+        float[] slotLy;
+        float meanSlotLx;
+        float meanSlotLy;
+        Vector2f[] worldSlots;
+        Vector2f[] currentCentroidSlots;
+    }
 
+    /**
+     * Spec 01 C2-INV-33: Once-per-division formation pre-pass executed before the per-ship flag loop.
+     * Updates {@code div.formationHeadingX/Y}, resolves persistent formation slots ({@code div.assignedSlotByShipId})
+     * or double-line relief / offensive-depth slots ({@code div.assignedReliefSlotByShipId}) exactly ONCE per tick,
+     * and stamps {@code div.lastSlotPrePassTickTime = now}.
+     */
+    public static void prepareDivisionFormationForTick(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            List<ShipAPI> alive,
+            float now) {
+        if (div == null || alive == null || alive.isEmpty()) return;
+        prepareDivisionFormationForTickInternal(engine, div, myGroup, alive, now, !Float.isNaN(now));
+    }
+
+    private static DivisionFormationFrame prepareDivisionFormationForTickInternal(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            List<ShipAPI> alive,
+            float now,
+            boolean stampTickTime) {
+        DivisionFormationFrame frame = buildFormationFrame(engine, div, myGroup, alive, true);
+        int n = frame.n;
+        if (!frame.closingUp
+                && div.inDoubleLineRelief
+                && !frame.isCircularFormation
+                && div.depthFormationMode == 1
+                && n >= 4) {
+            populateOffensiveDepthColumnGeometry(
+                    frame.formation, n, frame.effectiveSlotSpacing,
+                    frame.anchorX, frame.anchorY, frame.fwdX, frame.fwdY, frame.latX, frame.latY,
+                    frame.slotLx, frame.slotLy, frame.worldSlots);
+            resolveOffensiveDepthColumnSlots(div, alive, n, frame.leadIdx, frame.worldSlots);
+        } else if (!frame.closingUp
+                && div.inDoubleLineRelief
+                && !frame.isCircularFormation
+                && n >= 2
+                && div.engagementZoneShipCount >= 1
+                && div.safeZoneShipCount >= 1
+                && div.engagementZoneShipCount + div.safeZoneShipCount == n) {
+            populateDoubleLineReliefGeometry(
+                    div, frame.formation, null, alive, n, frame.effectiveSlotSpacing,
+                    frame.anchorX, frame.anchorY, frame.fwdX, frame.fwdY, frame.latX, frame.latY,
+                    frame.slotLx, frame.slotLy, frame.worldSlots);
+            resolveDoubleLineReliefSlots(div, alive, n, frame.worldSlots);
+        } else if (!frame.closingUp
+                && frame.isCircularFormation
+                && div.cantabrianCircleActive
+                && n >= 3) {
+            // Cantabrian Circle assigns slots directly by shipIdx without mutating persistent slot maps.
+        } else if (frame.formation == DivisionFormation.PROTECTIVE_CIRCLE && n > 1) {
+            // Protective Circle is purely deterministic from alive members and worldSlots.
+        } else {
+            resolvePersistentSlots(div, alive, frame.leadIdx, frame.currentCentroidSlots, frame.formation);
+        }
+        if (stampTickTime) {
+            div.lastSlotPrePassTickTime = now;
+        }
+        return frame;
+    }
+
+    private static DivisionFormationFrame buildFormationFrame(
+            CombatEngineAPI engine,
+            DivisionState div,
+            BattleGroupState myGroup,
+            List<ShipAPI> alive,
+            boolean updateHeading) {
+        DivisionFormationFrame frame = new DivisionFormationFrame();
         boolean closingUp = (div.currentIntent == DivisionIntentType.CLOSE_UP);
         boolean uncapturedObjectiveMarch = (div.currentIntent == DivisionIntentType.TAKE_AND_HOLD
                 && div.targetObjective != null
@@ -60,13 +153,16 @@ public class DivisionFormationNavigator {
         Vector2f rawCenter;
         if (closingUp) {
             rawCenter = (div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk()
-                    && !div.detachedStragglerIds.contains(div.flagship.getId()))
+                    && (div.detachedStragglerIds == null || !div.detachedStragglerIds.contains(div.flagship.getId())))
                     ? div.flagship.getLocation()
                     : div.centroid;
         } else if (div.hasRouteWaypoint) {
             rawCenter = div.routeWaypoint;
         } else {
             rawCenter = div.stationPoint;
+        }
+        if (rawCenter == null) {
+            rawCenter = (div.centroid != null) ? div.centroid : new Vector2f(0f, 0f);
         }
 
         float centerX = rawCenter.x;
@@ -144,9 +240,11 @@ public class DivisionFormationNavigator {
         }
 
         boolean divisionInEntryTravelDrive = isDivisionInEntryTravelDrive(alive);
-        updateDivisionFormationHeading(
-                engine, div, myGroup, rawCenter, shipIdx, divisionInEntryTravelDrive,
-                uncapturedObjectiveMarch, marchDist, marchDirX, marchDirY);
+        if (updateHeading || !div.formationHeadingInitialized) {
+            updateDivisionFormationHeading(
+                    engine, div, myGroup, rawCenter, divisionInEntryTravelDrive,
+                    uncapturedObjectiveMarch, marchDist, marchDirX, marchDirY);
+        }
 
         float fwdX = div.formationHeadingX;
         float fwdY = div.formationHeadingY;
@@ -168,7 +266,7 @@ public class DivisionFormationNavigator {
         float sumSlotLx = 0f;
         float sumSlotLy = 0f;
         for (int k = 0; k < n; k++) {
-            float[] local = computeLocalFormationOffset(formation, k, n, effectiveSlotSpacing);
+            float[] local = computeLocalFormationOffset(div, formation, k, n, effectiveSlotSpacing);
             slotLx[k] = local[0];
             slotLy[k] = local[1];
             sumSlotLx += local[0];
@@ -192,12 +290,54 @@ public class DivisionFormationNavigator {
                     curCenterY + latY * lx + fwdY * ly);
         }
 
-        int leadIdx = findFlagshipLeadIndex(div, alive, n);
-        int assignedSlotIdx = 0;
-        boolean shipInSafeReliefRank = false;
+        frame.closingUp = closingUp;
+        frame.uncapturedObjectiveMarch = uncapturedObjectiveMarch;
+        frame.effectiveSlotSpacing = effectiveSlotSpacing;
+        frame.rawCenter = rawCenter;
+        frame.centerX = centerX;
+        frame.centerY = centerY;
+        frame.formation = formation;
+        frame.marchDirX = marchDirX;
+        frame.marchDirY = marchDirY;
+        frame.marchDist = marchDist;
+        frame.divisionInEntryTravelDrive = divisionInEntryTravelDrive;
+        frame.fwdX = fwdX;
+        frame.fwdY = fwdY;
+        frame.latX = latX;
+        frame.latY = latY;
+        frame.anchorX = anchorX;
+        frame.anchorY = anchorY;
+        frame.curCenterX = curCenterX;
+        frame.curCenterY = curCenterY;
+        frame.n = n;
+        frame.leadIdx = findFlagshipLeadIndex(div, alive, n);
+        frame.isCircularFormation = (formation == DivisionFormation.CIRCLE
+                || formation == DivisionFormation.PROTECTIVE_CIRCLE);
+        frame.slotLx = slotLx;
+        frame.slotLy = slotLy;
+        frame.meanSlotLx = meanSlotLx;
+        frame.meanSlotLy = meanSlotLy;
+        frame.worldSlots = worldSlots;
+        frame.currentCentroidSlots = currentCentroidSlots;
+        return frame;
+    }
+
+    private static boolean hasValidPreResolvedSlotStateForNullEngine(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int safeShipIdx) {
+        int n = alive.size();
+        if (n <= 0) return true;
+        boolean closingUp = (div.currentIntent == DivisionIntentType.CLOSE_UP);
+        DivisionFormation formation = div.activeFormation != null
+                ? div.activeFormation
+                : (div.doctrinalFormation != null ? div.doctrinalFormation : DivisionFormation.LINE_ABREAST);
         boolean isCircularFormation = (formation == DivisionFormation.CIRCLE
                 || formation == DivisionFormation.PROTECTIVE_CIRCLE);
-
+        int leadIdx = findFlagshipLeadIndex(div, alive, n);
+        if (!closingUp && div.inDoubleLineRelief && !isCircularFormation && div.depthFormationMode == 1 && n >= 4) {
+            return tryReadPreResolvedOffensiveDepthSlot(div, alive, n, leadIdx, safeShipIdx) >= 0;
+        }
         if (!closingUp
                 && div.inDoubleLineRelief
                 && !isCircularFormation
@@ -205,10 +345,118 @@ public class DivisionFormationNavigator {
                 && div.engagementZoneShipCount >= 1
                 && div.safeZoneShipCount >= 1
                 && div.engagementZoneShipCount + div.safeZoneShipCount == n) {
-            int encoded = assignDoubleLineReliefSlots(
-                    div, formation, ship, shipIdx, alive, n, effectiveSlotSpacing,
-                    anchorX, anchorY, curCenterX, curCenterY, fwdX, fwdY, latX, latY,
+            return tryReadPreResolvedDoubleLineReliefSlot(div, alive, n, div.engagementZoneShipCount, safeShipIdx) >= 0;
+        }
+        if ((!closingUp && isCircularFormation && div.cantabrianCircleActive && n >= 3)
+                || (formation == DivisionFormation.PROTECTIVE_CIRCLE && n > 1)) {
+            return true;
+        }
+        return tryReadValidPersistentSlots(div, alive, leadIdx, formation) != null;
+    }
+
+    public static Vector2f computeShipFormationSlot(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            int shipIdx,
+            List<ShipAPI> alive,
+            DivisionState div,
+            BattleGroupState myGroup) {
+        float now = (engine != null) ? engine.getTotalElapsedTime(false) : Float.NaN;
+        return computeShipFormationSlot(engine, ship, shipIdx, alive, div, myGroup, now);
+    }
+
+    public static Vector2f computeShipFormationSlot(
+            CombatEngineAPI engine,
+            ShipAPI ship,
+            int shipIdx,
+            List<ShipAPI> alive,
+            DivisionState div,
+            BattleGroupState myGroup,
+            float now) {
+        if (div == null || alive == null || alive.isEmpty()) {
+            return (ship != null && ship.getLocation() != null)
+                    ? new Vector2f(ship.getLocation())
+                    : new Vector2f(0f, 0f);
+        }
+        int safeShipIdx = Math.max(0, Math.min(alive.size() - 1, shipIdx));
+        boolean hasTickClock = !Float.isNaN(now);
+        boolean needsPrePass;
+        if (hasTickClock) {
+            needsPrePass = Math.abs(now - div.lastSlotPrePassTickTime) > 1e-4f;
+        } else if (!div.formationHeadingInitialized) {
+            needsPrePass = true;
+        } else if (div.lastSlotPrePassTickTime < -900f) {
+            needsPrePass = (safeShipIdx == 0) || !hasValidPreResolvedSlotStateForNullEngine(div, alive, safeShipIdx);
+        } else {
+            needsPrePass = false;
+        }
+
+        DivisionFormationFrame frame = needsPrePass
+                ? prepareDivisionFormationForTickInternal(engine, div, myGroup, alive, now, hasTickClock)
+                : buildFormationFrame(engine, div, myGroup, alive, false);
+
+        boolean closingUp = frame.closingUp;
+        boolean uncapturedObjectiveMarch = frame.uncapturedObjectiveMarch;
+        float effectiveSlotSpacing = frame.effectiveSlotSpacing;
+        DivisionFormation formation = frame.formation;
+        float marchDist = frame.marchDist;
+        boolean divisionInEntryTravelDrive = frame.divisionInEntryTravelDrive;
+        float fwdX = frame.fwdX;
+        float fwdY = frame.fwdY;
+        float latX = frame.latX;
+        float latY = frame.latY;
+        float anchorX = frame.anchorX;
+        float anchorY = frame.anchorY;
+        float curCenterX = frame.curCenterX;
+        float curCenterY = frame.curCenterY;
+        int n = frame.n;
+        int leadIdx = frame.leadIdx;
+        boolean isCircularFormation = frame.isCircularFormation;
+        float[] slotLx = frame.slotLx;
+        float[] slotLy = frame.slotLy;
+        float meanSlotLx = frame.meanSlotLx;
+        float meanSlotLy = frame.meanSlotLy;
+        Vector2f[] worldSlots = frame.worldSlots;
+        Vector2f[] currentCentroidSlots = frame.currentCentroidSlots;
+
+        int assignedSlotIdx = 0;
+        boolean shipInSafeReliefRank = false;
+        int[] preResolvedPersistentSlots = null;
+
+        if (!closingUp
+                && div.inDoubleLineRelief
+                && !isCircularFormation
+                && div.depthFormationMode == 1
+                && n >= 4) {
+            populateOffensiveDepthColumnGeometry(
+                    formation, n, effectiveSlotSpacing,
+                    anchorX, anchorY, fwdX, fwdY, latX, latY,
                     slotLx, slotLy, worldSlots);
+            assignedSlotIdx = tryReadPreResolvedOffensiveDepthSlot(div, alive, n, leadIdx, safeShipIdx);
+            if (assignedSlotIdx < 0) {
+                int[] resolved = resolveOffensiveDepthColumnSlots(div, alive, n, leadIdx, worldSlots);
+                assignedSlotIdx = resolved[safeShipIdx];
+            }
+        } else if (!closingUp
+                && div.inDoubleLineRelief
+                && !isCircularFormation
+                && n >= 2
+                && div.engagementZoneShipCount >= 1
+                && div.safeZoneShipCount >= 1
+                && div.engagementZoneShipCount + div.safeZoneShipCount == n) {
+            populateDoubleLineReliefGeometry(
+                    div, formation, ship, alive, n, effectiveSlotSpacing,
+                    anchorX, anchorY, fwdX, fwdY, latX, latY,
+                    slotLx, slotLy, worldSlots);
+            int encoded = tryReadPreResolvedDoubleLineReliefSlot(
+                    div, alive, n, div.engagementZoneShipCount, safeShipIdx);
+            if (encoded < 0) {
+                int[] resolved = resolveDoubleLineReliefSlots(div, alive, n, worldSlots);
+                String sId = (ship != null) ? ship.getId() : null;
+                boolean isRelief = (sId != null
+                        && div.shipRankStateByShipId.get(sId) == ShipRankState.RELIEF_SAFE);
+                encoded = resolved[safeShipIdx] | (isRelief ? 0x8000 : 0);
+            }
             assignedSlotIdx = encoded & 0x7FFF;
             shipInSafeReliefRank = (encoded & 0x8000) != 0;
         } else if (!closingUp
@@ -216,17 +464,23 @@ public class DivisionFormationNavigator {
                 && div.cantabrianCircleActive
                 && n >= 3
                 && ship != null) {
-            assignedSlotIdx = shipIdx;
+            assignedSlotIdx = safeShipIdx;
             computeCantabrianCircleSlot(
-                    formation, shipIdx, alive, div, anchorX, anchorY, curCenterX, curCenterY,
+                    formation, safeShipIdx, alive, div, anchorX, anchorY, curCenterX, curCenterY,
                     fwdX, fwdY, latX, latY, effectiveSlotSpacing, worldSlots[assignedSlotIdx]);
         } else if (formation == DivisionFormation.PROTECTIVE_CIRCLE && n > 1) {
-            assignedSlotIdx = assignProtectiveCircleSlot(div, shipIdx, alive, n, worldSlots);
-        } else if (shipIdx != leadIdx && n > 1) {
-            int[] slotByShip = resolvePersistentSlots(div, alive, leadIdx, currentCentroidSlots, formation);
-            assignedSlotIdx = slotByShip[shipIdx];
+            assignedSlotIdx = assignProtectiveCircleSlot(div, safeShipIdx, alive, n, worldSlots);
+        } else {
+            preResolvedPersistentSlots = tryReadValidPersistentSlots(div, alive, leadIdx, formation);
+            if (preResolvedPersistentSlots == null) {
+                preResolvedPersistentSlots = resolvePersistentSlots(div, alive, leadIdx, currentCentroidSlots, formation);
+            }
+            assignedSlotIdx = preResolvedPersistentSlots[safeShipIdx];
         }
 
+        if (assignedSlotIdx < 0 || assignedSlotIdx >= worldSlots.length) {
+            assignedSlotIdx = 0;
+        }
         float slotX = worldSlots[assignedSlotIdx].x;
         float slotY = worldSlots[assignedSlotIdx].y;
         boolean outOfCombatMarch = !OtcAI.isPursuitBattle(engine, myGroup)
@@ -237,15 +491,19 @@ public class DivisionFormationNavigator {
                 && !shipInSafeReliefRank
                 && ship != null
                 && n >= 2
-                && !div.archetype.isCarrierArchetype()
-                && !div.currentIntent.isWithdrawalOrBreakout()
+                && (div.archetype == null || !div.archetype.isCarrierArchetype())
+                && (div.currentIntent == null || !div.currentIntent.isWithdrawalOrBreakout())
                 && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
                 && div.targetEnemyDivision != null
-                && div.targetEnemyDivision.centroid != null
-                && DivisionCommanderAI.distance(div.centroid, div.targetEnemyDivision.centroid) <= div.avgEngageRange + 950f) {
-            float personalLongOffset = computeConstituentStandoffOffset(div, ship);
-            slotX += fwdX * personalLongOffset;
-            slotY += fwdY * personalLongOffset;
+                && div.centroid != null
+                && (engine == null || OtcAI.isDivisionVisibleToSide(engine, div.side, div.targetEnemyDivision))) {
+            Vector2f visTargetPos = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
+            if (visTargetPos != null
+                    && DivisionCommanderAI.distance(div.centroid, visTargetPos) <= div.avgEngageRange + 950f) {
+                float personalLongOffset = computeConstituentStandoffOffset(div, ship);
+                slotX += fwdX * personalLongOffset;
+                slotY += fwdY * personalLongOffset;
+            }
         }
 
         if (!closingUp
@@ -259,6 +517,7 @@ public class DivisionFormationNavigator {
                 || div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX)) {
             Vector2f dressed = computeMarchingRankDressedSlot(
                     engine, div, formation, ship, alive, n, leadIdx, assignedSlotIdx,
+                    preResolvedPersistentSlots,
                     curCenterX, curCenterY, fwdX, fwdY, latX, latY,
                     slotLx, slotLy, meanSlotLx, meanSlotLy, currentCentroidSlots,
                     marchDist, outOfCombatMarch, uncapturedObjectiveMarch, slotX, slotY);
@@ -267,18 +526,20 @@ public class DivisionFormationNavigator {
         }
 
         // Intra-division & Inter-division Helmsmanship Anti-Collision
-        float repelThreshold = (formation == DivisionFormation.NONE)
-                ? (effectiveSlotSpacing * 0.85f)
-                : (effectiveSlotSpacing * 0.48f);
-        for (ShipAPI peer : alive) {
-            if (peer == null || peer == ship || !peer.isAlive()) continue;
-            float pdx = ship.getLocation().x - peer.getLocation().x;
-            float pdy = ship.getLocation().y - peer.getLocation().y;
-            float pDist = (float) Math.sqrt(pdx * pdx + pdy * pdy);
-            if (pDist > 1f && pDist < repelThreshold) {
-                float push = (repelThreshold - pDist) * 0.55f;
-                slotX += (pdx / pDist) * push;
-                slotY += (pdy / pDist) * push;
+        if (ship != null && ship.getLocation() != null) {
+            float repelThreshold = (formation == DivisionFormation.NONE)
+                    ? (effectiveSlotSpacing * 0.85f)
+                    : (effectiveSlotSpacing * 0.48f);
+            for (ShipAPI peer : alive) {
+                if (peer == null || peer == ship || !peer.isAlive() || peer.getLocation() == null) continue;
+                float pdx = ship.getLocation().x - peer.getLocation().x;
+                float pdy = ship.getLocation().y - peer.getLocation().y;
+                float pDist = (float) Math.sqrt(pdx * pdx + pdy * pdy);
+                if (pDist > 1f && pDist < repelThreshold) {
+                    float push = (repelThreshold - pDist) * 0.55f;
+                    slotX += (pdx / pDist) * push;
+                    slotY += (pdy / pDist) * push;
+                }
             }
         }
 
@@ -287,7 +548,7 @@ public class DivisionFormationNavigator {
         if (engine != null
                 && engine.getMapHeight() >= 11500f
                 && !divisionInEntryTravelDrive
-                && !ship.isRetreating()
+                && (ship == null || !ship.isRetreating())
                 && div.currentIntent != DivisionIntentType.BREAK_OFF_AND_RETIRE) {
             clampToMapBounds(engine, helmSlot, 620f);
         }
@@ -308,8 +569,41 @@ public class DivisionFormationNavigator {
             if (peerDiv == null || peerDiv == div || !peerDiv.isCombatEffective()) continue;
             if (peerDiv == div.targetFriendlyDivision) continue;
             float minInter = Math.max(desiredInter, peerDiv.divisionInterval) * 0.85f;
-            float idx = div.centroid.x - peerDiv.centroid.x;
-            float idy = div.centroid.y - peerDiv.centroid.y;
+            // Spec 01 C2-INV-29: During pre-contact fleet-formation march, divisions already have edge-to-edge
+            // non-overlapping fleetFormationOffsets! Only apply emergency separation when centroids genuinely
+            // intrude (< 58% of normal combat interval), preventing 1,200u sideways shoves and ratcheting!
+            if (!myGroup.mainBodyContactDeveloped && div.hasFleetFormationOffset && peerDiv.hasFleetFormationOffset) {
+                minInter = Math.max(360f * iScale, minInter * 0.58f);
+            }
+            float rawDx = div.centroid.x - peerDiv.centroid.x;
+            float rawDy = div.centroid.y - peerDiv.centroid.y;
+            float rawCentroidDist = (float) Math.sqrt(rawDx * rawDx + rawDy * rawDy);
+            if (rawCentroidDist > minInter * 1.35f) continue;
+            float selfStepX = centerX - div.centroid.x;
+            float selfStepY = centerY - div.centroid.y;
+            float selfStepLen = (float) Math.sqrt(selfStepX * selfStepX + selfStepY * selfStepY);
+            float maxLook = 450f * iScale;
+            if (selfStepLen > maxLook && selfStepLen > 1f) {
+                selfStepX = (selfStepX / selfStepLen) * maxLook;
+                selfStepY = (selfStepY / selfStepLen) * maxLook;
+            }
+            float selfX = div.centroid.x + selfStepX * 0.35f;
+            float selfY = div.centroid.y + selfStepY * 0.35f;
+            float peerRefX = peerDiv.centroid.x;
+            float peerRefY = peerDiv.centroid.y;
+            if (peerDiv.stationPoint != null && (peerDiv.stationPoint.x != 0f || peerDiv.stationPoint.y != 0f)) {
+                float pStepX = peerDiv.stationPoint.x - peerDiv.centroid.x;
+                float pStepY = peerDiv.stationPoint.y - peerDiv.centroid.y;
+                float pStepLen = (float) Math.sqrt(pStepX * pStepX + pStepY * pStepY);
+                if (pStepLen > maxLook && pStepLen > 1f) {
+                    pStepX = (pStepX / pStepLen) * maxLook;
+                    pStepY = (pStepY / pStepLen) * maxLook;
+                }
+                peerRefX += pStepX * 0.35f;
+                peerRefY += pStepY * 0.35f;
+            }
+            float idx = selfX - peerRefX;
+            float idy = selfY - peerRefY;
             float iDist = (float) Math.sqrt(idx * idx + idy * idy);
             if (iDist > 1f && iDist < minInter) {
                 float push = Math.min(420f * iScale, (minInter - iDist) * 0.55f);
@@ -371,7 +665,6 @@ public class DivisionFormationNavigator {
             DivisionState div,
             BattleGroupState myGroup,
             Vector2f rawCenter,
-            int shipIdx,
             boolean divisionInEntryTravelDrive,
             boolean uncapturedObjectiveMarch,
             float marchDist,
@@ -393,7 +686,21 @@ public class DivisionFormationNavigator {
                     || div.currentIntent == DivisionIntentType.REINFORCE_DIVISION
                     || div.hasRouteWaypoint)
                     && marchDist > 680f;
-            if (div.targetEnemyDivision != null && !(uncapturedObjectiveMarch && marchDist > 450f)) {
+            boolean preContactFleetLineMarch = myGroup != null
+                    && !myGroup.mainBodyContactDeveloped
+                    && div.hasFleetFormationOffset
+                    && !uncapturedObjectiveMarch
+                    && !OtcAI.isPursuitBattle(engine, myGroup)
+                    && div.localEnemyStrength < 6f
+                    && div.incomingInRangeFirepower <= 0f
+                    && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD
+                    && div.currentIntent != DivisionIntentType.WORK_FLANK
+                    && div.currentIntent != DivisionIntentType.TAKE_SCREENING_STATION
+                    && div.currentIntent != DivisionIntentType.REINFORCE_DIVISION
+                    && div.currentIntent != DivisionIntentType.HAUL_OUT_TO_VENT
+                    && div.currentIntent != DivisionIntentType.BREAK_OFF_AND_RETIRE
+                    && !div.hasRouteWaypoint;
+            if (div.targetEnemyDivision != null && div.centroid != null && !(uncapturedObjectiveMarch && marchDist > 450f)) {
                 Vector2f visEnemy = OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision);
                 float dx = visEnemy.x - div.centroid.x;
                 float dy = visEnemy.y - div.centroid.y;
@@ -409,6 +716,15 @@ public class DivisionFormationNavigator {
                 } else if (len > 1f) {
                     desiredFwdX = dx / len;
                     desiredFwdY = dy / len;
+                }
+            } else if (preContactFleetLineMarch) {
+                // Spec 01 C2-INV-29: During pre-contact fleet-formation advance, lock formationHeading toward the
+                // expected enemy front (echelonAxis / map front), NEVER slewing 90 deg sideways toward a laterally
+                // shifted station point! Ships strafe smoothly into their lateral lane with bows facing the enemy.
+                if (myGroup.echelonFrameInitialized
+                        && (Math.abs(myGroup.echelonAxisX) > 0.01f || Math.abs(myGroup.echelonAxisY) > 0.01f)) {
+                    desiredFwdX = myGroup.echelonAxisX;
+                    desiredFwdY = myGroup.echelonAxisY;
                 }
             } else if (div.centroid != null && rawCenter != null) {
                 float dx = rawCenter.x - div.centroid.x;
@@ -431,12 +747,12 @@ public class DivisionFormationNavigator {
             div.formationHeadingX = desiredFwdX;
             div.formationHeadingY = desiredFwdY;
             div.formationHeadingInitialized = true;
-        } else if (shipIdx == 0) {
+        } else {
             boolean activelyTradingGunfire = div.targetEnemyDivision != null
                     && !(uncapturedObjectiveMarch && marchDist > 450f)
                     && (div.inRangeFirepowerScore > 0f || div.incomingInRangeFirepower > 10f);
             float minTurnRate = Float.MAX_VALUE;
-            if (activelyTradingGunfire) {
+            if (activelyTradingGunfire && div.members != null) {
                 for (int mIdx = 0, mN = div.members.size(); mIdx < mN; mIdx++) {
                     ShipAPI m = div.members.get(mIdx);
                     if (m != null && m.isAlive() && !m.isHulk()) {
@@ -498,18 +814,15 @@ public class DivisionFormationNavigator {
         return 0;
     }
 
-    private static int assignDoubleLineReliefSlots(
+    private static void populateDoubleLineReliefGeometry(
             DivisionState div,
             DivisionFormation formation,
-            ShipAPI ship,
-            int shipIdx,
+            ShipAPI fallbackShip,
             List<ShipAPI> alive,
             int n,
             float effectiveSlotSpacing,
             float anchorX,
             float anchorY,
-            float curCenterX,
-            float curCenterY,
             float fwdX,
             float fwdY,
             float latX,
@@ -521,61 +834,288 @@ public class DivisionFormationNavigator {
         int reliefCount = div.safeZoneShipCount;
         float reliefDepth = Math.max(440f, div.reliefRankDepth);
         for (int fIdx = 0; fIdx < frontCount; fIdx++) {
-            float[] local = computeLocalFormationOffset(formation, fIdx, frontCount, effectiveSlotSpacing);
+            float[] local = computeLocalFormationOffset(div, formation, fIdx, frontCount, effectiveSlotSpacing);
             slotLx[fIdx] = local[0];
             slotLy[fIdx] = local[1] + 35f;
             worldSlots[fIdx] = new Vector2f(
                     anchorX + latX * slotLx[fIdx] + fwdX * slotLy[fIdx],
                     anchorY + latY * slotLx[fIdx] + fwdY * slotLy[fIdx]);
         }
+        ShipAPI singleReliefShip = null;
+        if (reliefCount == 1) {
+            for (int i = 0; i < n; i++) {
+                ShipAPI cand = alive.get(i);
+                if (cand != null && cand.getId() != null
+                        && div.shipRankStateByShipId.get(cand.getId()) == ShipRankState.RELIEF_SAFE) {
+                    singleReliefShip = cand;
+                    break;
+                }
+            }
+            if (singleReliefShip == null) {
+                singleReliefShip = (fallbackShip != null) ? fallbackShip : alive.get(n - 1);
+            }
+        }
+        // Anchor RELIEF_SAFE slots behind the FRONT-RANK ships' centroid (never behind curCenterX/Y, which includes
+        // the retreating RELIEF_SAFE ships themselves and otherwise creates a self-chasing retreat runaway!).
+        float frontSumX = 0f;
+        float frontSumY = 0f;
+        int frontAnchorCount = 0;
+        for (int i = 0; i < n; i++) {
+            ShipAPI cand = alive.get(i);
+            if (cand == null || cand.getId() == null || cand.getLocation() == null) continue;
+            if (div.shipRankStateByShipId.get(cand.getId()) != ShipRankState.RELIEF_SAFE) {
+                frontSumX += cand.getLocation().x;
+                frontSumY += cand.getLocation().y;
+                frontAnchorCount++;
+            }
+        }
+        float reliefAnchorX = (frontAnchorCount > 0) ? (frontSumX / frontAnchorCount) : anchorX;
+        float reliefAnchorY = (frontAnchorCount > 0) ? (frontSumY / frontAnchorCount) : anchorY;
         for (int rIdx = 0; rIdx < reliefCount; rIdx++) {
             int slotK = frontCount + rIdx;
             float rLat;
             if (reliefCount == 1) {
-                float side = DivisionCommanderAI.computeReliefLaneSide(ship, div, latX, latY);
+                float side = DivisionCommanderAI.computeReliefLaneSide(singleReliefShip, div, latX, latY);
                 rLat = side * Math.max(185f, effectiveSlotSpacing * 0.54f);
             } else {
                 float baseLat = (rIdx - (reliefCount - 1) * 0.5f) * (effectiveSlotSpacing * 0.86f);
                 rLat = baseLat + ((frontCount % 2 == 1) ? (effectiveSlotSpacing * 0.42f) : 0f);
             }
-            float rDepth = -reliefDepth;
+            float rDepth = -Math.min(620f, reliefDepth);
             slotLx[slotK] = rLat;
             slotLy[slotK] = rDepth;
             worldSlots[slotK] = new Vector2f(
-                    curCenterX + latX * rLat + fwdX * rDepth,
-                    curCenterY + latY * rLat + fwdY * rDepth);
+                    reliefAnchorX + latX * rLat + fwdX * rDepth,
+                    reliefAnchorY + latY * rLat + fwdY * rDepth);
         }
+    }
 
-        int assignedSlotIdx = 0;
-        boolean shipInSafeReliefRank = false;
+    private static int[] resolveDoubleLineReliefSlots(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int n,
+            Vector2f[] worldSlots) {
+        int frontCount = div.engagementZoneShipCount;
+        int[] prevSlots = new int[n];
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            String sId = (s != null) ? s.getId() : null;
+            Integer prevSlotObj = (sId != null) ? div.assignedReliefSlotByShipId.get(sId) : null;
+            prevSlots[i] = (prevSlotObj != null) ? prevSlotObj.intValue() : -1;
+        }
+        int[] assigned = new int[n];
         boolean[] slotTaken = new boolean[n];
         for (int i = 0; i < n; i++) {
             ShipAPI s = alive.get(i);
-            ShipRankState rs = (s != null && s.getId() != null)
-                    ? div.shipRankStateByShipId.get(s.getId())
+            String sId = (s != null) ? s.getId() : null;
+            ShipRankState rs = (sId != null)
+                    ? div.shipRankStateByShipId.get(sId)
                     : ShipRankState.FRONT_ENGAGEMENT;
             boolean isRelief = (rs == ShipRankState.RELIEF_SAFE);
             int startK = isRelief ? frontCount : 0;
             int endK = isRelief ? n : frontCount;
-            int bestSlot = startK;
-            float bestDistSq = Float.MAX_VALUE;
+            int prevSlot = prevSlots[i];
+            int bestSlot = -1;
+            float bestCost = Float.MAX_VALUE;
             for (int k = startK; k < endK; k++) {
                 if (slotTaken[k]) continue;
-                float dx = s.getLocation().x - worldSlots[k].x;
-                float dy = s.getLocation().y - worldSlots[k].y;
-                float dSq = dx * dx + dy * dy;
-                if (dSq < bestDistSq) {
-                    bestDistSq = dSq;
+                float dSq;
+                if (s != null && s.getLocation() != null && worldSlots[k] != null) {
+                    float dx = s.getLocation().x - worldSlots[k].x;
+                    float dy = s.getLocation().y - worldSlots[k].y;
+                    dSq = dx * dx + dy * dy;
+                } else {
+                    dSq = k;
+                }
+                float cost = (k == prevSlot) ? Math.max(0f, dSq - 180f * 180f) : dSq;
+                if (cost < bestCost) {
+                    bestCost = cost;
                     bestSlot = k;
                 }
             }
+            if (bestSlot < 0) {
+                for (int k = 0; k < n; k++) {
+                    if (!slotTaken[k]) {
+                        bestSlot = k;
+                        break;
+                    }
+                }
+                if (bestSlot < 0) bestSlot = Math.max(0, Math.min(n - 1, startK));
+            }
             slotTaken[bestSlot] = true;
-            if (i == shipIdx) {
-                assignedSlotIdx = bestSlot;
-                shipInSafeReliefRank = isRelief;
+            assigned[i] = bestSlot;
+        }
+        div.assignedReliefSlotByShipId.clear();
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            if (s != null && s.getId() != null) {
+                div.assignedReliefSlotByShipId.put(s.getId(), Integer.valueOf(assigned[i]));
             }
         }
-        return assignedSlotIdx | (shipInSafeReliefRank ? 0x8000 : 0);
+        return assigned;
+    }
+
+    private static int tryReadPreResolvedDoubleLineReliefSlot(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int n,
+            int frontCount,
+            int shipIdx) {
+        if (div.assignedReliefSlotByShipId.isEmpty()) return -1;
+        int actualReliefCount = 0;
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            String sId = (s != null) ? s.getId() : null;
+            if (sId != null && div.shipRankStateByShipId.get(sId) == ShipRankState.RELIEF_SAFE) {
+                actualReliefCount++;
+            }
+        }
+        boolean strictRankPartition = (actualReliefCount == n - frontCount);
+        boolean[] seen = new boolean[n];
+        int shipSlot = -1;
+        boolean shipIsRelief = false;
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            String sId = (s != null) ? s.getId() : null;
+            if (sId == null) return -1;
+            Integer slotObj = div.assignedReliefSlotByShipId.get(sId);
+            if (slotObj == null) return -1;
+            int k = slotObj.intValue();
+            if (k < 0 || k >= n || seen[k]) return -1;
+            boolean isRelief = (div.shipRankStateByShipId.get(sId) == ShipRankState.RELIEF_SAFE);
+            if (strictRankPartition && (isRelief ? (k < frontCount) : (k >= frontCount))) {
+                return -1;
+            }
+            seen[k] = true;
+            if (i == shipIdx) {
+                shipSlot = k;
+                shipIsRelief = isRelief;
+            }
+        }
+        return (shipSlot >= 0) ? (shipSlot | (shipIsRelief ? 0x8000 : 0)) : -1;
+    }
+
+    /**
+     * Offensive 2-Rank Depth Spearhead ({@code div.depthFormationMode == 1}):
+     * Compresses lateral frontage to {@code ceil(n / 2)} ships in the 1st firing rank and staggers the remaining
+     * {@code floor(n / 2)} healthy ships into the firing intervals {@code ~0.78 * spacing} astern so both ranks keep
+     * unobstructed gun lines inside weapon range when punching through an overmatched gap.
+     */
+    private static void populateOffensiveDepthColumnGeometry(
+            DivisionFormation formation,
+            int n,
+            float effectiveSlotSpacing,
+            float anchorX,
+            float anchorY,
+            float fwdX,
+            float fwdY,
+            float latX,
+            float latY,
+            float[] slotLx,
+            float[] slotLy,
+            Vector2f[] worldSlots) {
+        int frontCount = Math.max(2, (n + 1) / 2);
+        int rearCount = n - frontCount;
+        DivisionFormation rankFormation = (formation == DivisionFormation.FORWARD_WEDGE)
+                ? DivisionFormation.FORWARD_WEDGE
+                : DivisionFormation.LINE_ABREAST;
+        for (int fIdx = 0; fIdx < frontCount; fIdx++) {
+            float[] local = computeLocalFormationOffset(rankFormation, fIdx, frontCount, effectiveSlotSpacing * 0.90f);
+            slotLx[fIdx] = local[0];
+            slotLy[fIdx] = local[1] + 45f;
+            worldSlots[fIdx] = new Vector2f(
+                    anchorX + latX * slotLx[fIdx] + fwdX * slotLy[fIdx],
+                    anchorY + latY * slotLx[fIdx] + fwdY * slotLy[fIdx]);
+        }
+        float secondRankDepth = -Math.max(240f, Math.min(390f, effectiveSlotSpacing * 0.78f));
+        float staggerShift = ((frontCount - rearCount) % 2 == 0) ? (effectiveSlotSpacing * 0.44f) : 0f;
+        for (int rIdx = 0; rIdx < rearCount; rIdx++) {
+            int slotK = frontCount + rIdx;
+            float rLat = (rIdx - (rearCount - 1) * 0.5f) * (effectiveSlotSpacing * 0.90f) + staggerShift;
+            slotLx[slotK] = rLat;
+            slotLy[slotK] = secondRankDepth;
+            worldSlots[slotK] = new Vector2f(
+                    anchorX + latX * rLat + fwdX * secondRankDepth,
+                    anchorY + latY * rLat + fwdY * secondRankDepth);
+        }
+    }
+
+    private static int[] resolveOffensiveDepthColumnSlots(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int n,
+            int leadIdx,
+            Vector2f[] worldSlots) {
+        int[] prevSlots = new int[n];
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            String sId = (s != null) ? s.getId() : null;
+            Integer prevObj = (sId != null) ? div.assignedReliefSlotByShipId.get(sId) : null;
+            prevSlots[i] = (prevObj != null) ? prevObj.intValue() : -1;
+        }
+        boolean[] slotTaken = new boolean[n];
+        int[] assignedByShip = new int[n];
+        slotTaken[0] = true;
+        assignedByShip[leadIdx] = 0;
+        for (int i = 0; i < n; i++) {
+            if (i == leadIdx) continue;
+            ShipAPI s = alive.get(i);
+            int prevSlot = prevSlots[i];
+            int bestSlot = -1;
+            float bestCost = Float.MAX_VALUE;
+            for (int k = 1; k < n; k++) {
+                if (slotTaken[k]) continue;
+                float dSq;
+                if (s != null && s.getLocation() != null && worldSlots[k] != null) {
+                    float dx = s.getLocation().x - worldSlots[k].x;
+                    float dy = s.getLocation().y - worldSlots[k].y;
+                    dSq = dx * dx + dy * dy;
+                } else {
+                    dSq = k;
+                }
+                float cost = (k == prevSlot) ? Math.max(0f, dSq - 160f * 160f) : dSq;
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestSlot = k;
+                }
+            }
+            if (bestSlot < 0) bestSlot = 1;
+            slotTaken[bestSlot] = true;
+            assignedByShip[i] = bestSlot;
+        }
+        div.assignedReliefSlotByShipId.clear();
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            if (s != null && s.getId() != null) {
+                div.assignedReliefSlotByShipId.put(s.getId(), Integer.valueOf(assignedByShip[i]));
+            }
+        }
+        return assignedByShip;
+    }
+
+    private static int tryReadPreResolvedOffensiveDepthSlot(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int n,
+            int leadIdx,
+            int shipIdx) {
+        if (div.assignedReliefSlotByShipId.isEmpty()) return -1;
+        boolean[] seen = new boolean[n];
+        int shipSlot = -1;
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            String sId = (s != null) ? s.getId() : null;
+            if (sId == null) return -1;
+            Integer slotObj = div.assignedReliefSlotByShipId.get(sId);
+            if (slotObj == null) return -1;
+            int k = slotObj.intValue();
+            if (k < 0 || k >= n || seen[k] || (i == leadIdx) != (k == 0)) return -1;
+            seen[k] = true;
+            if (i == shipIdx) {
+                shipSlot = k;
+            }
+        }
+        return shipSlot;
     }
 
     private static void computeCantabrianCircleSlot(
@@ -698,6 +1238,7 @@ public class DivisionFormationNavigator {
             int n,
             int leadIdx,
             int assignedSlotIdx,
+            int[] preResolvedSlots,
             float curCenterX,
             float curCenterY,
             float fwdX,
@@ -714,6 +1255,9 @@ public class DivisionFormationNavigator {
             boolean uncapturedObjectiveMarch,
             float slotX,
             float slotY) {
+        if (ship == null || ship.getLocation() == null) {
+            return new Vector2f(slotX, slotY);
+        }
         boolean divUnderPlayerSpatialOrder = div.underDirectObjectiveOrder || div.underDirectWaypointOrder;
         boolean flagshipDetachedOrPilotedAway = div.flagship != null
                 && ((div.detachedStragglerIds != null && div.detachedStragglerIds.contains(div.flagship.getId()))
@@ -722,18 +1266,43 @@ public class DivisionFormationNavigator {
         ShipAPI refShip = (div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk()
                 && !flagshipDetachedOrPilotedAway)
                 ? div.flagship : null;
-        float refX = (refShip != null)
-                ? (refShip.getLocation().x * 0.55f + curCenterX * 0.45f)
-                : curCenterX;
-        float refY = (refShip != null)
-                ? (refShip.getLocation().y * 0.55f + curCenterY * 0.45f)
-                : curCenterY;
-        float refOffLx = (refShip != null)
-                ? (slotLx[leadIdx] * 0.55f + meanSlotLx * 0.45f)
-                : meanSlotLx;
-        float refOffLy = (refShip != null)
-                ? (slotLy[leadIdx] * 0.55f + meanSlotLy * 0.45f)
-                : meanSlotLy;
+        // Spec 01 C2-INV-29: Anchor marching rank dressing primarily to the division's formation corridor
+        // (curCenter) laterally while using refShip/slowest longitudinal progress, preventing a bumped flagship
+        // from pulling the entire division sideways across adjacent fleet lanes!
+        float refX;
+        float refY;
+        float refOffLx;
+        float refOffLy;
+        if (refShip != null && refShip.getLocation() != null) {
+            float curRelS = curCenterX * fwdX + curCenterY * fwdY;
+            float curRelP = curCenterX * latX + curCenterY * latY;
+            float shipRelS = refShip.getLocation().x * fwdX + refShip.getLocation().y * fwdY;
+            float shipRelP = refShip.getLocation().x * latX + refShip.getLocation().y * latY;
+            float maxFlagLatPull = Math.max(120f, div.stationSpacing * 0.45f);
+            float clampedLatDiff = Math.max(-maxFlagLatPull, Math.min(maxFlagLatPull, shipRelP - curRelP));
+            float refP = curRelP + clampedLatDiff * 0.25f;
+            float refS = shipRelS * 0.50f + curRelS * 0.50f;
+            refX = fwdX * refS + latX * refP;
+            refY = fwdY * refS + latY * refP;
+            // Spec 01 C2-INV-33: slotLx/slotLy are indexed by slot index (flagship = slot 0), NEVER ship list index leadIdx!
+            int leadSlotIdx = 0;
+            if (refShip.getId() != null && div.assignedSlotByShipId != null) {
+                Integer storedLeadSlot = div.assignedSlotByShipId.get(refShip.getId());
+                if (storedLeadSlot != null) {
+                    leadSlotIdx = storedLeadSlot.intValue();
+                }
+            }
+            if (leadSlotIdx < 0 || leadSlotIdx >= slotLx.length) {
+                leadSlotIdx = 0;
+            }
+            refOffLx = slotLx[leadSlotIdx] * 0.25f + meanSlotLx * 0.75f;
+            refOffLy = slotLy[leadSlotIdx] * 0.50f + meanSlotLy * 0.50f;
+        } else {
+            refX = curCenterX;
+            refY = curCenterY;
+            refOffLx = meanSlotLx;
+            refOffLy = meanSlotLy;
+        }
 
         float minSpd = computeDivisionSustainableSpeed(div, alive);
         float maxSpd = computeDivisionMaxMemberSpeed(div, alive);
@@ -744,17 +1313,21 @@ public class DivisionFormationNavigator {
                 && maxSpd > minSpd * 1.18f
                 && (minSpd < 105f || maxSpd > minSpd * 1.38f);
         if (mixedSpeedOutOfCombat) {
-            int[] allSlots = (n > 1)
-                    ? resolvePersistentSlots(div, alive, leadIdx, currentCentroidSlots, formation)
-                    : new int[]{0};
+            int[] allSlots = preResolvedSlots;
+            if (allSlots == null || allSlots.length < n) {
+                allSlots = (n > 1)
+                        ? readPersistentSlotsNoMutate(div, alive, leadIdx, currentCentroidSlots, formation)
+                        : new int[]{0};
+            }
             float refFwdProj = refX * fwdX + refY * fwdY - refOffLy;
             float slowestRankProj = refFwdProj;
             for (int mIdx = 0; mIdx < n; mIdx++) {
                 ShipAPI m = alive.get(mIdx);
                 if (m == null || !m.isAlive() || m.isHulk() || m.getLocation() == null) continue;
                 if (div.detachedStragglerIds != null && div.detachedStragglerIds.contains(m.getId())) continue;
-                if (DivisionCommanderAI.distance(m.getLocation(), div.centroid) > div.stationKeepingRadius * 1.35f) continue;
+                if (div.centroid != null && DivisionCommanderAI.distance(m.getLocation(), div.centroid) > div.stationKeepingRadius * 1.35f) continue;
                 int mSlot = (mIdx < allSlots.length) ? allSlots[mIdx] : mIdx;
+                if (mSlot < 0 || mSlot >= slotLy.length) mSlot = 0;
                 float mRankProj = (m.getLocation().x * fwdX + m.getLocation().y * fwdY) - slotLy[mSlot];
                 if (mRankProj < slowestRankProj) {
                     slowestRankProj = mRankProj;
@@ -803,6 +1376,20 @@ public class DivisionFormationNavigator {
      */
     public static boolean isDivisionInOutOfCombatMarch(CombatEngineAPI engine, DivisionState div) {
         if (div == null) return false;
+        // Spec 01 C2-INV-28: Mixed-speed carrier divisions (e.g., 21 su/s supercarrier + 56 su/s escort Herons)
+        // launch fighters from 7,000u+ away; keep formation speed pacing active unless the carrier HULLS themselves
+        // face direct surface threat or are executing a withdrawal/vent maneuver!
+        if (div.archetype != null && div.archetype.isCarrierArchetype()) {
+            if (div.incomingInRangeFirepower > 2f || div.localEnemyStrength >= 6f) {
+                return false;
+            }
+            if (div.currentIntent == DivisionIntentType.HAUL_OUT_TO_VENT
+                    || div.currentIntent == DivisionIntentType.BREAK_OFF_AND_RETIRE
+                    || div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET) {
+                return false;
+            }
+            return true;
+        }
         if (div.inRangeFirepowerScore > 0f
                 || div.incomingInRangeFirepower > 2f
                 || div.engagementLevel >= 0.12f
@@ -995,6 +1582,87 @@ public class DivisionFormationNavigator {
     static final float SLOT_SWAP_GAIN_THRESHOLD = 380f;
 
     /**
+     * Pure read-only validation and extraction of {@link DivisionState#assignedSlotByShipId}.
+     * Returns the bijective {@code slotByShip} array if the stored map is valid for {@code (alive, leadIdx, formation)},
+     * or {@code null} if a structural re-solve is required. Never mutates {@code div} and never performs swaps.
+     */
+    private static int[] tryReadValidPersistentSlots(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int leadIdx,
+            DivisionFormation formation) {
+        int n = alive.size();
+        if (n <= 0) return new int[0];
+        if (leadIdx < 0 || leadIdx >= n) leadIdx = 0;
+        if (div.lastSlotAssignedFormation != formation || div.lastSlotAssignedCount != n) {
+            return null;
+        }
+        String flagId = (alive.get(leadIdx) != null) ? alive.get(leadIdx).getId() : null;
+        if (flagId != null && !Integer.valueOf(0).equals(div.assignedSlotByShipId.get(flagId))) {
+            return null;
+        }
+        int[] result = new int[n];
+        boolean[] seen = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            ShipAPI s = alive.get(i);
+            Integer k = (s != null && s.getId() != null) ? div.assignedSlotByShipId.get(s.getId()) : null;
+            if (k == null || k < 0 || k >= n || seen[k] || (i == leadIdx) != (k == 0)) {
+                return null;
+            }
+            seen[k] = true;
+            result[i] = k;
+        }
+        return result;
+    }
+
+    /**
+     * Pure read-only slot lookup for marching-rank dressing and Warroom C2 Overlay rendering.
+     * Uses {@link DivisionState#assignedSlotByShipId} when valid, otherwise computes a local greedy assignment
+     * without mutating {@code div.assignedSlotByShipId} or executing mid-tick pairwise swaps.
+     */
+    private static int[] readPersistentSlotsNoMutate(
+            DivisionState div,
+            List<ShipAPI> alive,
+            int leadIdx,
+            Vector2f[] slotPositions,
+            DivisionFormation formation) {
+        int[] cached = tryReadValidPersistentSlots(div, alive, leadIdx, formation);
+        if (cached != null) return cached;
+        int n = alive.size();
+        if (n <= 0) return new int[0];
+        if (leadIdx < 0 || leadIdx >= n) leadIdx = 0;
+        int[] result = new int[n];
+        boolean[] slotTaken = new boolean[n];
+        slotTaken[0] = true;
+        result[leadIdx] = 0;
+        for (int i = 0; i < n; i++) {
+            if (i == leadIdx) continue;
+            ShipAPI s = alive.get(i);
+            int bestSlot = -1;
+            float bestDistSq = Float.MAX_VALUE;
+            for (int k = 1; k < n; k++) {
+                if (slotTaken[k]) continue;
+                float dSq;
+                if (s != null && s.getLocation() != null && slotPositions != null && k < slotPositions.length && slotPositions[k] != null) {
+                    float dx = s.getLocation().x - slotPositions[k].x;
+                    float dy = s.getLocation().y - slotPositions[k].y;
+                    dSq = dx * dx + dy * dy;
+                } else {
+                    dSq = k;
+                }
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestSlot = k;
+                }
+            }
+            if (bestSlot < 0) bestSlot = 0;
+            slotTaken[bestSlot] = true;
+            result[i] = bestSlot;
+        }
+        return result;
+    }
+
+    /**
      * Returns slot index per ship index in {@code alive} (slot 0 = flagship command slot). Assignments persist in
      * {@link DivisionState#assignedSlotByShipId}. A full greedy re-solve happens only when the formation type,
      * member count, or flagship changes (or a member has no valid stored slot). Otherwise only pairwise swaps that
@@ -1007,28 +1675,12 @@ public class DivisionFormationNavigator {
             Vector2f[] slotPositions,
             DivisionFormation formation) {
         int n = alive.size();
-        int[] result = new int[n];
-        String flagId = (leadIdx >= 0 && leadIdx < n && alive.get(leadIdx) != null) ? alive.get(leadIdx).getId() : null;
-        boolean structuralChange = div.lastSlotAssignedFormation != formation
-                || div.lastSlotAssignedCount != n
-                || (flagId != null && !Integer.valueOf(0).equals(div.assignedSlotByShipId.get(flagId)));
-
-        boolean valid = !structuralChange;
-        if (valid) {
-            boolean[] seen = new boolean[n];
-            for (int i = 0; i < n; i++) {
-                ShipAPI s = alive.get(i);
-                Integer k = (s != null) ? div.assignedSlotByShipId.get(s.getId()) : null;
-                if (k == null || k < 0 || k >= n || seen[k] || (i == leadIdx) != (k == 0)) {
-                    valid = false;
-                    break;
-                }
-                seen[k] = true;
-                result[i] = k;
-            }
-        }
-
+        if (n <= 0) return new int[0];
+        if (leadIdx < 0 || leadIdx >= n) leadIdx = 0;
+        int[] result = tryReadValidPersistentSlots(div, alive, leadIdx, formation);
+        boolean valid = (result != null);
         if (!valid) {
+            result = new int[n];
             // Greedy nearest-station re-solve (flagship holds slot 0)
             boolean[] slotTaken = new boolean[n];
             slotTaken[0] = true;
@@ -1040,9 +1692,14 @@ public class DivisionFormationNavigator {
                 float bestDistSq = Float.MAX_VALUE;
                 for (int k = 1; k < n; k++) {
                     if (slotTaken[k]) continue;
-                    float dx = s.getLocation().x - slotPositions[k].x;
-                    float dy = s.getLocation().y - slotPositions[k].y;
-                    float dSq = dx * dx + dy * dy;
+                    float dSq;
+                    if (s != null && s.getLocation() != null && slotPositions != null && k < slotPositions.length && slotPositions[k] != null) {
+                        float dx = s.getLocation().x - slotPositions[k].x;
+                        float dy = s.getLocation().y - slotPositions[k].y;
+                        dSq = dx * dx + dy * dy;
+                    } else {
+                        dSq = k;
+                    }
                     if (dSq < bestDistSq) {
                         bestDistSq = dSq;
                         bestSlot = k;
@@ -1059,10 +1716,18 @@ public class DivisionFormationNavigator {
             int swapB = -1;
             for (int a = 0; a < n; a++) {
                 if (a == leadIdx) continue;
+                ShipAPI sa = alive.get(a);
+                if (sa == null || sa.getLocation() == null) continue;
+                Vector2f pa = sa.getLocation();
                 for (int b = a + 1; b < n; b++) {
                     if (b == leadIdx) continue;
-                    Vector2f pa = alive.get(a).getLocation();
-                    Vector2f pb = alive.get(b).getLocation();
+                    ShipAPI sb = alive.get(b);
+                    if (sb == null || sb.getLocation() == null) continue;
+                    Vector2f pb = sb.getLocation();
+                    if (slotPositions == null || result[a] >= slotPositions.length || result[b] >= slotPositions.length
+                            || slotPositions[result[a]] == null || slotPositions[result[b]] == null) {
+                        continue;
+                    }
                     float cur = dist(pa, slotPositions[result[a]]) + dist(pb, slotPositions[result[b]]);
                     float swapped = dist(pa, slotPositions[result[b]]) + dist(pb, slotPositions[result[a]]);
                     float gain = cur - swapped;
@@ -1137,6 +1802,62 @@ public class DivisionFormationNavigator {
             int k,
             int n,
             float spacing) {
+        return computeLocalFormationOffset(null, formation, k, n, spacing);
+    }
+
+    /**
+     * Symmetric angle fraction in [-1..+1] across {@code n} semicircle slots ordered from center outward
+     * (odd {@code n}: {@code 0, +u1, -u1, ...}; even {@code n}: {@code +u0, -u0, +u1, -u1, ...}) so both
+     * even- and odd-ship divisions form a balanced port/starboard crescent with zero heap allocations.
+     */
+    public static float computeSemicircleAngleFraction(int k, int n) {
+        if (n <= 1) return 0f;
+        int ck = Math.max(0, Math.min(n - 1, k));
+        if ((n & 1) == 1) {
+            if (ck == 0) return 0f;
+            int pair = (ck + 1) / 2;
+            int maxPair = (n - 1) / 2;
+            float sign = ((ck & 1) == 1) ? 1f : -1f;
+            return sign * (pair / (float) Math.max(1, maxPair));
+        } else {
+            int pair = ck / 2;
+            float sign = ((ck & 1) == 0) ? 1f : -1f;
+            return sign * ((2 * pair + 1) / (float) (n - 1));
+        }
+    }
+
+    /**
+     * Maximum half-span angle (radians) of a {@link DivisionFormation#REVERSE_SEMICIRCLE} enveloping arc for {@code n} ships.
+     */
+    public static double computeReverseSemicircleMaxAngleRad(int n) {
+        double deg = Math.min(82.0, 32.0 + 11.0 * Math.max(1, n - 1));
+        return Math.toRadians(deg);
+    }
+
+    /**
+     * Resolves the concave arc radius for {@link DivisionFormation#REVERSE_SEMICIRCLE}: when {@code div} is in
+     * {@link DivisionModel.DivisionZoneRegime#STRIKE_ENVELOP}, sizes the arc radius to {@code effectiveStrikeRange}
+     * so every constituent ship wraps on an exact circle of radius {@code strikeRange} around the target!
+     */
+    public static float computeReverseSemicircleArcRadius(DivisionState div, int n, float spacing) {
+        double maxAngle = computeReverseSemicircleMaxAngleRad(n);
+        float minChordRadius = (n <= 1)
+                ? spacing
+                : (float) ((spacing * 0.86f) / Math.max(0.22, 2.0 * Math.sin(maxAngle / Math.max(1, n - 1))));
+        if (div != null && div.activeZoneRegime == DivisionModel.DivisionZoneRegime.STRIKE_ENVELOP) {
+            float strikeR = BattlefieldFirepowerEvaluator.resolveEffectiveDivisionStrikeRange(
+                    null, div, div.targetEnemyDivision);
+            return Math.max(minChordRadius, strikeR);
+        }
+        return Math.max(spacing * 0.90f, minChordRadius);
+    }
+
+    public static float[] computeLocalFormationOffset(
+            DivisionState div,
+            DivisionFormation formation,
+            int k,
+            int n,
+            float spacing) {
         if (n <= 1) {
             return new float[]{0f, 0f};
         }
@@ -1146,8 +1867,22 @@ public class DivisionFormationNavigator {
 
         switch (f) {
             case LINE_ABREAST: {
-                // Pure lateral battle line perpendicular to the enemy; flagship in the center
-                return new float[]{sideSign * rank * spacing, 0f};
+                // Lateral battle line perpendicular to the enemy; flagship in the center.
+                // Spec 01 C2-INV-31: Once in live gun engagement with a designated focus target (n >= 3), apply subtle
+                // concave battery toe-in on outer wings (<= 220u) so flank battleships/cruisers bring main batteries
+                // simultaneously into range of designatedFocusShip while keeping flat parade lines during approach!
+                float lat = sideSign * rank * spacing;
+                float depth = 0f;
+                if (div != null && n >= 3 && rank >= 1 && div.designatedFocusShip != null
+                        && (div.inRangeFirepowerScore > 0f
+                                || div.firepowerInRangeUptime >= 0.08f
+                                || div.focusTargetKillPress > 0.05f)) {
+                    float effR = Math.max(550f, (div.avgEngageRange > 250f) ? div.avgEngageRange : div.standoffRange);
+                    float radTerm = effR - (float) Math.sqrt(Math.max(effR * effR * 0.36f, effR * effR - lat * lat));
+                    float cupScale = 0.55f + 0.35f * Math.max(0f, Math.min(1f, div.focusTargetKillPress));
+                    depth = Math.min(Math.min(220f, Math.abs(lat) * 0.28f), Math.max(0f, radTerm * cupScale));
+                }
+                return new float[]{lat, depth};
             }
             case LINE_AHEAD: {
                 // Single-file column: flagship at the van (k=0, depth=0), wingmen astern in its wake
@@ -1206,23 +1941,24 @@ public class DivisionFormationNavigator {
                 return new float[]{lat, depth};
             }
             case FORWARD_SEMICIRCLE: {
-                // Convex dome bowing toward the enemy: flagship at the forward crown (k=0, depth=0), wingmen curving back along +-70 deg arc
+                // Convex dome bowing toward the enemy: symmetric port/starboard arc curving back along +-70 deg
                 int maxRank = Math.max(1, (n + 1) / 2);
                 float radius = Math.max(spacing * 0.85f, maxRank * spacing * 0.82f);
                 double maxAngle = Math.toRadians(70.0);
-                double theta = (k == 0) ? 0.0 : (sideSign * (rank / (double) maxRank) * maxAngle);
+                double theta = computeSemicircleAngleFraction(k, n) * maxAngle;
                 float lat = (float) (Math.sin(theta) * radius);
                 float depth = (float) ((Math.cos(theta) - 1.0) * radius);
                 return new float[]{lat, depth};
             }
             case REVERSE_SEMICIRCLE: {
-                // Concave crescent opening toward the enemy: flagship at the rear-center base (k=0), wingmen curving forward on both wings
-                int maxRank = Math.max(1, (n + 1) / 2);
-                float radius = Math.max(spacing * 0.85f, maxRank * spacing * 0.82f);
-                double maxAngle = Math.toRadians(70.0);
-                double theta = (k == 0) ? 0.0 : (sideSign * (rank / (double) maxRank) * maxAngle);
+                // Concave crescent opening toward the enemy: rear-center base at (0,0) = stationPoint, with both horns
+                // curving forward along a true circle of radius R centered at (0, +R). When stationPoint sits at R = strikeRange
+                // from a heavy target, every constituent ship surrounds the target at exact radius R inside the Strike zone!
+                float radius = computeReverseSemicircleArcRadius(div, n, spacing);
+                double maxAngle = computeReverseSemicircleMaxAngleRad(n);
+                double theta = computeSemicircleAngleFraction(k, n) * maxAngle;
                 float lat = (float) (Math.sin(theta) * radius);
-                float depth = (float) (-Math.cos(theta) * radius * 0.55f);
+                float depth = (float) ((1.0 - Math.cos(theta)) * radius);
                 return new float[]{lat, depth};
             }
             case NONE:
@@ -1250,7 +1986,7 @@ public class DivisionFormationNavigator {
      */
     public static float computeProtectiveCircleCorePriority(ShipAPI s, DivisionState div) {
         if (s == null) return 0f;
-        float score = ShipCapabilityProfile.resolveShipFpStrength(s) * 2.0f;
+        float score = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s) * 2.0f;
         if (div != null && s == div.flagship) {
             score += 45f;
         }
@@ -1281,16 +2017,84 @@ public class DivisionFormationNavigator {
         return Math.max(floor, CombatPhysicsProfile.resolvePhysicalHullRadius(s));
     }
 
+    /**
+     * Resolves the active opposing {@link BattleGroupState} for {@code myGroup} / {@code div} from
+     * {@link BattlefieldFirepowerEvaluator} (preferring FoW-filtered OpposingView snapshots), guarding against
+     * stale references from unrelated unit tests by confirming active-group identity or {@code enemyDiv} membership.
+     */
+    private static BattleGroupState resolveOpposingGroupFor(
+            DivisionState div,
+            DivisionState enemyDiv,
+            BattleGroupState myGroup) {
+        int mySide = (myGroup != null) ? myGroup.side : (div != null ? div.side : 0);
+        BattleGroupState cand;
+        boolean matchesActiveGroup;
+        if (mySide == 0) {
+            cand = BattlefieldFirepowerEvaluator.resolveOpposingGroupForSide0(null);
+            matchesActiveGroup = (myGroup == null)
+                    || (myGroup == BattlefieldFirepowerEvaluator.activePlayerGroupRef)
+                    || (myGroup == BattlefieldFirepowerEvaluator.activeAlliedGroupRef);
+        } else {
+            cand = BattlefieldFirepowerEvaluator.resolveOpposingGroupForSide1(
+                    BattlefieldFirepowerEvaluator.activePlayerGroupRef,
+                    BattlefieldFirepowerEvaluator.activeAlliedGroupRef);
+            matchesActiveGroup = (myGroup == null)
+                    || (myGroup == BattlefieldFirepowerEvaluator.activeEnemyGroupRef);
+        }
+        if (cand == null) return null;
+        if (matchesActiveGroup) {
+            return cand;
+        }
+        if (enemyDiv != null && cand.divisions != null && cand.divisions.contains(enemyDiv)) {
+            return cand;
+        }
+        return null;
+    }
+
     public static void computeStandoffStation(
             CombatEngineAPI engine,
             DivisionState div,
             DivisionState enemyDiv,
             Vector2f outStation) {
+        computeStandoffStation(engine, div, enemyDiv, null, outStation);
+    }
+
+    public static void computeStandoffStation(
+            CombatEngineAPI engine,
+            DivisionState div,
+            DivisionState enemyDiv,
+            BattleGroupState myGroup,
+            Vector2f outStation) {
         if (enemyDiv == null) {
             outStation.set(div.centroid);
             return;
         }
-        Vector2f visEnemyPos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemyDiv);
+        Vector2f rawVisEnemyPos = OtcAI.getVisibleCentroidForSide(engine, div.side, enemyDiv);
+        Vector2f visEnemyPos = rawVisEnemyPos;
+        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
+        boolean enemyIsStation = BattlefieldFirepowerEvaluator.isStationBastionDivision(enemyDiv);
+        // Spec 01 C2-INV-31: Anchor direct-fire battleline standoff toward the division's designated focus warship
+        // (when alive, visible, in enemyDiv, and not a distant detached outlier) so the entire battle line centers its
+        // firing envelope on the concentrated-fire target rather than floating out of range on a 4+ ship centroid!
+        if (div != null && !enemyIsStation && !div.archetype.isCarrierArchetype()
+                && div.designatedFocusShip != null
+                && div.designatedFocusShip.isAlive()
+                && !div.designatedFocusShip.isHulk()
+                && div.designatedFocusShip.getLocation() != null
+                && enemyDiv.members != null
+                && enemyDiv.members.contains(div.designatedFocusShip)
+                && OtcAI.isShipVisibleToSide(engine, div.side, div.designatedFocusShip)) {
+            Vector2f fLoc = div.designatedFocusShip.getLocation();
+            float fdx = fLoc.x - rawVisEnemyPos.x;
+            float fdy = fLoc.y - rawVisEnemyPos.y;
+            float maxFocusShift = Math.max(850f * wScale, enemyDiv.spreadRadius * 1.15f);
+            if (fdx * fdx + fdy * fdy <= maxFocusShift * maxFocusShift) {
+                float focusBlend = 0.62f + 0.18f * Math.max(0f, Math.min(1f, div.focusTargetKillPress));
+                visEnemyPos = new Vector2f(
+                        rawVisEnemyPos.x + fdx * focusBlend,
+                        rawVisEnemyPos.y + fdy * focusBlend);
+            }
+        }
         float dx = div.centroid.x - visEnemyPos.x;
         float dy = div.centroid.y - visEnemyPos.y;
         float len = (float) Math.sqrt(dx * dx + dy * dy);
@@ -1299,8 +2103,6 @@ public class DivisionFormationNavigator {
         if (div != null && div.archetype != null && div.archetype.isCarrierArchetype() && !div.hasExplicitCustomStandoff) {
             standoff = Math.min(standoff, OtcAI.resolveCarrierEffectiveStrikeEnvelope(engine, div));
         }
-        boolean enemyIsStation = BattlefieldFirepowerEvaluator.isStationBastionDivision(enemyDiv);
-        float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         if (!div.archetype.isCarrierArchetype() && div.avgEngageRange > 250f) {
             if (enemyIsStation) {
                 // Against a stationary orbital station (which never closes onto our line), clamp non-carrier gun
@@ -1336,9 +2138,63 @@ public class DivisionFormationNavigator {
             // Kite near the outer edge of our own gun envelope (never outside our own weapons!)
             standoff = Math.max(standoff, Math.min(1080f * wScale, div.avgEngageRange * 0.92f));
         } else if (lineStation == LineStation.REAR && !enemyIsStation) {
-            standoff = standoff * 1.12f;
+            standoff = standoff * 1.14f;
+            if (!div.archetype.isCarrierArchetype() && div.avgEngageRange > 300f) {
+                standoff = Math.min(standoff, div.avgEngageRange * 0.96f);
+            }
+        } else if (lineStation == LineStation.VAN
+                && !enemyIsStation
+                && !div.archetype.isCarrierArchetype()
+                && div != (myGroup != null ? myGroup.mainEffortDivision : null)
+                && div.avgFluxLevel < 0.50f) {
+            standoff = Math.max(460f, standoff * 0.92f);
         }
-        // Account for the forward hull projection of a multi-ship enemy division's front rank (or a multi-module
+        // Stepped-Formation Gun-Range Depth Compensation:
+        // In FORWARD_WEDGE, ECHELON_LEFT/RIGHT, and FORWARD_SEMICIRCLE, slot 0 sits at depth=0 (stationPoint) while
+        // wingmen step back to negative depth (-150u..-500u). Pull the apex anchor inward by 55% of the active front
+        // rank's mean rear setback (bounded by maxLeadHullClearance below!) so stepped-back wingmen reach gun range.
+        if (!div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP
+                && !outmatchedOrFragile
+                && !enemyIsStation
+                && div.avgEngageRange > 300f) {
+            int activeFrontN = (div.inDoubleLineRelief && div.engagementZoneShipCount >= 1)
+                    ? div.engagementZoneShipCount
+                    : div.getAliveMembers().size();
+            DivisionFormation actFm = (div.activeFormation != null) ? div.activeFormation : div.doctrinalFormation;
+            if (activeFrontN >= 2 && actFm != null) {
+                float effSp = Math.max(180f, div.stationSpacing);
+                float meanBackDepth = 0f;
+                if (actFm == DivisionFormation.FORWARD_WEDGE) {
+                    meanBackDepth = ((activeFrontN) / 4.0f) * effSp * 0.68f;
+                } else if (actFm == DivisionFormation.ECHELON_LEFT || actFm == DivisionFormation.ECHELON_RIGHT) {
+                    meanBackDepth = ((activeFrontN - 1) * 0.5f) * (effSp * 0.72f * 0.82f);
+                } else if (actFm == DivisionFormation.FORWARD_SEMICIRCLE && activeFrontN >= 3) {
+                    meanBackDepth = effSp * 0.34f;
+                }
+                if (meanBackDepth > 30f) {
+                    float depthPull = Math.min(250f * wScale, meanBackDepth * 0.55f);
+                    float gunFloor = Math.max(460f, div.avgEngageRange * 0.66f);
+                    if (standoff > gunFloor) {
+                        standoff = Math.max(gunFloor, standoff - depthPull);
+                    }
+                }
+            }
+        }
+        // Spec 01 C2-INV-31: Decisive Concentrated-Fire Kill-Press — when the focused enemy warship's flux/armor is
+        // buckling and our line holds flux advantage, step standoff inward by up to 18% (bounded below by physical
+        // hull-collision and dying-capital reactor death-blast clearance!) so it cannot reverse 60u out of gun range.
+        if (!div.archetype.isCarrierArchetype()
+                && div.archetype != DivisionArchetype.SERVICE_GROUP
+                && !outmatchedOrFragile
+                && !enemyIsStation
+                && div.focusTargetKillPress > 0.05f) {
+            float kp = Math.max(0f, Math.min(1f, div.focusTargetKillPress));
+            float pressFactor = 1.0f - 0.18f * kp;
+            float gunFloor = Math.max(460f * wScale,
+                    ((div.avgEngageRange > 250f) ? div.avgEngageRange : standoff) * 0.72f);
+            standoff = Math.max(gunFloor, standoff * pressFactor);
+        }
         // station's outer ring) ahead of visEnemyPos, AND enforce a strict edge-to-edge minimum center-to-center
         // clearance against EVERY enemy division (including 1-ship Capitals!) so low manual/SO standoff values
         // never place stationPoint inside an enemy Capital's collision radius or reactor death-blast!
@@ -1412,14 +2268,78 @@ public class DivisionFormationNavigator {
                 }
             }
             if (maxEnemyFrontProj > 160f) {
-                float frontBuffer = Math.min(340f, (maxEnemyFrontProj - 160f) * (enemyIsStation ? 0.72f : 0.58f));
+                float pressDamp = (div != null && !enemyIsStation)
+                        ? (1.0f - 0.75f * Math.max(0f, Math.min(1f, div.focusTargetKillPress)))
+                        : 1.0f;
+                float frontBuffer = Math.min(340f, (maxEnemyFrontProj - 160f) * (enemyIsStation ? 0.72f : 0.58f)) * pressDamp;
                 standoff += frontBuffer;
             }
         }
         if (len > 1f) {
+            float rayUx = dx / len;
+            float rayUy = dy / len;
+            // Multi-division concave frontage deconfliction: when >= 2 in-theater friendly surface divisions share
+            // this enemy target in frontal standoff AND their natural approach bearings form a narrow V-cone
+            // (< minSepDeg apart), push adjacent rays apart just enough to prevent standoff pileups while preserving
+            // natural bearings when divisions are already spread wider (and never perturbing engaged lines for
+            // distant out-of-theater strays).
+            if (myGroup != null
+                    && !div.archetype.isCarrierArchetype()
+                    && div.archetype != DivisionArchetype.SERVICE_GROUP
+                    && !enemyEscapingInPursuit
+                    && len <= standoff * 2.35f + 900f
+                    && (div.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE
+                            || div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX)) {
+                float myDeg = CombatPhysicsProfile.fastAtan2Deg(rayUy, rayUx);
+                float iScale = Math.max(1.0f, CombatPhysicsProfile.getGlobalDivisionIntervalMult());
+                float arcStepUnits = Math.max(680f * iScale, div.divisionInterval * 0.80f);
+                float minSepDeg = Math.min(22f, (float) Math.toDegrees(Math.atan2(arcStepUnits, Math.max(680f, standoff))));
+                float maxTheaterDist = standoff * 2.35f + 900f;
+                float angularPushDeg = 0f;
+                for (int i = 0, n = myGroup.divisions.size(); i < n; i++) {
+                    DivisionState peer = myGroup.divisions.get(i);
+                    if (peer == null || peer == div || !peer.isCombatEffective() || peer.centroid == null) continue;
+                    if (peer.archetype != null && (peer.archetype.isCarrierArchetype()
+                            || peer.archetype == DivisionArchetype.SERVICE_GROUP)) continue;
+                    if (peer.targetEnemyDivision != enemyDiv
+                            || (peer.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE
+                                    && peer.currentIntent != DivisionIntentType.FORM_LINE_AND_FIX)) {
+                        continue;
+                    }
+                    float pdx = peer.centroid.x - visEnemyPos.x;
+                    float pdy = peer.centroid.y - visEnemyPos.y;
+                    float plen = (float) Math.sqrt(pdx * pdx + pdy * pdy);
+                    if (plen < 1f || plen > maxTheaterDist) continue;
+                    float peerDeg = CombatPhysicsProfile.fastAtan2Deg(pdy / plen, pdx / plen);
+                    float diffDeg = myDeg - peerDeg;
+                    while (diffDeg > 180f) diffDeg -= 360f;
+                    while (diffDeg < -180f) diffDeg += 360f;
+                    float absDiff = Math.abs(diffDeg);
+                    if (absDiff < minSepDeg) {
+                        float sign;
+                        if (absDiff > 0.5f) {
+                            sign = (diffDeg >= 0f) ? 1f : -1f;
+                        } else {
+                            sign = (div.divisionNumber >= peer.divisionNumber) ? 1f : -1f;
+                        }
+                        boolean iAmAnchor = (div == myGroup.mainEffortDivision
+                                || div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX);
+                        boolean peerIsAnchor = (peer == myGroup.mainEffortDivision
+                                || peer.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX);
+                        float share = (iAmAnchor && !peerIsAnchor) ? 0.20f : ((!iAmAnchor && peerIsAnchor) ? 0.80f : 0.50f);
+                        angularPushDeg += sign * (minSepDeg - absDiff) * share;
+                    }
+                }
+                if (Math.abs(angularPushDeg) > 0.25f) {
+                    angularPushDeg = Math.max(-20f, Math.min(20f, angularPushDeg));
+                    float fanDeg = myDeg + angularPushDeg;
+                    rayUx = CombatPhysicsProfile.fastCosDeg(fanDeg);
+                    rayUy = CombatPhysicsProfile.fastSinDeg(fanDeg);
+                }
+            }
             outStation.set(
-                    visEnemyPos.x + (dx / len) * standoff,
-                    visEnemyPos.y + (dy / len) * standoff);
+                    visEnemyPos.x + rayUx * standoff,
+                    visEnemyPos.y + rayUy * standoff);
             if (!div.archetype.isCarrierArchetype()
                     && !outmatchedOrFragile
                     && (enemyDiv.isUnableDivision || enemyDiv.retreatingFraction >= 0.35f || enemyEscapingInPursuit)) {
@@ -1433,16 +2353,76 @@ public class DivisionFormationNavigator {
             float backY = (div.side == 0) ? -standoff : standoff;
             outStation.set(visEnemyPos.x, visEnemyPos.y + backY);
         }
-        // Slide standoff station out of L/U crossfire overlaps only when actually inside a crossfire cordon
-        // (calling optimizeStationAlongArc on every tick during normal approach recursively rotates outStation
-        // 36 degrees per tick around visEnemyPos and makes divisions and carriers spiral into the enemy!).
-        if (!div.archetype.isCarrierArchetype() && div.crossfireCordonIndex >= 0.28f) {
-            if (div.useConvergence) {
-                BattlefieldFirepowerEvaluator.optimizeConvergenceStation(
-                        engine, div, enemyDiv, null, null, visEnemyPos, outStation, 28f, outStation);
-            } else {
-                BattlefieldFirepowerEvaluator.optimizeStationAlongArc(
-                        engine, div, enemyDiv, visEnemyPos, outStation, 24f, 5, outStation);
+        // Concave Salient & Projected Crossfire Pocket Guard:
+        // Evaluate TSFC crossfire & counter-attack horizon AT the projected `outStation` BEFORE marching into it
+        // (not only after `div.centroid` is already trapped inside a U-pocket!). When `enemyDiv` falls back behind
+        // flanking enemy divisions into an L/U salient and the division commander's personality + TSFC horizon
+        // rejects pocket entry, pull `outStation` back along `rayU` onto the outer lip of the salient.
+        if (!div.archetype.isCarrierArchetype() && engine != null) {
+            DivisionMissionType activeM = DivisionCommanderAI.resolveActiveMission(div, now);
+            boolean standoffMission = activeM == DivisionMissionType.STANDOFF_ENGAGEMENT
+                    || activeM == DivisionMissionType.SCOUTING
+                    || div.localForceRatio < 0.95f;
+            float effBias = BattlefieldFirepowerEvaluator.resolveEffectivePursuitAggression(div.flagship, div, standoffMission);
+            float maxStationCordon = (effBias <= 0.82f) ? 0.28f : (effBias <= 1.12f ? 0.34f : (effBias <= 1.40f ? 0.44f : 0.62f));
+            float shieldArc = BattlefieldFirepowerEvaluator.computeDivisionAvgShieldArc(div);
+            BattlefieldFirepowerEvaluator.PointFirepowerEval stEval =
+                    BattlefieldFirepowerEvaluator.evaluatePoint(engine, div.side, outStation, shieldArc);
+
+            BattleGroupState opposingGroup = resolveOpposingGroupFor(div, enemyDiv, myGroup);
+            boolean salientPocketRejected = false;
+            if (effBias <= 1.40f && len > 1f) {
+                boolean fullAssaultOrMopUp = OtcAI.isFullAssaultActive(engine, myGroup)
+                        || div.isEliminateEnemyOrder()
+                        || (myGroup != null && OtcAI.isEndgameMopUpActive(engine, myGroup, opposingGroup, now));
+                if (!fullAssaultOrMopUp) {
+                    float pocketDepth = BattlefieldFirepowerEvaluator.computeEnemyScreeningPocketDepth(
+                            engine, div.side, div.centroid, visEnemyPos, null, enemyDiv);
+                    float maxPocket = (effBias <= 0.82f ? 180f : (effBias <= 1.12f ? (standoffMission ? 240f : 340f) : 480f)) * wScale;
+                    int nAlive = Math.max(1, div.getAliveMembers().size());
+                    float divBuf = Math.max(600f, (div.totalEffectiveHp / nAlive) * (effBias <= 1.12f ? 0.42f : 0.58f));
+                    float tEsc = (Math.max(40f, div.avgMaxSpeed) / 18f) + (standoffMission ? 5.0f : 3.8f);
+                    float minHMult = (effBias <= 0.82f) ? 2.60f : (effBias <= 1.12f ? (standoffMission ? 2.00f : 1.65f) : 1.25f);
+                    float tCounter = divBuf / Math.max(1f, stEval.effectiveDanger);
+
+                    salientPocketRejected = (stEval.cordonIndex >= maxStationCordon
+                                    && stEval.effectiveDanger >= 35f
+                                    && (tCounter < minHMult * tEsc || div.localForceRatio < 1.35f))
+                            || (pocketDepth > maxPocket
+                                    && (div.localForceRatio < 1.35f || stEval.cordonIndex >= 0.28f));
+                }
+            }
+
+            if (salientPocketRejected && len > 1f) {
+                float pUx = dx / len;
+                float pUy = dy / len;
+                float step = 300f * wScale;
+                float bestX = outStation.x;
+                float bestY = outStation.y;
+                for (int s = 1; s <= 4; s++) {
+                    float candX = outStation.x + pUx * (step * s);
+                    float candY = outStation.y + pUy * (step * s);
+                    Vector2f candPt = new Vector2f(candX, candY);
+                    BattlefieldFirepowerEvaluator.PointFirepowerEval cEval =
+                            BattlefieldFirepowerEvaluator.evaluatePoint(engine, div.side, candPt, shieldArc);
+                    bestX = candX;
+                    bestY = candY;
+                    if (cEval.cordonIndex < maxStationCordon && cEval.effectiveDanger < stEval.effectiveDanger * 0.62f) {
+                        break;
+                    }
+                }
+                outStation.set(bestX, bestY);
+                stEval = BattlefieldFirepowerEvaluator.evaluatePoint(engine, div.side, outStation, shieldArc);
+            }
+
+            if (div.crossfireCordonIndex >= 0.28f || (salientPocketRejected && stEval.cordonIndex >= maxStationCordon)) {
+                if (div.useConvergence) {
+                    BattlefieldFirepowerEvaluator.optimizeConvergenceStation(
+                            engine, div, enemyDiv, myGroup, opposingGroup, visEnemyPos, outStation, 28f, outStation);
+                } else {
+                    BattlefieldFirepowerEvaluator.optimizeStationAlongArc(
+                            engine, div, enemyDiv, visEnemyPos, outStation, 24f, 5, outStation);
+                }
             }
         }
     }
@@ -1496,14 +2476,74 @@ public class DivisionFormationNavigator {
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float standoff = (screenDiv != null) ? Math.max(550f, screenDiv.standoffRange) : 750f;
 
-        // Zero-Bearing-Rate Aegis Picket: if ONLY ONE division is screening protectedDiv, center it directly on the
-        // threat line-of-bearing (`lateralOffset = 0`) so 4x-speed missiles and fast bombers fly straight down the
-        // throats of its forward PD arcs (~0 deg/s crossing angular rate) instead of streaking past a side-parked screen!
+        // Zero-Bearing-Rate Aegis Picket vs Shoulder-Clear Surface Screen (Spec 01 C2-INV-24):
+        //  - For CARRIER protectedDivs or scaled high-speed missile physics (wScale > 1.45, e.g. Better Combat 4x missiles),
+        //    center a lone screen directly on the threat line-of-bearing (`lateralOffset = 0`) so missiles/bombers fly
+        //    down forward PD throats (~0 deg/s crossing angular rate).
+        //  - For engaged direct-fire SURFACE protectedDivs at vanilla/near-vanilla weapon scales (wScale <= 1.45), slide
+        //    the screen laterally onto the protected division's firing-corridor shoulder once guns bear or friendly LOF
+        //    occlusion registers, so screening frigates never park across friendly cruiser/capital main batteries!
+        boolean protectedIsCarrier = protectedDiv.archetype != null && protectedDiv.archetype.isCarrierArchetype();
         boolean multipleScreensOnSameAnchor = ShipCaptainAI.hasSiblingScreenOnSameAnchor(screenDiv, protectedDiv, side);
-        float flankSign = (screenDiv != null && screenDiv.divisionNumber % 2 == 0) ? -1f : 1f;
-        float lateralOffset = (multipleScreensOnSameAnchor && screenDiv != null)
-                ? Math.max(320f, screenDiv.stationSpacing * 0.75f) * flankSign
-                : 0f;
+        boolean surfaceGunsShadowedByScreen = !protectedIsCarrier
+                && wScale <= 1.45f
+                && protectedDiv.friendlyLofOccludedFraction >= 0.24f
+                && protectedDiv.inRangeFirepowerScore > 0.5f;
+        float flankSign;
+        if (surfaceGunsShadowedByScreen && Math.abs(protectedDiv.friendlyLofUnmaskSign) > 0.5f) {
+            // Unmask in the opposite lateral direction of the protected gun line's unmask sign so screen & gun line part cleanly
+            flankSign = -protectedDiv.friendlyLofUnmaskSign;
+        } else {
+            flankSign = (screenDiv != null && screenDiv.consentedWingSide != 0)
+                    ? (float) screenDiv.consentedWingSide
+                    : ((screenDiv != null && screenDiv.divisionNumber % 2 == 0) ? -1f : 1f);
+        }
+        float lateralOffset;
+        if (surfaceGunsShadowedByScreen) {
+            lateralOffset = Math.min(360f, Math.max(220f, protectedDiv.spreadRadius * 0.42f)) * flankSign;
+        } else if (multipleScreensOnSameAnchor && screenDiv != null) {
+            lateralOffset = Math.max(320f, screenDiv.stationSpacing * 0.75f) * flankSign;
+        } else {
+            lateralOffset = 0f;
+        }
+
+        // Anti-Blink Rear-Guard & Adrift Sister Rescue Screen (Spec 01 C2-INV-17):
+        // When protectedDiv suffers an adrift member or unshielded-stern blink infiltration, interpose the escort
+        // screen directly between the endangered member and the close-in stern assassin / primary threat rather than
+        // parking 600u ahead of the division centroid while blinkers strip exposed engines in the wake!
+        ShipAPI crisisAnchor = (protectedDiv.hasAdriftMember
+                && protectedDiv.adriftMember != null
+                && protectedDiv.adriftMember.isAlive()
+                && !protectedDiv.adriftMember.isHulk())
+                ? protectedDiv.adriftMember
+                : ((protectedDiv.hasRearBlinkOrFlankInfiltration
+                && protectedDiv.rearThreatProtectedMember != null
+                && protectedDiv.rearThreatProtectedMember.isAlive()
+                && !protectedDiv.rearThreatProtectedMember.isHulk())
+                ? protectedDiv.rearThreatProtectedMember
+                : null);
+        if (crisisAnchor != null && crisisAnchor.getLocation() != null) {
+            Vector2f aLoc = crisisAnchor.getLocation();
+            Vector2f threatPt = (protectedDiv.rearInfiltratorEnemyShip != null
+                    && protectedDiv.rearInfiltratorEnemyShip.isAlive()
+                    && !protectedDiv.rearInfiltratorEnemyShip.isHulk()
+                    && protectedDiv.rearInfiltratorEnemyShip.getLocation() != null)
+                    ? protectedDiv.rearInfiltratorEnemyShip.getLocation()
+                    : (enemyDiv != null ? OtcAI.getVisibleCentroidForSide(engine, side, enemyDiv) : null);
+            if (threatPt != null) {
+                float cdx = threatPt.x - aLoc.x;
+                float cdy = threatPt.y - aLoc.y;
+                float clen = (float) Math.sqrt(cdx * cdx + cdy * cdy);
+                if (clen > 1f) {
+                    float coverLead = Math.min(Math.max(220f, clen * 0.45f), 420f * Math.min(1.6f, wScale));
+                    outStation.set(
+                            aLoc.x + (cdx / clen) * coverLead,
+                            aLoc.y + (cdy / clen) * coverLead);
+                    clampToMapBounds(engine, outStation, 480f);
+                    return;
+                }
+            }
+        }
 
         if (enemyDiv != null) {
             Vector2f visEnemyPos = OtcAI.getVisibleCentroidForSide(engine, side, enemyDiv);
@@ -1548,17 +2588,36 @@ public class DivisionFormationNavigator {
                 || enemyDiv.combatThreatWeight <= 0.62f
                 || enemyIsLightOrFlanking;
         float wScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
-        float flankRadius = targetCorneredOrWeak
-                ? Math.max(540f, Math.min(840f * wScale, weaponRange * 0.78f))
-                : Math.max(1250f * wScale, flankerDiv.standoffRange + enemyDiv.spreadRadius * 0.55f + flankerDiv.stationSpacing * 0.65f);
+        float enemyEdgePad = Math.min(420f * wScale, Math.max(0f, enemyDiv.spreadRadius * 0.45f));
+        float divSpacingPad = Math.min(240f * wScale, Math.max(0f, flankerDiv.stationSpacing * 0.40f));
+        float baseOuterFloor = Math.min(1050f * wScale, Math.max(380f * wScale, weaponRange * 0.96f));
+        float baseFlankRadius = targetCorneredOrWeak
+                ? Math.max(Math.min(540f, weaponRange * 0.76f), Math.min(840f * wScale, weaponRange * 0.78f))
+                : Math.max(baseOuterFloor, Math.min(
+                        flankerDiv.standoffRange + enemyEdgePad + divSpacingPad,
+                        Math.max(Math.min(1250f * wScale, weaponRange * 1.05f), weaponRange * 1.15f + enemyEdgePad)));
+        // Spec 01 C2-INV-19 & C2-INV-32: Whole-Division Flank Ring Contraction — if fewer than 65-80% of able division
+        // warships have guns bearing (unengagedFlankDwellSec > 2.0s), progressively contract the flank ring inward to
+        // deep main-battery reach so 75-100% of the division engages simultaneously instead of 1 inner ship poking!
+        float contractFrac = (flankerDiv.unengagedFlankDwellSec > 2.0f)
+                ? Math.min(1.0f, (flankerDiv.unengagedFlankDwellSec - 2.0f) / 4.2f)
+                : 0f;
+        float innerGunBand = Math.max(290f * wScale,
+                Math.min(weaponRange * 0.76f, (flankerDiv.standoffRange > 220f ? flankerDiv.standoffRange * 0.82f : weaponRange * 0.76f)));
+        float contractedGunRadius = innerGunBand + Math.min(weaponRange * 0.10f, enemyEdgePad * 0.22f);
+        float flankRadius = baseFlankRadius * (1.0f - contractFrac) + Math.min(baseFlankRadius, contractedGunRadius) * contractFrac;
         float mapClampMargin = (enemyDiv.edgeProximityPinch >= 0.22f) ? 360f : 650f;
 
         // Pincer: an OTC-assigned flank side is measured on the battlegroup's attack axis (fleet centre -> target),
         // so two flankers on opposite sides really do envelop the target from left and right.
         float assignedSide = DivisionCommanderAI.assignedFlankSide(flankerDiv, enemyDiv, myGroup);
         if (flankerDiv.pursuitSpawnZone != 0) {
-            assignedSide = flankerDiv.pursuitSpawnZone;
+            // Spec 01 C2-INV-33: pursuitSpawnZone < 0 is West (Port), > 0 is East (Starboard).
+            // With pursuit attack axis fwd = (0, +1), perp = (-fwdY, fwdX) = (-1, 0), so +1 maps to West (-X)
+            // and -1 maps to East (+X). Negate pursuitSpawnZone so West/East flankers stay on their own wing.
+            assignedSide = -flankerDiv.pursuitSpawnZone;
         }
+        BattleGroupState opposingGroup = resolveOpposingGroupFor(flankerDiv, enemyDiv, myGroup);
         if (assignedSide != 0f && myGroup != null) {
             float ax = visEnemyPos.x - myGroup.fleetCentroid.x;
             float ay = visEnemyPos.y - myGroup.fleetCentroid.y;
@@ -1567,7 +2626,7 @@ public class DivisionFormationNavigator {
                 ay = 1f;
             }
             float aLen = (float) Math.sqrt(ax * ax + ay * ay);
-            if (aLen > 1f) {
+            if (aLen > 0.01f) {
                 float fwdX = ax / aLen;
                 float fwdY = ay / aLen;
                 float perpX = -fwdY;
@@ -1580,7 +2639,7 @@ public class DivisionFormationNavigator {
                 float forwardDot = (relLen > 1f) ? ((relX * fwdX + relY * fwdY) / relLen) : -1f;
                 // Smoothly ramp lateral/depth flank offsets across forwardDot in [-0.35, +0.05] to prevent ~1,100u step jumps!
                 float frontBlend = Math.max(0f, Math.min(1f, (-0.05f - forwardDot) / 0.30f));
-                float lateralMult = targetCorneredOrWeak ? 1.0f : (1.0f + 0.28f * frontBlend);
+                float lateralMult = targetCorneredOrWeak ? 1.0f : (1.0f + 0.18f * frontBlend * (1.0f - contractFrac));
                 float depthMult = 0.32f - 0.17f * frontBlend;
                 int echIdx = (flankerDiv.otcOrder != null
                         && flankerDiv.otcOrder.type == DivisionModel.OtcOrderType.FLANK
@@ -1590,43 +2649,80 @@ public class DivisionFormationNavigator {
                 float baseLatVec = flankRadius * lateralMult * assignedSide;
                 float baseDepthVec = flankRadius * depthMult;
                 if (echIdx > 0) {
-                    // Stagger 2nd+ flankers on the same wing along an echeloned crescent (+22 deg arc step + outer radial step)
-                    // so multiple flanking divisions envelop abreast instead of colliding on the identical stationPoint!
-                    float fanDeg = echIdx * 22.0f * assignedSide;
+                    // Stagger 2nd+ flankers on the same wing primarily in ANGLE (+24 deg arc step) with only a light
+                    // radial step (+6% per echelon, never inflating beyond weapon-reach ceiling into 4,000u dead space!).
+                    // The radial step collapses as contractFrac rises so outer flankers keep guns bearing, but (Spec 01
+                    // C2-INV-35) the angular fan never shrinks below one division's lateral separation at the flank
+                    // radius, so contracting same-wing flankers extend the line instead of collapsing onto one bearing.
+                    float echKeep = 1.0f - contractFrac;
+                    float minLateralSep = Math.max(420f * wScale,
+                            flankerDiv.spreadRadius * 1.10f + flankerDiv.stationSpacing * 0.50f);
+                    float minFanStepDeg = Math.min(24.0f, (float) Math.toDegrees(minLateralSep / Math.max(300f, flankRadius)));
+                    float fanDeg = echIdx * Math.max(24.0f * echKeep, minFanStepDeg) * assignedSide;
                     float cosF = CombatPhysicsProfile.fastCosDeg(fanDeg);
                     float sinF = CombatPhysicsProfile.fastSinDeg(fanDeg);
-                    float radScale = 1.0f + echIdx * 0.16f;
+                    float radScale = 1.0f + echIdx * 0.06f * echKeep;
                     float rotDepth = (baseDepthVec * cosF - baseLatVec * sinF) * radScale;
                     float rotLat = (baseDepthVec * sinF + baseLatVec * cosF) * radScale;
                     baseDepthVec = rotDepth;
                     baseLatVec = rotLat;
                 }
+                // Hard post-echelon radius ceiling: never banish outer flankers 2x-3x past weapon range (e.g. 4,000u around stations)
+                float maxAllowedFlankR = targetCorneredOrWeak
+                        ? Math.max(680f, weaponRange * 0.95f)
+                        : Math.max(1350f * wScale, weaponRange * (1.28f - 0.36f * contractFrac) + enemyEdgePad);
+                float effR = (float) Math.sqrt(baseLatVec * baseLatVec + baseDepthVec * baseDepthVec);
+                if (effR > maxAllowedFlankR && effR > 1f) {
+                    float clampS = maxAllowedFlankR / effR;
+                    baseLatVec *= clampS;
+                    baseDepthVec *= clampS;
+                }
                 outStation.set(
                         visEnemyPos.x + perpX * baseLatVec + fwdX * baseDepthVec,
                         visEnemyPos.y + perpY * baseLatVec + fwdY * baseDepthVec);
+                // Spec 01 C2-INV-19: Warp toward active TSFC Seam Battle Zone lobe peak as contractFrac rises
+                if (contractFrac > 0.01f) {
+                    DivisionModel.OtcBattleZoneType seamType = (assignedSide > 0f)
+                            ? DivisionModel.OtcBattleZoneType.PORT_WING_SECTOR
+                            : DivisionModel.OtcBattleZoneType.STARBOARD_WING_SECTOR;
+                    DivisionModel.OtcBattleZone seamZone = myGroup.battleZones[seamType.ordinal()];
+                    if (seamZone != null && seamZone.active && seamZone.peakIntensity >= 0.24f) {
+                        float dSeamToEnemy = DivisionCommanderAI.distance(seamZone.peakPoint, visEnemyPos);
+                        if (dSeamToEnemy >= 320f && dSeamToEnemy <= weaponRange * 1.18f) {
+                            float seamBlend = 0.35f * contractFrac;
+                            outStation.set(
+                                    outStation.x * (1f - seamBlend) + seamZone.peakPoint.x * seamBlend,
+                                    outStation.y * (1f - seamBlend) + seamZone.peakPoint.y * seamBlend);
+                        }
+                    }
+                }
                 // If this flank station lands inside the enemy's active North/South-Center Reinforcement Gate, pull its
-                // depth back onto the friendly-side beam (or flip flank side if the opposite flank is clear of the gate)!
-                if (myGroup != null && BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) >= 0.25f) {
+                // depth onto the friendly-side gun-range shoulder (<= 0.86x weaponRange) instead of backing into dead space!
+                if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) >= 0.20f) {
+                    float safeGunShoulder = Math.min(flankRadius, Math.max(520f, weaponRange * 0.86f));
                     Vector2f oppSample = new Vector2f(
-                            visEnemyPos.x - perpX * flankRadius * lateralMult * assignedSide - fwdX * flankRadius * 0.20f,
-                            visEnemyPos.y - perpY * flankRadius * lateralMult * assignedSide - fwdY * flankRadius * 0.20f);
+                            visEnemyPos.x - perpX * safeGunShoulder * 0.88f * assignedSide - fwdX * safeGunShoulder * 0.32f,
+                            visEnemyPos.y - perpY * safeGunShoulder * 0.88f * assignedSide - fwdY * safeGunShoulder * 0.32f);
                     if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, oppSample) < 0.16f) {
                         outStation.set(oppSample);
                     } else {
                         outStation.set(
-                                visEnemyPos.x + perpX * flankRadius * lateralMult * assignedSide - fwdX * flankRadius * 0.35f,
-                                visEnemyPos.y + perpY * flankRadius * lateralMult * assignedSide - fwdY * flankRadius * 0.35f);
+                                visEnemyPos.x + perpX * safeGunShoulder * 0.78f * assignedSide - fwdX * safeGunShoulder * 0.42f,
+                                visEnemyPos.y + perpY * safeGunShoulder * 0.78f * assignedSide - fwdY * safeGunShoulder * 0.42f);
                     }
                 }
                 if (!enemyIsLightOrFlanking) {
                     if (flankerDiv.useConvergence) {
                         BattlefieldFirepowerEvaluator.optimizeConvergenceStation(
-                                engine, flankerDiv, enemyDiv, myGroup, null, visEnemyPos, outStation, 52f, outStation);
+                                engine, flankerDiv, enemyDiv, myGroup, opposingGroup, visEnemyPos, outStation, 52f, outStation);
                     } else {
                         BattlefieldFirepowerEvaluator.optimizeStationAlongArc(
                                 engine, flankerDiv, enemyDiv, visEnemyPos, outStation, 48f, 7, outStation);
                     }
                 }
+                // Spec 01 C2-INV-27/28: Apply spawn-throat guard AFTER arc/convergence optimization so nothing pushes
+                // flank stations back beneath incoming enemy spawn waves while reserves remain (>= 3 ships or hazard >= 0.25).
+                clampFlankStationOutsideEnemySpawnThroat(myGroup, outStation);
                 clampToMapBounds(engine, outStation, mapClampMargin);
                 return;
             }
@@ -1657,7 +2753,7 @@ public class DivisionFormationNavigator {
         float posGate = BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, posSample);
         float negGate = BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, negSample);
         if ((posClearance < 950f && negClearance > posClearance + 400f)
-                || (posGate >= 0.25f && posGate > negGate + 0.14f)) {
+                || (posGate >= 0.14f && posGate > negGate + 0.10f)) {
             sideSign = -sideSign;
         }
         outStation.set(
@@ -1666,13 +2762,37 @@ public class DivisionFormationNavigator {
         if (!enemyIsLightOrFlanking) {
             if (flankerDiv.useConvergence) {
                 BattlefieldFirepowerEvaluator.optimizeConvergenceStation(
-                        engine, flankerDiv, enemyDiv, myGroup, null, visEnemyPos, outStation, 60f, outStation);
+                        engine, flankerDiv, enemyDiv, myGroup, opposingGroup, visEnemyPos, outStation, 60f, outStation);
             } else {
                 BattlefieldFirepowerEvaluator.optimizeStationAlongArc(
                         engine, flankerDiv, enemyDiv, visEnemyPos, outStation, 55f, 7, outStation);
             }
         }
+        clampFlankStationOutsideEnemySpawnThroat(myGroup, outStation);
         clampToMapBounds(engine, outStation, mapClampMargin);
+    }
+
+    /**
+     * Spec 01 C2-INV-27/28: While enemy reinforcements still hold undeployed reserves (>= 3 ships or hazard >= 0.25),
+     * hold flank and strike stations on the friendly side of the enemy spawn-chute throat instead of camping directly
+     * beneath incoming spawn waves. Invoked AFTER arc/convergence optimization so nothing pushes the station back in.
+     */
+    public static void clampFlankStationOutsideEnemySpawnThroat(BattleGroupState myGroup, Vector2f outStation) {
+        if (myGroup == null || outStation == null) return;
+        if (myGroup.enemyReinforcementHazard < 0.14f) return;
+        if (myGroup.enemyUndeployedReserveCount < 3 && myGroup.enemyReinforcementHazard < 0.25f) return;
+        float minDanger = (myGroup.enemyUndeployedReserveCount >= 3) ? 0.06f : 0.10f;
+        if (BattlefieldFirepowerEvaluator.computeEnemySpawnCorridorDanger(myGroup, outStation) < minDanger) return;
+        float mScaleGate = Math.max(1.0f, CombatPhysicsProfile.getGlobalMapScale());
+        float throatStandClear = Math.max(1850f * mScaleGate, myGroup.enemySpawnCorridorDepth * 0.76f);
+        float safeEdgeY = (myGroup.side == 0)
+                ? (myGroup.enemySpawnGateCenter.y - throatStandClear)
+                : (myGroup.enemySpawnGateCenter.y + throatStandClear);
+        if (myGroup.side == 0 && outStation.y > safeEdgeY) {
+            outStation.y = safeEdgeY;
+        } else if (myGroup.side == 1 && outStation.y < safeEdgeY) {
+            outStation.y = safeEdgeY;
+        }
     }
 
     /**
@@ -1682,7 +2802,7 @@ public class DivisionFormationNavigator {
      * from div.centroid to div.stationPoint, projects an intermediate tangent waypoint around the outer
      * perimeter of the enemy threat zone so the division maneuvers out of contact before assuming station.
      */
-    static void updateDivisionOutOfContactRoute(
+    public static void updateDivisionOutOfContactRoute(
             CombatEngineAPI engine,
             DivisionState div,
             BattleGroupState myGroup,
@@ -1704,6 +2824,57 @@ public class DivisionFormationNavigator {
                 && (div.underDirectObjectiveOrder || div.targetObjective.getOwner() != div.side)
                 && DivisionCommanderAI.distance(div.centroid, div.stationPoint) <= directObjCutoff) {
             return;
+        }
+
+        // Spec 01 C2-INV-13: Heavy battleline divisions (`isDurableLineAnvil` / `isHeavyLineArchetype`) fixing the
+        // front (`FORM_LINE_AND_FIX`, `PRESS_HOME`) or closing on an in-sector target (`<= 2,450u * rScale`) advance
+        // directly along their battleline bearing rather than projecting wide 2,850u flanking detours, while still
+        // skirting intervening enemy divisions on long (> 2,450u) cross-theater transits.
+        boolean isHeavyBattlelineDiv = div.isDurableLineAnvil()
+                || (div.archetype != null && div.archetype.isHeavyLineArchetype());
+        if (isHeavyBattlelineDiv) {
+            float rScaleNav = CombatPhysicsProfile.getWeaponRangeScale(engine);
+            boolean directAnvilIntent = intent == DivisionIntentType.FORM_LINE_AND_FIX
+                    || intent == DivisionIntentType.PRESS_HOME;
+            boolean closeInFrontalEngage = (intent == DivisionIntentType.CLOSE_AND_ENGAGE
+                    || intent == DivisionIntentType.GIVE_GENERAL_CHASE)
+                    && div.targetEnemyDivision != null
+                    && DivisionCommanderAI.distance(
+                            div.centroid,
+                            OtcAI.getVisibleCentroidForSide(engine, div.side, div.targetEnemyDivision))
+                    <= Math.max(2450f * rScaleNav, div.standoffRange * 1.70f);
+            if (directAnvilIntent || closeInFrontalEngage) {
+                return;
+            }
+        }
+
+        // Spec 01 C2-INV-32: Never hijack an actively firing division with a 2,500-3,500u out-of-contact route
+        // detour around its OWN engaged target when the division is ALREADY on the same side of the target as its
+        // combat station! Genuine out-of-contact transits to the far side of an enemy gun ring still skirt wide.
+        if (intent != null && !intent.isWithdrawalOrBreakout()
+                && intent != DivisionIntentType.TAKE_AND_HOLD
+                && div.engagementEnvelopeValid
+                && div.zoneTargetAnchor != null) {
+            float wScaleLock = CombatPhysicsProfile.getWeaponRangeScale(engine);
+            float combatReachLock = Math.max(1250f * wScaleLock,
+                    Math.max(div.avgEngageRange, div.standoffRange) * 1.25f);
+            float distToAnchor = DivisionCommanderAI.distance(div.centroid, div.zoneTargetAnchor);
+            float cax = div.centroid.x - div.zoneTargetAnchor.x;
+            float cay = div.centroid.y - div.zoneTargetAnchor.y;
+            float sax = div.stationPoint.x - div.zoneTargetAnchor.x;
+            float say = div.stationPoint.y - div.zoneTargetAnchor.y;
+            float caLen = (float) Math.sqrt(cax * cax + cay * cay);
+            float saLen = (float) Math.sqrt(sax * sax + say * say);
+            boolean sameSideAsStation = (caLen < 1f || saLen < 1f)
+                    || ((cax * sax + cay * say) / (caLen * saLen)) >= 0.35f;
+            boolean alreadyNearStation = DivisionCommanderAI.distance(div.centroid, div.stationPoint)
+                    <= Math.max(1050f * wScaleLock, div.avgEngageRange * 1.15f);
+            if ((sameSideAsStation || alreadyNearStation)
+                    && (div.zoneBearingMemberCount >= 1
+                    || (div.inRangeFirepowerScore > 0f && distToAnchor <= combatReachLock))) {
+                div.hasRouteWaypoint = false;
+                return;
+            }
         }
 
         boolean flankTargetIsLightOrFlanking = false;
@@ -1774,7 +2945,7 @@ public class DivisionFormationNavigator {
      * returns a tangent/arc waypoint W at ~52 degrees ahead along the outer perimeter of the obstacle
      * on the open flank side. Once the chord A -> B is clear of enemy threat zones, returns goalPos (B).
      */
-    static Vector2f computeOutOfContactRoutePoint(
+    public static Vector2f computeOutOfContactRoutePoint(
             CombatEngineAPI engine,
             int side,
             Vector2f startPos,
@@ -1789,7 +2960,10 @@ public class DivisionFormationNavigator {
         if (startPos == null || goalPos == null) {
             return goalPos != null ? new Vector2f(goalPos) : new Vector2f();
         }
-        if (enemyGroup == null || enemyGroup.divisions.isEmpty()) {
+        List<DivisionState> enemyUnits = (enemyGroup != null)
+                ? OtcAI.getEffectiveEnemyDivisions(engine, enemyGroup)
+                : java.util.Collections.<DivisionState>emptyList();
+        if (enemyUnits.isEmpty()) {
             return new Vector2f(goalPos);
         }
 
@@ -1809,21 +2983,24 @@ public class DivisionFormationNavigator {
         float blockingRadius = 0f;
         float earliestBlockProj = Float.MAX_VALUE;
 
-        for (DivisionState eDiv : enemyGroup.divisions) {
+        for (DivisionState eDiv : enemyUnits) {
             if (eDiv == null || !eDiv.isCombatEffective()) continue;
             if (!OtcAI.isDivisionVisibleToSide(engine, side, eDiv)) continue;
             if (eDiv == ignoreDirectAttackTarget) continue;
-            if (ignoreDirectAttackTarget != null && OtcAI.getVisibleFpForSide(engine, side, eDiv) < 24f) continue;
+            if (ignoreDirectAttackTarget != null && OtcAI.getVisibleTsfPowerForSide(engine, side, eDiv) < 24f) continue;
 
             Vector2f eCenter = OtcAI.getVisibleCentroidForSide(engine, side, eDiv);
             float distGoalToEnemy = DivisionCommanderAI.distance(goalPos, eCenter);
             float distStartToEnemy = DivisionCommanderAI.distance(startPos, eCenter);
 
-            // Threat avoidance radius: enemy engagement range + spread + out-of-contact buffer
+            // Threat avoidance radius: enemy engagement range + spread + out-of-contact buffer (including station Space zone)
             float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
             float threatRadius = Math.max(1150f * rScale, eDiv.avgEngageRange * 1.10f)
                     + Math.min(700f * rScale, eDiv.spreadRadius * 0.70f)
                     + 320f * rScale;
+            if (BattlefieldFirepowerEvaluator.isStationBastionDivision(eDiv)) {
+                threatRadius = Math.max(threatRadius, eDiv.spaceDominatedRadius + 220f * rScale);
+            }
             if (eDiv == flankTargetDiv) {
                 // For the enemy division being flanked, keep the avoidance disc just inside the flank station radius
                 // so the flanker sweeps around its front/beam out of contact rather than cutting across its nose.
@@ -1868,12 +3045,13 @@ public class DivisionFormationNavigator {
         }
 
         // Expand obstacle center/radius slightly if adjacent enemy divisions form a contiguous battle line with blockingDiv
-        float clusterX = blockingCenter.x * blockingDiv.totalFpStrength;
-        float clusterY = blockingCenter.y * blockingDiv.totalFpStrength;
-        float clusterWeight = Math.max(1f, blockingDiv.totalFpStrength);
+        float blockVisTsf = Math.max(1f, OtcAI.getVisibleTsfPowerForSide(engine, side, blockingDiv));
+        float clusterX = blockingCenter.x * blockVisTsf;
+        float clusterY = blockingCenter.y * blockVisTsf;
+        float clusterWeight = blockVisTsf;
         float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
-        for (DivisionState otherE : enemyGroup.divisions) {
-            if (otherE == null || otherE == blockingDiv || !otherE.isCombatEffective()) continue;
+        for (DivisionState otherE : enemyUnits) {
+                    if (otherE == null || otherE == blockingDiv || !otherE.isCombatEffective()) continue;
             if (!OtcAI.isDivisionVisibleToSide(engine, side, otherE)) continue;
             if (otherE == ignoreDirectAttackTarget) continue;
             Vector2f oPos = OtcAI.getVisibleCentroidForSide(engine, side, otherE);
@@ -1882,7 +3060,7 @@ public class DivisionFormationNavigator {
                 // Project onto A -> B as well
                 float oProj = (oPos.x - startPos.x) * dirX + (oPos.y - startPos.y) * dirY;
                 if (oProj > 0f && oProj < chordLen) {
-                    float w = otherE.totalFpStrength * 0.55f;
+                    float w = Math.max(1f, OtcAI.getVisibleTsfPowerForSide(engine, side, otherE)) * 0.55f;
                     clusterX += oPos.x * w;
                     clusterY += oPos.y * w;
                     clusterWeight += w;
@@ -1897,6 +3075,25 @@ public class DivisionFormationNavigator {
         float normX = -dirY;
         float normY = dirX;
 
+        // Spec 01 C2-INV-33: Compute detour reference centroid strictly from visible enemy divisions
+        // rather than omniscient enemyGroup.fleetCentroid / totalFriendlyStrength through Fog of War.
+        float visFleetX = 0f;
+        float visFleetY = 0f;
+        float visFleetWeight = 0f;
+        for (DivisionState eDiv : enemyUnits) {
+            if (eDiv == null || !eDiv.isCombatEffective()) continue;
+            if (!OtcAI.isDivisionVisibleToSide(engine, side, eDiv)) continue;
+            Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, side, eDiv);
+            if (ePos == null) continue;
+            float w = Math.max(1f, OtcAI.getVisibleTsfPowerForSide(engine, side, eDiv));
+            visFleetX += ePos.x * w;
+            visFleetY += ePos.y * w;
+            visFleetWeight += w;
+        }
+        Vector2f visibleEnemyCentroid = (visFleetWeight > 0f)
+                ? new Vector2f(visFleetX / visFleetWeight, visFleetY / visFleetWeight)
+                : null;
+
         float bestSide = (preferredSideHint != 0f) ? Math.signum(preferredSideHint) : 1f;
         float bestSideScore = -Float.MAX_VALUE;
 
@@ -1907,13 +3104,13 @@ public class DivisionFormationNavigator {
             Vector2f candApex = new Vector2f(candX, candY);
 
             float score = 0f;
-            // 1. Prefer swinging around the OUTSIDE of the enemy fleet centroid rather than between enemy divisions
-            if (enemyGroup.totalFriendlyStrength > 0f) {
-                score += DivisionCommanderAI.distance(candApex, enemyGroup.fleetCentroid) * 0.42f;
+            // 1. Prefer swinging around the OUTSIDE of the visible enemy fleet centroid rather than between enemy divisions
+            if (visibleEnemyCentroid != null) {
+                score += DivisionCommanderAI.distance(candApex, visibleEnemyCentroid) * 0.42f;
             }
             // 2. Penalize candidate apex if other visible enemy divisions sit near that side
-            for (DivisionState otherE : enemyGroup.divisions) {
-                if (otherE == null || otherE == blockingDiv || !otherE.isCombatEffective()) continue;
+            for (DivisionState otherE : enemyUnits) {
+                        if (otherE == null || otherE == blockingDiv || !otherE.isCombatEffective()) continue;
                 if (!OtcAI.isDivisionVisibleToSide(engine, side, otherE)) continue;
                 Vector2f oPos = OtcAI.getVisibleCentroidForSide(engine, side, otherE);
                 float dToCand = DivisionCommanderAI.distance(candApex, oPos);
@@ -1927,6 +3124,10 @@ public class DivisionFormationNavigator {
             score -= fpEval.effectiveDanger * 0.42f + fpEval.cordonIndex * 380f;
             if (blockingDiv != null) {
                 score += BattlefieldFirepowerEvaluator.evaluateBlindSpotAdvantage(engine, side, blockingDiv, candApex) * 0.85f;
+            }
+            if (myGroup != null || enemyGroup != null) {
+                score += BattlefieldFirepowerEvaluator.evaluateNetSpaceControlAtPoint(
+                        engine, side, candApex, myGroup, enemyGroup) * 0.95f;
             }
             // 2c. Strongly avoid detouring across the enemy's active North/South-Center Reinforcement Gate!
             if (myGroup != null && myGroup.enemyReinforcementHazard > 0.12f) {
@@ -2050,6 +3251,254 @@ public class DivisionFormationNavigator {
         if (pt.x < -maxW) pt.x = -maxW;
         if (pt.y > maxH) pt.y = maxH;
         if (pt.y < -maxH) pt.y = -maxH;
+    }
+
+    private static final int MAX_C2_OVERLAY_SLOTS = 64;
+    private static final float[] SCRATCH_C2_LX = new float[MAX_C2_OVERLAY_SLOTS];
+    private static final float[] SCRATCH_C2_LY = new float[MAX_C2_OVERLAY_SLOTS];
+    private static final float[] SCRATCH_C2_WX = new float[MAX_C2_OVERLAY_SLOTS];
+    private static final float[] SCRATCH_C2_WY = new float[MAX_C2_OVERLAY_SLOTS];
+    private static final boolean[] SCRATCH_C2_TAKEN = new boolean[MAX_C2_OVERLAY_SLOTS];
+    private static final Vector2f[] SCRATCH_C2_CUR_SLOTS = new Vector2f[MAX_C2_OVERLAY_SLOTS];
+
+    static {
+        for (int i = 0; i < MAX_C2_OVERLAY_SLOTS; i++) {
+            SCRATCH_C2_CUR_SLOTS[i] = new Vector2f(0f, 0f);
+        }
+    }
+
+    /**
+     * Zero-allocation read-only slot preview for the Warroom C2 Overlay: writes each alive member's target formation
+     * slot world coordinates into {@code outSlotX}/{@code outSlotY} (up to {@code maxOut}), accurately reflecting
+     * 2-rank Defensive Relief, 2-rank Offensive Spearhead Depth, Cantabrian Circle, Protective Circle, and personal
+     * gun-range standoff offsets.
+     */
+    public static int computeC2OverlayDivisionSlots(
+            DivisionState div,
+            List<ShipAPI> alive,
+            float[] outSlotX,
+            float[] outSlotY,
+            int maxOut) {
+        if (div == null || alive == null || alive.isEmpty() || outSlotX == null || outSlotY == null) return 0;
+        DivisionFormation formation = div.activeFormation != null
+                ? div.activeFormation
+                : (div.doctrinalFormation != null ? div.doctrinalFormation : DivisionFormation.LINE_ABREAST);
+        if (formation == DivisionFormation.NONE || div.inIndividualCombatMovementMode) return 0;
+
+        boolean closingUp = (div.currentIntent == DivisionIntentType.CLOSE_UP);
+        float baseSpacing = Math.max(150f, DivisionAutoFormer.resolvePhysicsAwareStationSpacing(div));
+        float minHullPairSpacing = DivisionAutoFormer.computeMinHullSafePairSpacing(div);
+        float effectiveSlotSpacing = closingUp ? Math.max(minHullPairSpacing, baseSpacing * 0.72f) : baseSpacing;
+
+        Vector2f rawCenter = closingUp
+                ? ((div.flagship != null && div.flagship.isAlive() && !div.flagship.isHulk())
+                        ? div.flagship.getLocation()
+                        : div.centroid)
+                : (div.hasRouteWaypoint ? div.routeWaypoint : div.stationPoint);
+        if (rawCenter == null || (rawCenter.x == 0f && rawCenter.y == 0f && div.centroid != null)) {
+            rawCenter = div.centroid;
+        }
+        if (rawCenter == null) return 0;
+
+        float centerX = rawCenter.x;
+        float centerY = rawCenter.y;
+        if (!closingUp && !div.hasRouteWaypoint && div.centroid != null && alive.size() >= 2) {
+            float gdx = centerX - div.centroid.x;
+            float gdy = centerY - div.centroid.y;
+            float mDist = (float) Math.sqrt(gdx * gdx + gdy * gdy);
+            float maxLead = Math.max(1450f, effectiveSlotSpacing * 3.2f);
+            if (mDist > maxLead) {
+                centerX = div.centroid.x + (gdx / mDist) * maxLead;
+                centerY = div.centroid.y + (gdy / mDist) * maxLead;
+            }
+        }
+
+        float fwdX = div.formationHeadingInitialized ? div.formationHeadingX : 0f;
+        float fwdY = div.formationHeadingInitialized ? div.formationHeadingY : ((div.side == 0) ? 1f : -1f);
+        float fLen = (float) Math.sqrt(fwdX * fwdX + fwdY * fwdY);
+        if (fLen > 1e-4f) {
+            fwdX /= fLen;
+            fwdY /= fLen;
+        } else {
+            fwdX = 0f;
+            fwdY = (div.side == 0) ? 1f : -1f;
+        }
+        float latX = fwdY;
+        float latY = -fwdX;
+
+        int n = Math.min(Math.min(alive.size(), maxOut), MAX_C2_OVERLAY_SLOTS);
+        float curCx = (div.centroid != null) ? div.centroid.x : centerX;
+        float curCy = (div.centroid != null) ? div.centroid.y : centerY;
+        boolean isCircular = (formation == DivisionFormation.CIRCLE || formation == DivisionFormation.PROTECTIVE_CIRCLE);
+        boolean applyPersonalRangeOffset = !closingUp
+                && n >= 2
+                && (div.archetype == null || !div.archetype.isCarrierArchetype())
+                && (div.currentIntent == null || (!div.currentIntent.isWithdrawalOrBreakout()
+                && div.currentIntent != DivisionIntentType.TAKE_AND_HOLD))
+                && div.targetEnemyDivision != null
+                && div.targetEnemyDivision.centroid != null
+                && div.centroid != null
+                && DivisionCommanderAI.distance(div.centroid, div.targetEnemyDivision.centroid) <= div.avgEngageRange + 950f;
+
+        if (!closingUp
+                && div.inDoubleLineRelief
+                && !isCircular
+                && div.depthFormationMode == 1
+                && n >= 4) {
+            int frontCount = Math.max(2, (n + 1) / 2);
+            int rearCount = n - frontCount;
+            DivisionFormation rankFm = (formation == DivisionFormation.FORWARD_WEDGE)
+                    ? DivisionFormation.FORWARD_WEDGE
+                    : DivisionFormation.LINE_ABREAST;
+            for (int fIdx = 0; fIdx < frontCount; fIdx++) {
+                float[] local = computeLocalFormationOffset(rankFm, fIdx, frontCount, effectiveSlotSpacing * 0.90f);
+                SCRATCH_C2_WX[fIdx] = centerX + latX * local[0] + fwdX * (local[1] + 45f);
+                SCRATCH_C2_WY[fIdx] = centerY + latY * local[0] + fwdY * (local[1] + 45f);
+                SCRATCH_C2_TAKEN[fIdx] = false;
+            }
+            float secondDepth = -Math.max(240f, Math.min(390f, effectiveSlotSpacing * 0.78f));
+            float stagger = ((frontCount - rearCount) % 2 == 0) ? (effectiveSlotSpacing * 0.44f) : 0f;
+            for (int rIdx = 0; rIdx < rearCount; rIdx++) {
+                int slotK = frontCount + rIdx;
+                float rLat = (rIdx - (rearCount - 1) * 0.5f) * (effectiveSlotSpacing * 0.90f) + stagger;
+                SCRATCH_C2_WX[slotK] = centerX + latX * rLat + fwdX * secondDepth;
+                SCRATCH_C2_WY[slotK] = centerY + latY * rLat + fwdY * secondDepth;
+                SCRATCH_C2_TAKEN[slotK] = false;
+            }
+            int leadIdx = findFlagshipLeadIndex(div, alive, n);
+            SCRATCH_C2_TAKEN[0] = true;
+            outSlotX[leadIdx] = SCRATCH_C2_WX[0];
+            outSlotY[leadIdx] = SCRATCH_C2_WY[0];
+            for (int i = 0; i < n; i++) {
+                if (i == leadIdx) continue;
+                ShipAPI s = alive.get(i);
+                String sId = (s != null) ? s.getId() : null;
+                Integer prevObj = (sId != null) ? div.assignedReliefSlotByShipId.get(sId) : null;
+                int prevSlot = (prevObj != null) ? prevObj.intValue() : -1;
+                int bestK = 1;
+                float bestCost = Float.MAX_VALUE;
+                for (int k = 1; k < n; k++) {
+                    if (SCRATCH_C2_TAKEN[k]) continue;
+                    float dx = s.getLocation().x - SCRATCH_C2_WX[k];
+                    float dy = s.getLocation().y - SCRATCH_C2_WY[k];
+                    float dSq = dx * dx + dy * dy;
+                    float cost = (k == prevSlot) ? Math.max(0f, dSq - 160f * 160f) : dSq;
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        bestK = k;
+                    }
+                }
+                SCRATCH_C2_TAKEN[bestK] = true;
+                outSlotX[i] = SCRATCH_C2_WX[bestK];
+                outSlotY[i] = SCRATCH_C2_WY[bestK];
+            }
+            if (applyPersonalRangeOffset) {
+                for (int i = 0; i < n; i++) {
+                    float pOff = computeConstituentStandoffOffset(div, alive.get(i));
+                    outSlotX[i] += fwdX * pOff;
+                    outSlotY[i] += fwdY * pOff;
+                }
+            }
+            return n;
+        }
+
+        if (!closingUp
+                && div.inDoubleLineRelief
+                && !isCircular
+                && n >= 2
+                && div.engagementZoneShipCount >= 1
+                && div.safeZoneShipCount >= 1
+                && div.engagementZoneShipCount + div.safeZoneShipCount == n) {
+            int frontCount = div.engagementZoneShipCount;
+            int reliefCount = div.safeZoneShipCount;
+            float reliefDepth = Math.max(440f, div.reliefRankDepth);
+            for (int fIdx = 0; fIdx < frontCount; fIdx++) {
+                float[] local = computeLocalFormationOffset(div, formation, fIdx, frontCount, effectiveSlotSpacing);
+                SCRATCH_C2_WX[fIdx] = centerX + latX * local[0] + fwdX * (local[1] + 35f);
+                SCRATCH_C2_WY[fIdx] = centerY + latY * local[0] + fwdY * (local[1] + 35f);
+                SCRATCH_C2_TAKEN[fIdx] = false;
+            }
+            ShipAPI singleReliefShip = null;
+            if (reliefCount == 1) {
+                for (int i = 0; i < n; i++) {
+                    ShipAPI cand = alive.get(i);
+                    if (cand != null && cand.getId() != null
+                            && div.shipRankStateByShipId.get(cand.getId()) == ShipRankState.RELIEF_SAFE) {
+                        singleReliefShip = cand;
+                        break;
+                    }
+                }
+            }
+            for (int rIdx = 0; rIdx < reliefCount; rIdx++) {
+                int slotK = frontCount + rIdx;
+                float rLat;
+                if (reliefCount == 1) {
+                    float side = DivisionCommanderAI.computeReliefLaneSide(singleReliefShip, div, latX, latY);
+                    rLat = side * Math.max(185f, effectiveSlotSpacing * 0.54f);
+                } else {
+                    float baseLat = (rIdx - (reliefCount - 1) * 0.5f) * (effectiveSlotSpacing * 0.86f);
+                    rLat = baseLat + ((frontCount % 2 == 1) ? (effectiveSlotSpacing * 0.42f) : 0f);
+                }
+                SCRATCH_C2_WX[slotK] = curCx + latX * rLat - fwdX * reliefDepth;
+                SCRATCH_C2_WY[slotK] = curCy + latY * rLat - fwdY * reliefDepth;
+                SCRATCH_C2_TAKEN[slotK] = false;
+            }
+            for (int i = 0; i < n; i++) {
+                ShipAPI s = alive.get(i);
+                String sId = (s != null) ? s.getId() : null;
+                boolean isRelief = (sId != null && div.shipRankStateByShipId.get(sId) == ShipRankState.RELIEF_SAFE);
+                int startK = isRelief ? frontCount : 0;
+                int endK = isRelief ? n : frontCount;
+                Integer prevObj = (sId != null) ? div.assignedReliefSlotByShipId.get(sId) : null;
+                int prevSlot = (prevObj != null) ? prevObj.intValue() : -1;
+                int bestK = startK;
+                float bestCost = Float.MAX_VALUE;
+                for (int k = startK; k < endK; k++) {
+                    if (SCRATCH_C2_TAKEN[k]) continue;
+                    float dx = s.getLocation().x - SCRATCH_C2_WX[k];
+                    float dy = s.getLocation().y - SCRATCH_C2_WY[k];
+                    float dSq = dx * dx + dy * dy;
+                    float cost = (k == prevSlot) ? Math.max(0f, dSq - 180f * 180f) : dSq;
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        bestK = k;
+                    }
+                }
+                SCRATCH_C2_TAKEN[bestK] = true;
+                outSlotX[i] = SCRATCH_C2_WX[bestK];
+                outSlotY[i] = SCRATCH_C2_WY[bestK];
+                if (!isRelief && applyPersonalRangeOffset && s != null) {
+                    float pOff = computeConstituentStandoffOffset(div, s);
+                    outSlotX[i] += fwdX * pOff;
+                    outSlotY[i] += fwdY * pOff;
+                }
+            }
+            return n;
+        }
+
+        for (int k = 0; k < n; k++) {
+            float[] local = computeLocalFormationOffset(div, formation, k, n, effectiveSlotSpacing);
+            SCRATCH_C2_LX[k] = local[0];
+            SCRATCH_C2_LY[k] = local[1];
+            SCRATCH_C2_CUR_SLOTS[k].set(
+                    curCx + latX * local[0] + fwdX * local[1],
+                    curCy + latY * local[0] + fwdY * local[1]);
+        }
+        int leadIdx = findFlagshipLeadIndex(div, alive, n);
+        List<ShipAPI> subAlive = (alive.size() == n) ? alive : alive.subList(0, n);
+        int[] slotByShip = (n > 1) ? readPersistentSlotsNoMutate(div, subAlive, leadIdx, SCRATCH_C2_CUR_SLOTS, formation) : null;
+        for (int i = 0; i < n; i++) {
+            int sIdx = (i == leadIdx || slotByShip == null) ? 0 : slotByShip[i];
+            if (sIdx < 0 || sIdx >= n) sIdx = i;
+            outSlotX[i] = centerX + latX * SCRATCH_C2_LX[sIdx] + fwdX * SCRATCH_C2_LY[sIdx];
+            outSlotY[i] = centerY + latY * SCRATCH_C2_LX[sIdx] + fwdY * SCRATCH_C2_LY[sIdx];
+            if (applyPersonalRangeOffset) {
+                float pOff = computeConstituentStandoffOffset(div, alive.get(i));
+                outSlotX[i] += fwdX * pOff;
+                outSlotY[i] += fwdY * pOff;
+            }
+        }
+        return n;
     }
 
 }

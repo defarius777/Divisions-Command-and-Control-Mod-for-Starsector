@@ -63,6 +63,7 @@ public final class DivisionUiWidgets {
     public static final class OtcPennantBox {
         public final OtcAuthority authority;
         public final CustomPanelAPI hostPanel;
+        public final UIComponentAPI clipContainer;
         public final float relX;
         public final float relY;
         public final float width;
@@ -75,8 +76,20 @@ public final class DivisionUiWidgets {
                 float relY,
                 float width,
                 float height) {
+            this(authority, hostPanel, null, relX, relY, width, height);
+        }
+
+        public OtcPennantBox(
+                OtcAuthority authority,
+                CustomPanelAPI hostPanel,
+                UIComponentAPI clipContainer,
+                float relX,
+                float relY,
+                float width,
+                float height) {
             this.authority = authority;
             this.hostPanel = hostPanel;
+            this.clipContainer = clipContainer;
             this.relX = relX;
             this.relY = relY;
             this.width = width;
@@ -85,6 +98,9 @@ public final class DivisionUiWidgets {
 
         public boolean contains(float screenX, float screenY) {
             if (hostPanel == null || hostPanel.getPosition() == null) return false;
+            if (clipContainer != null && !isPointInsideComponent(screenX, screenY, clipContainer)) {
+                return false;
+            }
             PositionAPI p = hostPanel.getPosition();
             float bx = p.getX() + relX;
             float by = p.getY() + relY;
@@ -95,6 +111,7 @@ public final class DivisionUiWidgets {
     public static final class OperationalTemplateBox {
         public final PermanentDivisionManager.OperationalTemplate template;
         public final CustomPanelAPI hostPanel;
+        public final UIComponentAPI clipContainer;
         public final float relX;
         public final float relY;
         public final float width;
@@ -107,8 +124,20 @@ public final class DivisionUiWidgets {
                 float relY,
                 float width,
                 float height) {
+            this(template, hostPanel, null, relX, relY, width, height);
+        }
+
+        public OperationalTemplateBox(
+                PermanentDivisionManager.OperationalTemplate template,
+                CustomPanelAPI hostPanel,
+                UIComponentAPI clipContainer,
+                float relX,
+                float relY,
+                float width,
+                float height) {
             this.template = template;
             this.hostPanel = hostPanel;
+            this.clipContainer = clipContainer;
             this.relX = relX;
             this.relY = relY;
             this.width = width;
@@ -117,11 +146,23 @@ public final class DivisionUiWidgets {
 
         public boolean contains(float screenX, float screenY) {
             if (hostPanel == null || hostPanel.getPosition() == null) return false;
+            if (clipContainer != null && !isPointInsideComponent(screenX, screenY, clipContainer)) {
+                return false;
+            }
             PositionAPI p = hostPanel.getPosition();
             float bx = p.getX() + relX;
             float by = p.getY() + relY;
             return screenX >= bx && screenX <= (bx + width) && screenY >= by && screenY <= (by + height);
         }
+    }
+
+    public static boolean isPointInsideComponent(float screenX, float screenY, UIComponentAPI comp) {
+        if (comp == null || comp.getPosition() == null) return false;
+        PositionAPI p = comp.getPosition();
+        float cx = p.getX();
+        float cy = p.getY();
+        return screenX >= cx && screenX <= (cx + p.getWidth())
+                && screenY >= cy && screenY <= (cy + p.getHeight());
     }
 
     public static float distance(Vector2f a, Vector2f b) {
@@ -284,7 +325,8 @@ public final class DivisionUiWidgets {
 
         CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, rowHeight, panelPlugin);
         TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, rowHeight, false);
-        LabelAPI rowLbl = rowUi.addPara(labelText, 0f, labelColor, labelHighlightSpan != null ? labelHighlightSpan : labelText);
+        String safeLabelFmt = (labelText != null) ? labelText.replace("%", "%%") : "";
+        LabelAPI rowLbl = rowUi.addPara(safeLabelFmt, 0f, labelColor, labelHighlightSpan != null ? labelHighlightSpan : labelText);
 
         float maxLabelW = stackButtonsBelow
                 ? (rowWidth - inheritBtnWidth - labelX - 12f)
@@ -353,7 +395,7 @@ public final class DivisionUiWidgets {
         float controlsBottom = btnY + btnHeight;
         float sumBottom = 0f;
         if (summaryText != null && !summaryText.isEmpty()) {
-            LabelAPI sumLbl = rowUi.addPara(summaryText, 0f, summaryColor);
+            LabelAPI sumLbl = rowUi.addPara(summaryText.replace("%", "%%"), 0f, summaryColor);
             float sumStartX = xCursor + 8f;
             float availRightW = rowWidth - sumStartX - 8f;
             if (!stackButtonsBelow && availRightW >= 180f) {
@@ -974,6 +1016,19 @@ public final class DivisionUiWidgets {
             final String positiveNote,
             final String negativeNote,
             final String codexEntryId) {
+        addTooltip(host, target, title, body, null, null, positiveNote, negativeNote, codexEntryId);
+    }
+
+    public static void addTooltip(
+            TooltipMakerAPI host,
+            UIComponentAPI target,
+            final String title,
+            final String body,
+            final String bodyHighlightSpan,
+            final Color bodyHighlightColor,
+            final String positiveNote,
+            final String negativeNote,
+            final String codexEntryId) {
         if (target == null || (title == null && body == null)) return;
         TooltipMakerAPI effHost = resolveTooltipHost(host);
         if (effHost == null) return;
@@ -1000,16 +1055,26 @@ public final class DivisionUiWidgets {
                     }
                     boolean hasTitle = (title != null && !title.trim().isEmpty());
                     if (hasTitle) {
-                        tooltip.addPara(title, Misc.getHighlightColor(), 0f);
+                        tooltip.addPara(title.replace("%", "%%"), Misc.getHighlightColor(), 0f);
                     }
                     if (body != null && !body.trim().isEmpty()) {
-                        tooltip.addPara(body, Misc.getTextColor(), hasTitle ? 4f : 0f);
+                        if (bodyHighlightSpan != null && !bodyHighlightSpan.isEmpty() && body.contains(bodyHighlightSpan)) {
+                            Color hlCol = (bodyHighlightColor != null) ? bodyHighlightColor : Misc.getHighlightColor();
+                            tooltip.addPara(
+                                    body.replace("%", "%%"),
+                                    hasTitle ? 4f : 0f,
+                                    Misc.getTextColor(),
+                                    hlCol,
+                                    bodyHighlightSpan);
+                        } else {
+                            tooltip.addPara(body.replace("%", "%%"), Misc.getTextColor(), hasTitle ? 4f : 0f);
+                        }
                     }
                     if (positiveNote != null && !positiveNote.trim().isEmpty()) {
-                        tooltip.addPara(positiveNote, Misc.getPositiveHighlightColor(), 4f);
+                        tooltip.addPara(positiveNote.replace("%", "%%"), Misc.getPositiveHighlightColor(), 4f);
                     }
                     if (negativeNote != null && !negativeNote.trim().isEmpty()) {
-                        tooltip.addPara(negativeNote, Misc.getNegativeHighlightColor(), 2f);
+                        tooltip.addPara(negativeNote.replace("%", "%%"), Misc.getNegativeHighlightColor(), 2f);
                     }
                 }
             }, target, TooltipMakerAPI.TooltipLocation.BELOW);
@@ -1186,7 +1251,7 @@ public final class DivisionUiWidgets {
             case "TOGGLE_DIV_CARRIER_OPTIONS":
                 return new String[]{
                         "Carrier & Voidstrike Options",
-                        "Expand or collapse carrier air-wing overrides for this division: Voidstrike Focus, Voidstrike Launch, Squadron Depth & Width, and Fighter/Bomber Patrol & Voidstrike Formations."
+                        "Expand or collapse carrier strike-craft overrides for this division: Voidstrike Focus, Voidstrike Launch, Squadron Depth & Width, and Fighter/Bomber Patrol & Voidstrike Formations."
                 };
             case "TOGGLE_DIV_RAMMING_OPTIONS":
                 return new String[]{
@@ -1203,11 +1268,14 @@ public final class DivisionUiWidgets {
                         "Collapse All Hull Groups",
                         "Collapse all hull-class groups in Division Defaults into a compact overview."
                 };
+            case "DIVISION_ORDERS":
+                return new String[]{"Division Orders",
+                    "Edit orders before the first ship deploys. Orders carry over into the next engagement with this force. Breaking off restores campaign orders."};
             case "OTC_CHANGE":
                 return new String[]{
                         "Change Tactical Commander (OTC)",
                         "Open the Tactical Commander selection window to designate which officer commands your battle group. Pre-battle reassignment is free (0 CP); mid-battle reassignment costs 75% of max Command Points unless your previous OTC flagship was destroyed.",
-                        "+ Convergence OTC enables Time-Space-Firepower Convergence.",
+                        "+ Convergence OTC locks Change in battle, even in reserve. The last deployed Convergence OTC retreat unlocks it.",
                         "- Undeployed OTC incurs -75% Max CP and -50% CP regeneration."
                 };
             case "OTC_AUTH_PREV":
@@ -1304,7 +1372,7 @@ public final class DivisionUiWidgets {
             if ("OP_DECISIVE_ARM_DD".equals(key)) {
                 return new String[]{
                         "Primary Striking Arm",
-                        "Selects which combat arm your OTC prioritizes to break the enemy fleet: main-battery surface gunfire, coordinated torpedo and strike runs, or standoff carrier air wings."
+                        "Selects which combat arm your OTC prioritizes to break the enemy fleet: main-battery surface gunfire, coordinated torpedo and strike runs, or standoff carrier strike craft."
                 };
             }
             if ("OP_ENG_DISCIPLINE_DD".equals(key)) {
@@ -1521,7 +1589,8 @@ public final class DivisionUiWidgets {
                     "Minimum lateral separation in combat units maintained between this division's formation footprint and neighboring friendly divisions in the battle line. Reference: a Paragon-class battleship is 364u long."
             };
         }
-        if (actionId.startsWith("SET_STANDOFF_RANGE:") || actionId.startsWith("DIV_STANDOFF_RANGE:")) {
+        if (actionId.startsWith("SET_STANDOFF_RANGE:") || actionId.startsWith("DIV_STANDOFF_RANGE:")
+                || actionId.startsWith("DIV_STANDOFF:")) {
             String tok = extractTrailingToken(actionId);
             if ("INHERIT".equals(tok)) return inheritTooltipSpec("Standoff Range");
             if ("AUTO".equals(tok)) {
@@ -1533,6 +1602,34 @@ public final class DivisionUiWidgets {
             return new String[]{
                     "Standoff Range: " + tok + "u",
                     "Preferred engagement distance in combat units maintained from enemy targets when holding station in the battle line or executing Standoff Engagement. Reference: a Paragon-class battleship is 364u long."
+            };
+        }
+        if (actionId.startsWith("SET_STRIKE_RANGE:") || actionId.startsWith("DIV_STRIKE_RANGE:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Strike Range");
+            if ("AUTO".equals(tok)) {
+                return new String[]{
+                        "Match Strike Weapons",
+                        "Automatically computes Strike Range from the division's fitted short-horizon strike weapons, torpedoes, and close-assault mounts (clamped inside Standoff Range). Governs the inner Strike zone boundary where enveloping and decisive close-quarters pressure engage."
+                };
+            }
+            return new String[]{
+                    "Strike Range: " + tok + "u",
+                    "Inner Strike engagement distance in combat units inside Standoff Range. When the division closes inside Strike Range (or executes a strike/envelopment order), captains commit short-range strike mounts and enveloping semicircle or assault geometry."
+            };
+        }
+        if (actionId.startsWith("SET_CARRIER_STANDOFF_RANGE:") || actionId.startsWith("DIV_CARRIER_STANDOFF_RANGE:")) {
+            String tok = extractTrailingToken(actionId);
+            if ("INHERIT".equals(tok)) return inheritTooltipSpec("Carrier Standoff Range");
+            if ("AUTO".equals(tok)) {
+                return new String[]{
+                        "Match Fighter Range (80% OP-Weighted LPC Range)",
+                        "Automatically stations the carrier division at 80% of the Ordnance-Point-weighted average maximum engagement range of its fitted offensive LPCs (e.g. 1600u for 2000u Warthogs, 3200u for 4000u standard fighters/bombers, 4800u for 6000u Thunders), excluding 0-range PD escort wings when strike wings are fitted."
+                };
+            }
+            return new String[]{
+                    "Carrier Standoff Range: " + tok + "u",
+                    "Preferred engagement distance in combat units maintained from enemy targets while executing the Carrier Standoff mission. Reference: standard fighter/bomber LPC maximum range is 4000u (80% = 3200u); a Paragon-class battleship is 364u long."
             };
         }
         if (actionId.startsWith("SET_LINE_STATION:") || actionId.startsWith("DIV_LINE_STATION:")) {
@@ -1832,7 +1929,7 @@ public final class DivisionUiWidgets {
         if (actionId.startsWith("OPEN_DIV:")) {
             return new String[]{
                     "Configure Division",
-                    "Opens the Deep Division Editor for this division to customize its archetype, missions, formation, spacing, standoff range, cohesion, setpieces, and air-wing/ramming options."
+                    "Opens the Deep Division Editor for this division to customize its archetype, missions, formation, spacing, standoff range, cohesion, setpieces, and strike-craft/ramming options."
             };
         }
         if (actionId.startsWith("DELETE_DIV:")) {
@@ -1949,7 +2046,7 @@ public final class DivisionUiWidgets {
         if (lower.startsWith("primary striking arm")) {
             return new String[]{
                     "Primary Striking Arm",
-                    "Selects which combat arm your OTC prioritizes to decide the battle: main-battery surface gunfire, coordinated torpedo and strike runs on vulnerable hulls, or standoff carrier air wings."
+                    "Selects which combat arm your OTC prioritizes to decide the battle: main-battery surface gunfire, coordinated torpedo and strike runs on vulnerable hulls, or standoff carrier strike craft."
             };
         }
         if (lower.startsWith("engagement discipline")) {
@@ -1994,10 +2091,22 @@ public final class DivisionUiWidgets {
                     "Minimum lateral separation in combat units maintained between this division's formation footprint and neighboring friendly divisions in the battle line."
             };
         }
+        if (lower.startsWith("carrier standoff") || lower.startsWith("carrier range")) {
+            return new String[]{
+                    "Carrier Standoff Range",
+                    "Preferred engagement distance in combat units maintained from enemy targets when executing Carrier Standoff. Defaults to Match Fighter Range (80% of the OP-weighted average maximum engagement range of the division's fitted offensive LPCs)."
+            };
+        }
         if (lower.startsWith("standoff")) {
             return new String[]{
                     "Standoff Range",
                     "Preferred engagement distance in combat units maintained from enemy targets when holding station in the battle line or executing Standoff Engagement."
+            };
+        }
+        if (lower.startsWith("strike range") || lower.startsWith("strike:")) {
+            return new String[]{
+                    "Strike Range",
+                    "Inner close-combat engagement threshold inside Standoff Range. Defaults to Match Weapons (derived from fitted torpedoes, strike weapons, and close-brawl guns) and marks the Strike band where divisions transition from ranged gunline exchange to close strike or envelopment."
             };
         }
         if (lower.startsWith("opening duration")) {
@@ -2087,7 +2196,7 @@ public final class DivisionUiWidgets {
         if (lower.startsWith("main strike craft")) {
             return new String[]{
                     "Main Strike Craft Mission",
-                    "Mission flown by this division's fighter/bomber squadrons after the opening window, allowing Converted Hangar surface divisions and battlecarriers to brawl up close while their air wings fly CAP or Voidstrikes."
+                    "Mission flown by this division's fighter/bomber squadrons after the opening window, allowing Converted Hangar surface divisions and battlecarriers to brawl up close while their strike wings fly CAP or Voidstrikes."
             };
         }
         if (lower.startsWith("cap reserve")) {
@@ -2210,6 +2319,12 @@ public final class DivisionUiWidgets {
                     "Optional custom command title displayed for your Officer in Tactical Command (leave blank to use the active Naming Preset's default title)."
             };
         }
+        if (lower.startsWith("voidstrike designation")) {
+            return new String[]{
+                    "Voidstrike Designation",
+                    "Custom callsign prefix used for your coordinated strike-craft waves on the Tactical Map and combat log (default 'Voidstrike'; NPC factions use lore terms such as 'Space Strike' or 'Strike Package')."
+            };
+        }
         if (lower.startsWith("posture")) {
             return new String[]{
                     "Division Tactical Posture",
@@ -2235,5 +2350,64 @@ public final class DivisionUiWidgets {
             };
         }
         return null;
+    }
+
+    /**
+     * Word-wraps {@code text} into centered single-line {@link LabelAPI} rows so every label fits within
+     * {@code width} according to {@link LabelAPI#computeTextWidth(String)} without single-line "..." clipping.
+     */
+    public static float addWrappedCenteredLines(
+            CustomPanelAPI panel,
+            String text,
+            String font,
+            Color color,
+            float x,
+            float startY,
+            float width,
+            float lineHeight,
+            int maxLines,
+            boolean assertDeploymentCoolFont) {
+        if (panel == null || text == null || text.trim().isEmpty()) return startY;
+        float safeMaxTextW = Math.max(80f, width - 8f);
+        LabelAPI probe = Global.getSettings().createLabel("", font);
+        String[] words = text.trim().split("\\s+");
+        List<String> lines = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            String w = words[i];
+            if (cur.length() == 0) {
+                cur.append(w);
+            } else {
+                String candidate = cur.toString() + " " + w;
+                if (probe.computeTextWidth(candidate) <= safeMaxTextW) {
+                    cur.append(' ').append(w);
+                } else {
+                    lines.add(cur.toString());
+                    cur.setLength(0);
+                    cur.append(w);
+                }
+            }
+        }
+        if (cur.length() > 0) {
+            lines.add(cur.toString());
+        }
+        while (lines.size() > maxLines && maxLines >= 1) {
+            String tailA = lines.remove(lines.size() - 2);
+            String tailB = lines.remove(lines.size() - 1);
+            lines.add(tailA + " " + tailB);
+        }
+        float curY = startY;
+        for (int i = 0; i < lines.size(); i++) {
+            LabelAPI lineLbl = Global.getSettings().createLabel("", font);
+            lineLbl.setColor(color);
+            lineLbl.setAlignment(Alignment.MID);
+            if (assertDeploymentCoolFont) {
+                DivisionDeploymentDialogOrganizer.assertCoolTacticalFonts(lineLbl);
+            }
+            panel.addComponent((UIComponentAPI) lineLbl).setSize(width, lineHeight).inTL(x, curY);
+            lineLbl.setText(CampaignFleetTooltipOrganizer.fitSingleLineToWidth(lines.get(i), lineLbl, safeMaxTextW));
+            curY += lineHeight;
+        }
+        return curY;
     }
 }

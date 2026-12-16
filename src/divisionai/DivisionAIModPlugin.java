@@ -19,6 +19,7 @@ public class DivisionAIModPlugin extends BaseModPlugin {
                     "[DivisionAI] Startup obfuscated MethodHandle check: ui=%b, combat=%b, audio=%b, settings=%b (graceful fallback active where false).",
                     uiOk, combatOk, audioOk, settingsOk));
         }
+        DivisionAISettings.migrateLegacyBattleMusicLunaSettings();
         DivisionAISettings.captureBaselineFleetAndBattleSettings();
         DivisionAISettings.applyFleetAndBattleSizeOverrides();
         Global.getLogger(DivisionAIModPlugin.class).info("Divisions: Command and Control v1.26a loaded: Conduct of Battle, 24 Division Archetypes, Campaign Permanent Divisions, Faction Division Record Tables, Cultural Nomenclature & Battlespace Routing active.");
@@ -46,12 +47,14 @@ public class DivisionAIModPlugin extends BaseModPlugin {
     public void onGameLoad(boolean newGame) {
         CombatPhysicsProfile.invalidateGlobalSpecCache();
         FactionFleetDoctrines.invalidateDoctrineCache();
+        EncounterOrders.clear();
         DivisionAISharedData.onGameLoad();
         DivisionAISettings.applyFleetAndBattleSizeOverrides();
         SectorAPI sector = Global.getSector();
         if (sector != null) {
             PermanentDivisionManager.ensureInitializedForPlayerFleet();
             PermanentDivisionManager.migrateAutoStandoffToGunRange();
+            PermanentDivisionManager.migrateDoctrineStandoffToMatchGunsDefault(newGame);
             PermanentDivisionManager.syncDoctrineAndDivisionDefaultsWithPhysicsScale();
             PermanentDivisionManager.migrateDivisionNamesToNavalTerms();
             PermanentDivisionManager.migrateFleetWideFormationDefaultToAuto();

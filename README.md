@@ -2,7 +2,7 @@
 
 [![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2Fdefarius777%2FDivisions-Command-and-Control-Mod-for-Starsector%2Fmain%2Fmod%2Fdivision_ai.version%22%2C%22id%22%3A%22division_ai%22%7D)
 
-A two-tier naval Command & Control (C2) combat overhaul, Conduct of Battle & Fleet Doctrine system, campaign Fleet Organization, Tactical Map Warroom (`Tab`) visualizer, and dynamic battle music controller for **Starsector `0.98.5a-RC9` & `0.98a-RC8`** (single dual-compatible JAR across Windows, macOS, and Linux, with native `1280x720` through 4K/High-DPI responsive UI support).
+A two-tier naval Command & Control (C2) combat overhaul, Conduct of Battle & Fleet Doctrine system, campaign Fleet Organization, Tactical Map Warroom (`Tab`) visualizer, and dynamic battle music controller for **Starsector `0.98.5a-RC10` & `0.98a-RC8`** (single dual-compatible JAR across Windows, macOS, and Linux, with native `1280x720` through 4K/High-DPI responsive UI support).
 
 ---
 
@@ -190,7 +190,7 @@ bash test.sh
 | :--- | :--- |
 | `src/divisionai/DivisionModel.java` | Core enums (`DivisionArchetype` x16, `MissionContextType`, `BattlePhase`, `DivisionIntentType`, `OtcOrderType`) and runtime state (`CommanderProfile`, `DivisionState`, `BattleGroupState`). |
 | `src/divisionai/PermanentDivisionManager.java` | Campaign persistence (`divisionai_permanent_divisions_v2`, `divisionai_fleet_doctrine_v1`), 16 doctrine enums (`OtcAuthority`, `FleetWideFormation`, `DivisionFormation`, etc.), ship archetype classifier, and campaign-to-combat bridge. |
-| `src/divisionai/ShipCapabilityProfile.java` | Inspects `ShipAPI` / `FleetMemberAPI` hull class, DP cost (`resolveShipFpStrength`), weapon arcs/ranges, `AIHints.STRIKE` missiles, PD weight, and fighter wings. |
+| `src/divisionai/ShipCapabilityProfile.java` | Inspects `ShipAPI` / `FleetMemberAPI` hull class, physical TSFC mass (`intrinsicTsfMass`), weapon arcs/ranges, `AIHints.STRIKE` missiles, PD weight, and fighter wings. |
 | `src/divisionai/JsonReflectBridge.java` | `MethodHandles`-based bridge for `Global.getSettings().loadJSON` / `getMergedJSONForMod` and `org.json.JSONObject` / `JSONArray` using `Object`-only signatures. |
 | `src/divisionai/FactionLibrary.java` | Loads `mod/data/config/division_faction_library.json` (139 vanilla + modded faction IDs, aliases, and cultural nomenclature mappings). |
 | `src/divisionai/FactionFleetDoctrines.java` | Loads `mod/data/config/division_faction_doctrines.json` (lore-accurate faction `FleetDoctrineConfig` presets) and manages persistent NPC faction division tables (`$divisionai_factionDivisionTables_v1`). |
@@ -207,7 +207,7 @@ bash test.sh
 | `src/divisionai/BattlefieldFirepowerEvaluator.java` | Evaluates 24-sector Polar Firepower Roses (`updateSingleShipRose`), L/U-cordon crossfire indices, Directional Time Envelopes (`computeDirectionalTimeEnvelope`), 3-tier Directional Space Zones of Control (`computeDirectionalSpaceEnvelope`), and Alpha Core Convergence scores. |
 | `src/divisionai/VoidstrikeCoordinator.java` | 3-stage carrier Voidstrike staging (Orbit Carrier -> Marshal Point -> Attack Run), squadron formations, multi-division Voidstrike clustering, and live `"Voidstrike #"` tracking. |
 | `src/divisionai/ShipSystemCoordinator.java` | Generic 7-archetype `ShipSystemSpecAPI` classifier (`LINEAR_RAM_DRIVE`, `LINEAR_THRUST_DRIVE`, `OMNI_AGILITY_JETS`, `BLINK_DISPLACER`, `OFFENSIVE_AMP`, `DEFENSIVE_BULWARK`, `TACTICAL_DEPLOYABLE`), opening scouting linear-burst discipline, Stage 1 (free vs. cautious) marshaling, Stage 2 synchronized division/OTC ignition, and standoff/post-impact toggle cutoffs. |
-| `src/divisionai/DivisionOtcCommandManager.java` | OTC commander/flagship resolution, flagship-loss command disruption (`120s` OTC / `30s` subordinate blackout), Alpha Core assumption-of-command comms modal, and mid-battle OTC reassignment. |
+| `src/divisionai/DivisionOtcCommandManager.java` | OTC commander/flagship resolution, flagship-loss command disruption (flagship / other: regular `60s / 30s`, Convergence `20s / 10s`; immediate same-fleet Convergence succession, no delay on retreat), Alpha Core assumption-of-command comms modal, and mid-battle OTC reassignment. |
 | `src/divisionai/DivisionAutoFormer.java` | Auto-forms NPC/Allied combat divisions at battle start, syncs Player Permanent Divisions (`syncPlayerPermanentDivisionsOnly`), and absorbs reinforcement waves. |
 | `src/divisionai/DivisionCombatLog.java` | Logs C2 events to `starsector.log` and filters HUD chatter by `ChatterVerbosity`. |
 | `src/divisionai/DynamicBattleMusicController.java` | State-machine battle music controller (`CALM`, `ACTIVE`, `INTENSE`, `VICTORY`, `DEFEAT`) with custom OGG streaming (`OggPcmLoader.java`, `StreamingOggPlayer.java`, `NativeOpenALBridge.java`). |

@@ -1473,7 +1473,6 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         pruneLeakedWarroomOrderArrows();
         if (!attachedToWarroom || engine == null) return;
         if (!BattlefieldFirepowerEvaluator.isCommandViewWindowActive(engine)) return;
-        if (!DivisionAISettings.isTacticalMapOverlayEnabled()) return;
 
         CombatUIAPI ui = engine.getCombatUI();
         if (ui == null || !ui.isShowingCommandUI()) {
@@ -1658,29 +1657,34 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
 
         long tAfterGeom = System.nanoTime();
 
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushMatrix();
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glEnable(GL11.GL_LINE_SMOOTH);
+        boolean showDivisionBubbles = TsfcWarroomRenderer.isDivisionBubblesVisible();
+        boolean showDivisionText = TsfcWarroomRenderer.isDivisionTextVisible();
 
-        // 1. Layer 1: Render unbroken fluid warship division polygons in a single batched GL_TRIANGLES pass
-        renderAllDivisionPolygonsBatched(renderedPolys, basePolyAlpha);
+        if (showDivisionBubbles) {
+            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+            GL11.glPushMatrix();
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_LINE_SMOOTH);
 
-        // 2. Layer 1b: Render thickly striped overlap zones in a single batched GL_TRIANGLES pass
-        if (!cachedOverlapStripeBands.isEmpty()) {
-            renderCachedOverlapPolygonStripes(cachedOverlapStripeBands, basePolyAlpha);
+            // 1. Layer 1: Render unbroken fluid warship division polygons in a single batched GL_TRIANGLES pass
+            renderAllDivisionPolygonsBatched(renderedPolys, basePolyAlpha);
+
+            // 2. Layer 1b: Render thickly striped overlap zones in a single batched GL_TRIANGLES pass
+            if (!cachedOverlapStripeBands.isEmpty()) {
+                renderCachedOverlapPolygonStripes(cachedOverlapStripeBands, basePolyAlpha);
+            }
+
+            // 2b. Layer 2 (Feature A): Render Strike Craft division polygons on their own dedicated layer above ship polygons
+            //     with dashed borders mimicking the Point Defense (PD) projection in the Firepower overlay.
+            if (!strikeCraftPolys.isEmpty()) {
+                renderStrikeCraftDivisionPolygons(strikeCraftPolys, basePolyAlpha, fade);
+            }
+
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-
-        // 2b. Layer 2 (Feature A): Render Strike Craft division polygons on their own dedicated layer above ship polygons
-        //     with dashed borders mimicking the Point Defense (PD) projection in the Firepower overlay.
-        if (!strikeCraftPolys.isEmpty()) {
-            renderStrikeCraftDivisionPolygons(strikeCraftPolys, basePolyAlpha, fade);
-        }
-
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
 
         long tAfterPolys = System.nanoTime();
 
@@ -1688,8 +1692,10 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         boolean useMiniSpritesForTsfc = anyTsfcVisible && DivisionAISettings.isTsfcMiniShipSpritesEnabled();
         syncRegularCommandSpritesVisibility(useMiniSpritesForTsfc);
 
-        // 3. Render Time, Space, Firepower, and Convergence map layers (when toggled ON) UNDER ship sprites & waypoints
+        // 3. Render C2, Time, Space, Firepower, and Convergence map layers (when toggled ON) UNDER ship sprites & waypoints
         float tsfcFade = fade * DivisionAISettings.getTsfcWarroomOpacityMult();
+        TsfcWarroomRenderer.renderC2OverlayScreenSpace(
+                engine, scale, offsetX, offsetY, fade, playerGroup, alliedAiGroup, false);
         TsfcWarroomRenderer.renderTimeSpaceAndConvergenceScreenSpace(
                 engine, scale, offsetX, offsetY, tsfcFade, playerGroup, alliedAiGroup, enemyGroup);
         TsfcWarroomRenderer.renderFirepowerRosesScreenSpace(
@@ -1711,19 +1717,21 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         long tAfterTsfc = System.nanoTime();
 
         // 4. Render division waypoints & tactical intent vectors for friendly divisions above TSFC & ship sprites
-        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        GL11.glPushMatrix();
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glEnable(GL11.GL_LINE_SMOOTH);
-        for (RenderedDivisionPolygon rp : renderedPolys) {
-            if (!rp.isEnemy && rp.isPrimaryDroplet) {
-                renderDivisionWaypointsAndIntent(rp, scale, offsetX, offsetY, friendlyLineAlpha, playerFog);
+        if (showDivisionBubbles) {
+            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+            GL11.glPushMatrix();
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_BLEND);
+            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glEnable(GL11.GL_LINE_SMOOTH);
+            for (RenderedDivisionPolygon rp : renderedPolys) {
+                if (!rp.isEnemy && rp.isPrimaryDroplet) {
+                    renderDivisionWaypointsAndIntent(rp, scale, offsetX, offsetY, friendlyLineAlpha, playerFog);
+                }
             }
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
 
         // 4b. Render Fleet Flagship (gold star) and Division Leader (silver star) badges on top of ship sprites & TSFC
         renderFlagshipStarsOnTopLayer(cachedFleetFlagships, cachedDivisionFlagships, scale, offsetX, offsetY, fade);
@@ -1731,15 +1739,22 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
         long tAfterStars = System.nanoTime();
 
         // 5. Render de-conflicted division labels anchored to the primary division droplet entity
-        for (RenderedDivisionPolygon rp : renderedPolys) {
-            if (rp.isPrimaryDroplet) {
-                renderDivisionEntityLabel(rp, fade, cachedFleetFlagships);
+        if (showDivisionText) {
+            for (RenderedDivisionPolygon rp : renderedPolys) {
+                if (rp.isPrimaryDroplet) {
+                    renderDivisionEntityLabel(rp, fade, cachedFleetFlagships);
+                }
             }
+
+            // 5b. Render "Voidstrike #" labels anchored cleanly to their visible Strike Craft envelopes
+            // (refreshed at top of render() in lockstep with Strike Craft Voidstrike envelopes)
+            renderVoidstrikeLabels(playerFog, scale, offsetX, offsetY, fade, renderedPolys, strikeCraftPolys);
         }
 
-        // 5b. Render "Voidstrike #" labels anchored cleanly to their visible Strike Craft envelopes
-        // (refreshed at top of render() in lockstep with Strike Craft Voidstrike envelopes)
-        renderVoidstrikeLabels(playerFog, scale, offsetX, offsetY, fade, renderedPolys, strikeCraftPolys);
+        if (TsfcWarroomRenderer.isC2OverlayVisible()) {
+            TsfcWarroomRenderer.renderC2OverlayLabelsOnWarroom(
+                    engine, scale, offsetX, offsetY, fade, playerGroup, alliedAiGroup);
+        }
 
         long tAfterLabels = System.nanoTime();
 
@@ -2016,7 +2031,7 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
             ShipAPI bestVisFlag = hullMembers.get(0);
             float bestVisFp = -1f;
             for (ShipAPI vis : hullMembers) {
-                float fp = ShipCapabilityProfile.resolveShipFpStrength(vis);
+                float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(vis);
                 if (fp > bestVisFp) {
                     bestVisFp = fp;
                     bestVisFlag = vis;
@@ -5385,7 +5400,7 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
             if (alive.isEmpty()) continue;
             ShipAPI flag = resolveActiveFlagship(div, alive);
             if (flag == null || !isEligibleCommandMapShip(flag, playerFog)) continue;
-            float fp = ShipCapabilityProfile.resolveShipFpStrength(flag);
+            float fp = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(flag);
             if (fp > bestFp) {
                 bestFp = fp;
                 bestFlag = flag;
@@ -6039,11 +6054,10 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                 div.nomenclatureCategory != null
                         ? div.nomenclatureCategory
                         : rp.battleGroup.nomenclatureCategory;
-        String liveCallsign = DivisionNomenclature.resolveDynamicDivisionDisplayName(
-                nomCat,
-                div.archetype,
-                div.divisionNumber,
-                div.displayName);
+        String liveCallsign = DivisionNomenclature.advanceCombatDivisionDynamicName(
+                this.engine,
+                div,
+                nomCat);
 
         String cacheKeyOverride = (nomCat == DivisionNomenclature.NomenclatureCategory.THREAT_SWARM)
                 ? ("THREAT_DIV:" + div.id)
@@ -6099,6 +6113,65 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                 subLabel.getPosition().setSize(subW + 10f, subH + 4f);
                 subLabel.getPosition().setLocation(cx - (subW * 0.5f), cy - 2f);
                 subLabel.render(fade * 0.88f);
+            }
+            if (TsfcWarroomRenderer.isC2OverlayVisible()) {
+                float nowC2 = (this.engine != null) ? this.engine.getTotalElapsedTime(false) : 0f;
+                String c2Tag = TsfcWarroomRenderer.buildDivisionC2StatusTag(div, rp.battleGroup, nowC2);
+                if (c2Tag != null && !c2Tag.isEmpty()) {
+                    String c2KeyOverride = "C2_SUB:" + div.id;
+                    String c2MapKey = getLabelMapKey(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
+                    LabelAPI c2Lbl = getOrCreateLabel(c2Tag, c2KeyOverride, false, rp.isAlliedAi, true);
+                    if (c2Lbl != null) {
+                        Color accentCol = TsfcWarroomRenderer.resolveDivisionC2TagAccentColor(div, rp.battleGroup, nowC2);
+                        boolean earmarked = TsfcWarroomRenderer.isDivisionOtcEarmarked(div, rp.battleGroup, nowC2);
+                        c2Lbl.setColor(accentCol);
+                        float c2W = getCachedLabelWidth(c2MapKey, c2Lbl, c2Tag);
+                        float c2H = getCachedLabelHeight(c2MapKey, c2Lbl, c2Tag);
+                        float leftPad = earmarked ? 8f : 5f;
+                        float rightPad = 5f;
+                        float textOffsetX = earmarked ? 1.5f : 0f;
+                        float bx0 = Math.round(cx - (c2W * 0.5f) - leftPad + textOffsetX);
+                        float by0 = Math.round(cy - 18f - 2f);
+                        float bx1 = Math.round(cx + (c2W * 0.5f) + rightPad + textOffsetX);
+                        float by1 = Math.round(cy - 18f + c2H + 2f);
+                        float ar = accentCol.getRed() / 255f;
+                        float ag = accentCol.getGreen() / 255f;
+                        float ab = accentCol.getBlue() / 255f;
+                        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+                        GL11.glDisable(GL11.GL_TEXTURE_2D);
+                        GL11.glEnable(GL11.GL_BLEND);
+                        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                        GL11.glColor4f(0.022f, 0.045f, 0.072f, (earmarked ? 0.93f : 0.72f) * fade);
+                        GL11.glBegin(GL11.GL_QUADS);
+                        GL11.glVertex2f(bx0, by0);
+                        GL11.glVertex2f(bx1, by0);
+                        GL11.glVertex2f(bx1, by1);
+                        GL11.glVertex2f(bx0, by1);
+                        GL11.glEnd();
+                        if (earmarked) {
+                            // 3px left status accent bar so OTC-earmarked divisions pop immediately over Autonomous ones
+                            GL11.glColor4f(ar, ag, ab, 0.96f * fade);
+                            GL11.glBegin(GL11.GL_QUADS);
+                            GL11.glVertex2f(bx0, by0);
+                            GL11.glVertex2f(bx0 + 3f, by0);
+                            GL11.glVertex2f(bx0 + 3f, by1);
+                            GL11.glVertex2f(bx0, by1);
+                            GL11.glEnd();
+                        }
+                        GL11.glLineWidth(earmarked ? 1.15f : 1.0f);
+                        GL11.glColor4f(ar, ag, ab, (earmarked ? 0.62f : 0.28f) * fade);
+                        GL11.glBegin(GL11.GL_LINE_LOOP);
+                        GL11.glVertex2f(bx0, by0);
+                        GL11.glVertex2f(bx1, by0);
+                        GL11.glVertex2f(bx1, by1);
+                        GL11.glVertex2f(bx0, by1);
+                        GL11.glEnd();
+                        GL11.glPopAttrib();
+                        c2Lbl.getPosition().setSize(c2W + 10f, c2H + 4f);
+                        c2Lbl.getPosition().setLocation(cx - (c2W * 0.5f) + textOffsetX, cy - 18f);
+                        c2Lbl.render(fade * (earmarked ? 0.98f : 0.82f));
+                    }
+                }
             }
         }
     }

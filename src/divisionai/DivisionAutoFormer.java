@@ -40,8 +40,8 @@ import java.util.Set;
  */
 public class DivisionAutoFormer {
 
-    private static final int MAX_MONOTYPE_DIV_SIZE = 4;
-    private static final int MAX_FRIGATE_DIV_SIZE = 5;
+    private static final int MAX_MONOTYPE_DIV_SIZE = 6;
+    private static final int MAX_FRIGATE_DIV_SIZE = 6;
     private static volatile CombatEngineAPI activeCombatEngine = null;
 
     public static void setActiveCombatEngine(CombatEngineAPI engine) {
@@ -106,9 +106,9 @@ public class DivisionAutoFormer {
                 if (s == null || !s.isAlly()) continue;
                 PersonAPI cap = s.getCaptain();
                 if (cap != null && !cap.isDefault()) {
-                    float fp = ShipCapabilityProfile.resolveShipFpStrength(s);
-                    if (fp > bestFp) {
-                        bestFp = fp;
+                    float tsf = ShipCapabilityProfile.resolveShipLiveTsfPower(s);
+                    if (tsf > bestFp) {
+                        bestFp = tsf;
                         commander = cap;
                     }
                 }
@@ -157,7 +157,7 @@ public class DivisionAutoFormer {
         Collections.sort(unassigned, new Comparator<ShipCapabilityProfile>() {
             @Override
             public int compare(ShipCapabilityProfile a, ShipCapabilityProfile b) {
-                int cmp = Float.compare(b.fpStrength, a.fpStrength);
+                int cmp = Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 if (cmp != 0) return cmp;
                 return Float.compare(a.ship.getLocation().x, b.ship.getLocation().x);
             }
@@ -294,7 +294,7 @@ public class DivisionAutoFormer {
         Collections.sort(unassigned, new Comparator<ShipCapabilityProfile>() {
             @Override
             public int compare(ShipCapabilityProfile a, ShipCapabilityProfile b) {
-                int cmp = Float.compare(b.fpStrength, a.fpStrength);
+                int cmp = Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 if (cmp != 0) return cmp;
                 return Float.compare(a.ship.getLocation().x, b.ship.getLocation().x);
             }
@@ -551,6 +551,16 @@ public class DivisionAutoFormer {
             }
         }
 
+        int capMax = (doc != null) ? Math.max(1, doc.getMax(PermanentDivisionManager.DoctrineHullCategory.CAPITAL)) : MAX_MONOTYPE_DIV_SIZE;
+        int cruMax = (doc != null) ? Math.max(1, doc.getMax(PermanentDivisionManager.DoctrineHullCategory.CRUISER)) : MAX_MONOTYPE_DIV_SIZE;
+        int desMax = (doc != null) ? Math.max(1, doc.getMax(PermanentDivisionManager.DoctrineHullCategory.DESTROYER)) : MAX_MONOTYPE_DIV_SIZE;
+        int friMax = (doc != null) ? Math.max(1, doc.getMax(PermanentDivisionManager.DoctrineHullCategory.FRIGATE)) : MAX_FRIGATE_DIV_SIZE;
+        int auxMax = (doc != null) ? Math.max(4, doc.getMax(PermanentDivisionManager.DoctrineHullCategory.FREIGHTER)) : MAX_FRIGATE_DIV_SIZE;
+        int capMinTarget = Math.min(3, capMax);
+        int cruMinTarget = Math.min(3, cruMax);
+        int desMinTarget = Math.min(3, desMax);
+        int friMinTarget = Math.min(3, friMax);
+
         if (battleGroup.missionContext == MissionContextType.REARGUARD_ACTION) {
             // In rearguard escape, pair carriers with organic escorts as Mixed Carrier Divisions
             for (int i = 0; i < carriers.size(); i += 2) {
@@ -576,38 +586,50 @@ public class DivisionAutoFormer {
                 newlyCreated.add(div);
             }
         } else {
-            newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.FLEET_CARRIER_DIVISION, fleetCarriers, 2));
-            newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.LIGHT_CARRIER_DIVISION, lightCarriers, 3));
-            newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.ESCORT_CARRIER_DIVISION, escortCarriers, 4));
+            int totalCarriers = fleetCarriers.size() + lightCarriers.size() + escortCarriers.size();
+            int nonEmptyCvBuckets = (fleetCarriers.isEmpty() ? 0 : 1)
+                    + (lightCarriers.isEmpty() ? 0 : 1)
+                    + (escortCarriers.isEmpty() ? 0 : 1);
+            boolean anySmallCvBucket = (!fleetCarriers.isEmpty() && fleetCarriers.size() < 3)
+                    || (!lightCarriers.isEmpty() && lightCarriers.size() < 3)
+                    || (!escortCarriers.isEmpty() && escortCarriers.size() < 3);
+            int carrierGrpMax = Math.max(3, Math.max(capMax, cruMax));
+            if (totalCarriers > 0 && nonEmptyCvBuckets >= 2 && (totalCarriers <= carrierGrpMax || anySmallCvBucket)) {
+                List<ShipCapabilityProfile> combinedCarriers = new ArrayList<>(totalCarriers);
+                combinedCarriers.addAll(fleetCarriers);
+                combinedCarriers.addAll(lightCarriers);
+                combinedCarriers.addAll(escortCarriers);
+                newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.CARRIER_GROUP, combinedCarriers, carrierGrpMax));
+            } else {
+                newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.FLEET_CARRIER_DIVISION, fleetCarriers, capMax));
+                newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.LIGHT_CARRIER_DIVISION, lightCarriers, cruMax));
+                newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.ESCORT_CARRIER_DIVISION, escortCarriers, desMax));
+            }
         }
 
-        // 2. Form Capital Divisions (Battlecarrier, Battlecruiser, Missile Battleship, Battleship).
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.BATTLECARRIER_DIVISION, battlecarriers, 2));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.BATTLECRUISER_DIVISION, battlecruisers, 2));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_BATTLESHIP_DIVISION, missileCapitals, 2));
-        for (int i = 0; i < capitals.size(); i += 2) {
-            List<ShipCapabilityProfile> group = new ArrayList<>();
-            ShipCapabilityProfile cap = capitals.get(i);
-            group.add(cap);
-            if (i + 1 < capitals.size()) {
-                group.add(capitals.get(i + 1));
-            }
-            if (group.size() == 1 && lineCruisers.size() == 1 && strikeCruisers.isEmpty() && missileCruisers.isEmpty()) {
-                group.add(lineCruisers.remove(0));
-            }
-            DivisionState div = createDivision(battleGroup, DivisionArchetype.BATTLESHIP_DIVISION, group);
-            newlyCreated.add(div);
+        // 2. Form Capital Divisions (Battlecarrier, Battlecruiser, Missile Battleship, Battleship):
+        //    Respect explicit AutoAssignScheme separation (e.g., UAF/Mayasura Battlecarrier Divisions);
+        //    for under-strength 1-2 capital Battle Divisions, reinforce with compatible heavy line cruisers
+        //    into a cohesive 3-6 ship Battle Division when the remaining cruiser pool stays intact (0 or >= 3).
+        if (!capitals.isEmpty() && capitals.size() < capMinTarget) {
+            long bSeed = computeCombatDivisionSizingSeed(battleGroup, DivisionArchetype.BATTLESHIP_DIVISION, capitals);
+            int battleTarget = PermanentDivisionManager.rollRandomizedDivisionTargetCap(capMinTarget, capMax, bSeed);
+            reinforceUnderStrengthCombatCapitalsWithCruisers(capitals, lineCruisers, capMinTarget, battleTarget);
         }
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.BATTLECARRIER_DIVISION, battlecarriers, capMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.BATTLECRUISER_DIVISION, battlecruisers, capMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_BATTLESHIP_DIVISION, missileCapitals, capMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.BATTLESHIP_DIVISION, capitals, capMax));
 
-        // 3. Form Cruiser Divisions (missile cruisers, strike cruisers, phase cruisers, line cruisers).
+        // 3. Form Cruiser Divisions (missile cruisers, strike cruisers, medium battlecarriers, phase cruisers, line cruisers).
         if (strikeCruisers.size() == 1 && !lineCruisers.isEmpty()) {
             lineCruisers.add(strikeCruisers.remove(0));
         }
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_CRUISER_DIVISION, missileCruisers, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_CRUISER_DIVISION, strikeCruisers, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION, mediumBattlecarriers, 3));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.PHASE_CRUISER_DIVISION, phaseCruisers, 3));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.CRUISER_DIVISION, lineCruisers, MAX_MONOTYPE_DIV_SIZE));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_CRUISER_DIVISION, missileCruisers, cruMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_CRUISER_DIVISION, strikeCruisers, cruMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION, mediumBattlecarriers, cruMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.PHASE_CRUISER_DIVISION, phaseCruisers, cruMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.CRUISER_DIVISION, lineCruisers, cruMax));
 
         // 4. Form Destroyer Divisions (missile destroyers, strike destroyers, light battlecarriers, line/escort destroyers).
         List<ShipCapabilityProfile> gunDestroyers = new ArrayList<>();
@@ -617,24 +639,61 @@ public class DivisionAutoFormer {
             gunDestroyers.add(strikeDestroyers.remove(0));
         }
 
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_DESTROYER_DIVISION, missileDestroyers, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_DESTROYER_DIVISION, strikeDestroyers, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION, lightBattlecarriers, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.DESTROYER_DIVISION, gunDestroyers, MAX_MONOTYPE_DIV_SIZE));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_DESTROYER_DIVISION, missileDestroyers, desMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_DESTROYER_DIVISION, strikeDestroyers, desMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION, lightBattlecarriers, desMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.DESTROYER_DIVISION, gunDestroyers, desMax));
 
         // 5. Form Frigate, Strike Frigate, Missile Frigate, Phase, & Missile Phase Divisions
         if (strikeFrigates.size() == 1 && !screenFrigates.isEmpty()) {
             screenFrigates.add(strikeFrigates.remove(0));
         }
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_FRIGATE_DIVISION, missileFrigates, MAX_FRIGATE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_FRIGATE_DIVISION, strikeFrigates, MAX_FRIGATE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.FRIGATE_DIVISION, screenFrigates, MAX_FRIGATE_DIV_SIZE));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_FRIGATE_DIVISION, missileFrigates, friMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.STRIKE_FRIGATE_DIVISION, strikeFrigates, friMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.FRIGATE_DIVISION, screenFrigates, friMax));
 
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_PHASE_DIVISION, missilePhaseShips, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.PHASE_DIVISION, phaseShips, MAX_MONOTYPE_DIV_SIZE));
-        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.SERVICE_GROUP, auxiliaries, MAX_FRIGATE_DIV_SIZE));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.MISSILE_PHASE_DIVISION, missilePhaseShips, friMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.PHASE_DIVISION, phaseShips, friMax));
+        newlyCreated.addAll(chunkIntoDivisions(battleGroup, DivisionArchetype.SERVICE_GROUP, auxiliaries, auxMax));
 
         return newlyCreated;
+    }
+
+    private static void reinforceUnderStrengthCombatCapitalsWithCruisers(
+            List<ShipCapabilityProfile> capitals,
+            List<ShipCapabilityProfile> cruiserPool,
+            int minTarget,
+            int targetCap) {
+        if (capitals == null || cruiserPool == null || capitals.isEmpty() || cruiserPool.isEmpty()) return;
+        if (capitals.size() >= minTarget) return;
+        int combined = capitals.size() + cruiserPool.size();
+        if (combined <= targetCap) {
+            capitals.addAll(cruiserPool);
+            cruiserPool.clear();
+            return;
+        }
+        int desiredTotal = Math.min(targetCap, Math.max(minTarget, capitals.size() + 2));
+        int canSpare = cruiserPool.size() - minTarget;
+        int pullCount = Math.min(desiredTotal - capitals.size(), canSpare);
+        for (int k = 0; k < pullCount; k++) {
+            capitals.add(cruiserPool.remove(0));
+        }
+    }
+
+    private static long computeCombatDivisionSizingSeed(
+            BattleGroupState battleGroup,
+            DivisionArchetype archetype,
+            List<ShipCapabilityProfile> pool) {
+        long h = 0x9E3779B97F4A7C15L;
+        if (battleGroup != null) {
+            h = h * 31L + battleGroup.side * 1315423911L;
+            if (battleGroup.factionId != null) h = h * 31L + battleGroup.factionId.hashCode();
+        }
+        if (archetype != null) h = h * 31L + archetype.ordinal() * 2654435761L;
+        if (pool != null && !pool.isEmpty() && pool.get(0) != null && pool.get(0).ship != null && pool.get(0).ship.getId() != null) {
+            h = h * 31L + pool.get(0).ship.getId().hashCode();
+        }
+        return h;
     }
 
     private static String resolveProfileHullFamilyKey(ShipCapabilityProfile p) {
@@ -665,6 +724,8 @@ public class DivisionAutoFormer {
         List<DivisionState> out = new ArrayList<>();
         if (pool.isEmpty()) return out;
         int cap = Math.max(1, Math.min(PermanentDivisionManager.MAX_DIVISION_SIZE, maxPerDiv));
+        int minT = Math.min(3, cap);
+        long seed = computeCombatDivisionSizingSeed(battleGroup, archetype, pool);
 
         Map<String, List<ShipCapabilityProfile>> byFamily = new LinkedHashMap<>();
         for (ShipCapabilityProfile p : pool) {
@@ -678,7 +739,6 @@ public class DivisionAutoFormer {
             grp.add(p);
         }
 
-        final Map<String, Integer> remByFam = new HashMap<>();
         for (Map.Entry<String, List<ShipCapabilityProfile>> e : byFamily.entrySet()) {
             List<ShipCapabilityProfile> grp = e.getValue();
             final Map<String, Integer> exactCounts = new HashMap<>();
@@ -697,10 +757,9 @@ public class DivisionAutoFormer {
                     if (cntA != cntB) return Integer.compare(cntB, cntA);
                     int exCmp = exA.compareTo(exB);
                     if (exCmp != 0) return exCmp;
-                    return Float.compare(b.fpStrength, a.fpStrength);
+                    return Float.compare(b.intrinsicTsfMass, a.intrinsicTsfMass);
                 }
             });
-            remByFam.put(e.getKey(), grp.size() % cap);
         }
 
         List<String> sortedFams = new ArrayList<>(byFamily.keySet());
@@ -710,73 +769,155 @@ public class DivisionAutoFormer {
                 int sA = byFamily.get(a).size();
                 int sB = byFamily.get(b).size();
                 if (sA != sB) return Integer.compare(sB, sA);
-                return Float.compare(byFamily.get(b).get(0).fpStrength, byFamily.get(a).get(0).fpStrength);
+                return Float.compare(byFamily.get(b).get(0).intrinsicTsfMass, byFamily.get(a).get(0).intrinsicTsfMass);
             }
         });
 
-        int totalFams = sortedFams.size();
-        List<List<ShipCapabilityProfile>> pureFull = new ArrayList<>();
-        List<List<ShipCapabilityProfile>> remGroups = new ArrayList<>();
+        List<List<ShipCapabilityProfile>> finalized = new ArrayList<>();
+        List<List<ShipCapabilityProfile>> smallGroups = new ArrayList<>();
+        long state = seed;
 
         for (String fam : sortedFams) {
             List<ShipCapabilityProfile> grp = byFamily.get(fam);
-            if (grp.size() > cap) {
-                int otherRemSum = 0;
-                for (Map.Entry<String, Integer> re : remByFam.entrySet()) {
-                    if (!fam.equals(re.getKey()) && re.getValue() > 0) otherRemSum += re.getValue();
-                }
+            state = state * 6364136223846793005L + fam.hashCode() * 1442695040888963407L;
+            if (grp.size() >= minT) {
+                List<Integer> sliceSizes = PermanentDivisionManager.planRandomizedDivisionSizes(grp.size(), minT, cap, state);
                 int idx = 0;
-                while (idx < grp.size()) {
-                    int remaining = grp.size() - idx;
-                    int take = Math.min(cap, remaining);
-                    if ((grp.size() % cap) == 1 && otherRemSum == 0 && remaining > cap && (remaining - take) == 1 && take > 2) {
-                        take -= 1;
+                for (int sz : sliceSizes) {
+                    int end = Math.min(grp.size(), idx + sz);
+                    if (end > idx) {
+                        finalized.add(new ArrayList<>(grp.subList(idx, end)));
                     }
-                    List<ShipCapabilityProfile> sl = new ArrayList<>(grp.subList(idx, idx + take));
-                    if (sl.size() == cap || (otherRemSum == 0 && totalFams == 1)) {
-                        pureFull.add(sl);
+                    idx = end;
+                }
+            } else {
+                smallGroups.add(new ArrayList<>(grp));
+            }
+        }
+
+        if (!smallGroups.isEmpty()) {
+            Collections.sort(smallGroups, new Comparator<List<ShipCapabilityProfile>>() {
+                @Override
+                public int compare(List<ShipCapabilityProfile> a, List<ShipCapabilityProfile> b) {
+                    if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
+                    return Float.compare(b.get(0).intrinsicTsfMass, a.get(0).intrinsicTsfMass);
+                }
+            });
+            int smallTotal = 0;
+            for (List<ShipCapabilityProfile> sg : smallGroups) smallTotal += sg.size();
+            if (smallTotal < minT && !finalized.isEmpty()) {
+                for (List<ShipCapabilityProfile> sg : smallGroups) {
+                    for (ShipCapabilityProfile p : sg) {
+                        List<ShipCapabilityProfile> bestHost = null;
+                        int bestSz = Integer.MAX_VALUE;
+                        for (List<ShipCapabilityProfile> d : finalized) {
+                            if (d.size() < cap && d.size() < bestSz) {
+                                bestSz = d.size();
+                                bestHost = d;
+                            }
+                        }
+                        if (bestHost != null) {
+                            bestHost.add(p);
+                        } else {
+                            List<ShipCapabilityProfile> extra = new ArrayList<>();
+                            extra.add(p);
+                            finalized.add(extra);
+                        }
+                    }
+                }
+            } else {
+                List<Integer> binTargets = PermanentDivisionManager.planRandomizedDivisionSizes(smallTotal, minT, cap, state ^ 0x517CC1B727220A95L);
+                List<List<ShipCapabilityProfile>> packedBins = new ArrayList<>(binTargets.size());
+                for (int k = 0; k < binTargets.size(); k++) {
+                    packedBins.add(new ArrayList<ShipCapabilityProfile>(binTargets.get(k)));
+                }
+                List<ShipCapabilityProfile> overflow = new ArrayList<>();
+                for (List<ShipCapabilityProfile> sg : smallGroups) {
+                    int bestIdx = -1;
+                    int bestSlack = Integer.MAX_VALUE;
+                    for (int b = 0; b < packedBins.size(); b++) {
+                        int slack = binTargets.get(b) - (packedBins.get(b).size() + sg.size());
+                        if (slack >= 0 && slack < bestSlack) {
+                            bestSlack = slack;
+                            bestIdx = b;
+                        }
+                    }
+                    if (bestIdx >= 0) {
+                        packedBins.get(bestIdx).addAll(sg);
                     } else {
-                        remGroups.add(sl);
+                        overflow.addAll(sg);
                     }
-                    idx += take;
                 }
-            } else if (grp.size() == cap) {
-                pureFull.add(new ArrayList<>(grp));
-            } else {
-                remGroups.add(new ArrayList<>(grp));
-            }
-        }
-
-        Collections.sort(remGroups, new Comparator<List<ShipCapabilityProfile>>() {
-            @Override
-            public int compare(List<ShipCapabilityProfile> a, List<ShipCapabilityProfile> b) {
-                if (a.size() != b.size()) return Integer.compare(b.size(), a.size());
-                return Float.compare(b.get(0).fpStrength, a.get(0).fpStrength);
-            }
-        });
-
-        List<List<ShipCapabilityProfile>> packedBins = new ArrayList<>();
-        for (List<ShipCapabilityProfile> grp : remGroups) {
-            List<ShipCapabilityProfile> bestBin = null;
-            int bestSlack = Integer.MAX_VALUE;
-            for (List<ShipCapabilityProfile> bin : packedBins) {
-                int slack = cap - (bin.size() + grp.size());
-                if (slack >= 0 && slack < bestSlack) {
-                    bestSlack = slack;
-                    bestBin = bin;
+                for (ShipCapabilityProfile p : overflow) {
+                    int bestIdx = -1;
+                    int bestSlack = -1;
+                    for (int b = 0; b < packedBins.size(); b++) {
+                        int slack = binTargets.get(b) - packedBins.get(b).size();
+                        if (slack > bestSlack) {
+                            bestSlack = slack;
+                            bestIdx = b;
+                        }
+                    }
+                    if (bestIdx >= 0 && bestSlack > 0) {
+                        packedBins.get(bestIdx).add(p);
+                    } else {
+                        boolean placed = false;
+                        for (List<ShipCapabilityProfile> bin : packedBins) {
+                            if (bin.size() < cap) {
+                                bin.add(p);
+                                placed = true;
+                                break;
+                            }
+                        }
+                        if (!placed) {
+                            List<ShipCapabilityProfile> extra = new ArrayList<>();
+                            extra.add(p);
+                            packedBins.add(extra);
+                        }
+                    }
+                }
+                for (List<ShipCapabilityProfile> bin : packedBins) {
+                    if (!bin.isEmpty()) finalized.add(bin);
                 }
             }
-            if (bestBin != null) {
-                bestBin.addAll(grp);
-            } else {
-                packedBins.add(new ArrayList<>(grp));
+        }
+
+        // Anti-splinter rebalance: avoid 1-2 ship tail divisions when pool has >= minT ships
+        for (int i = finalized.size() - 1; i >= 0; i--) {
+            List<ShipCapabilityProfile> small = finalized.get(i);
+            if (small.size() >= minT || finalized.size() <= 1) continue;
+            List<ShipCapabilityProfile> mergeHost = null;
+            int bestSz = Integer.MAX_VALUE;
+            for (int j = 0; j < finalized.size(); j++) {
+                if (j == i) continue;
+                List<ShipCapabilityProfile> cand = finalized.get(j);
+                if (cand.size() + small.size() <= cap && cand.size() < bestSz) {
+                    bestSz = cand.size();
+                    mergeHost = cand;
+                }
+            }
+            if (mergeHost != null) {
+                mergeHost.addAll(small);
+                finalized.remove(i);
+                continue;
+            }
+            while (small.size() < minT) {
+                List<ShipCapabilityProfile> donor = null;
+                int maxSz = minT;
+                for (int j = 0; j < finalized.size(); j++) {
+                    if (j == i) continue;
+                    List<ShipCapabilityProfile> cand = finalized.get(j);
+                    if (cand.size() > maxSz) {
+                        maxSz = cand.size();
+                        donor = cand;
+                    }
+                }
+                if (donor == null) break;
+                small.add(donor.remove(donor.size() - 1));
             }
         }
 
-        for (List<ShipCapabilityProfile> sub : pureFull) {
-            out.add(createDivision(battleGroup, archetype, sub));
-        }
-        for (List<ShipCapabilityProfile> sub : packedBins) {
+        for (List<ShipCapabilityProfile> sub : finalized) {
             out.add(createDivision(battleGroup, archetype, sub));
         }
         return out;
@@ -815,7 +956,9 @@ public class DivisionAutoFormer {
                     break;
                 }
             }
-            if (!duplicate || nameSeq > number + 64) {
+            if (!duplicate
+                    || nomCat == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR
+                    || nameSeq > number + 64) {
                 break;
             }
             nameSeq++;
@@ -827,6 +970,7 @@ public class DivisionAutoFormer {
         CommanderProfile cmdr = new CommanderProfile(captain, displayName + " Cmdr");
 
         DivisionState div = new DivisionState(divId, battleGroup.side, number, archetype, displayName, cmdr);
+        div.isAlliedDivision = isAlliedAi;
         div.nomenclatureCategory = nomCat;
         div.flagship = leaderShip;
         for (ShipCapabilityProfile prof : members) {
@@ -859,7 +1003,7 @@ public class DivisionAutoFormer {
         int ramShips = 0;
 
         for (ShipCapabilityProfile p : div.profiles) {
-            fpSum += p.fpStrength;
+            fpSum += p.intrinsicTsfMass;
             speedSum += p.baseMaxSpeed;
             rangeSum += p.avgWeaponRange;
             if (p.hasHeavyMissileLoadout) missileShips++;
@@ -876,11 +1020,16 @@ public class DivisionAutoFormer {
         }
 
         int count = Math.max(1, div.profiles.size());
-        div.totalFpStrength = fpSum;
         div.avgMaxSpeed = speedSum / count;
+        div.tsfCombatPower = 0f;
+        BattlefieldFirepowerEvaluator.updateDivisionBaseTimeSpace(div);
+        float liveTsf = div.getLiveTsfPower();
+        div.tsfCombatPower = (liveTsf > 0.5f) ? liveTsf : fpSum;
         div.avgEngageRange = rangeSum / count;
         if (!div.profiles.isEmpty()) {
             List<Float> mainBatRanges = new ArrayList<>(div.profiles.size());
+            List<Float> bearingRanges = new ArrayList<>(div.profiles.size());
+            List<Float> strikeRanges = new ArrayList<>(div.profiles.size());
             for (int i = 0, n = div.profiles.size(); i < n; i++) {
                 ShipCapabilityProfile p = div.profiles.get(i);
                 if (p == null) continue;
@@ -891,6 +1040,11 @@ public class DivisionAutoFormer {
                 float r = (p.mainBatteryGunRange > 150f) ? p.mainBatteryGunRange : p.avgWeaponRange;
                 if (r > 150f) {
                     mainBatRanges.add(r);
+                    float br = (p.mainBatteryBearingRange > 150f) ? p.mainBatteryBearingRange : r;
+                    bearingRanges.add(br);
+                }
+                if (p.strikeWeaponRange > 150f) {
+                    strikeRanges.add(p.strikeWeaponRange);
                 }
             }
             if (!mainBatRanges.isEmpty()) {
@@ -898,12 +1052,21 @@ public class DivisionAutoFormer {
                 int sz = mainBatRanges.size();
                 div.medianMainBatteryRange = 0.5f * (mainBatRanges.get((sz - 1) / 2) + mainBatRanges.get(sz / 2));
                 div.minMainBatteryRange = mainBatRanges.get(Math.min(sz - 1, (int) ((sz - 1) * 0.20f)));
+                Collections.sort(bearingRanges);
+                int bsz = bearingRanges.size();
+                div.medianMainBatteryBearingRange = 0.5f * (bearingRanges.get((bsz - 1) / 2) + bearingRanges.get(bsz / 2));
                 if (div.archetype != null
                         && !div.archetype.isCarrierArchetype()
                         && !div.archetype.isMissileArchetype()
                         && div.medianMainBatteryRange > 250f) {
                     div.avgEngageRange = div.medianMainBatteryRange;
                 }
+            }
+            if (!strikeRanges.isEmpty()) {
+                Collections.sort(strikeRanges);
+                int ssz = strikeRanges.size();
+                int idx40 = Math.min(ssz - 1, Math.max(0, (int) ((ssz - 1) * 0.40f)));
+                div.strikeRange = strikeRanges.get(idx40);
             }
         }
         div.primaryMissileLoadoutRatio = (float) primaryMissileShips / (float) count;
@@ -946,73 +1109,41 @@ public class DivisionAutoFormer {
                 || div.archetype == DivisionArchetype.MISSILE_DESTROYER_DIVISION);
 
         // Customizable Fleet Doctrine division-type modifiers (intra-spacing, inter-spacing, standoff, leash, opening & main missions, preferred space)
+        // Spec 01 C2-INV-34: Player and AI faction divisions apply FleetDoctrineConfig symmetrically (including standoff,
+        // strike range, carrier standoff, and doctrinalEngineTelegraph -> activeEngineTelegraph inheritance).
         PermanentDivisionManager.DoctrineDivisionType docType =
                 PermanentDivisionManager.DoctrineDivisionType.forArchetype(div.archetype);
         boolean isPlayerOwnedDiv = (div.side == 0) && (div.flagship == null || !div.flagship.isAlly());
         if (isPlayerOwnedDiv) {
             PermanentDivisionManager.FleetDoctrineConfig docCfg = PermanentDivisionManager.getFleetDoctrine();
-            div.stationSpacing = docCfg.getStationSpacing(docType);
-            div.divisionInterval = docCfg.getDivisionInterval(docType);
-            div.openingPhaseDurationSeconds = docCfg.getOpeningDurationSeconds();
-            div.openingMission = docCfg.getOpeningMission(docType);
-            div.mainMission = docCfg.getMainMission(docType);
-            int cfgStandoff = docCfg.getStandoffRange(docType);
-            div.hasExplicitCustomStandoff = (cfgStandoff != docType.defaultStandoffRangeUnits)
-                    && (cfgStandoff != PermanentDivisionManager.getEffectiveDefaultStandoffRangeUnits(docType));
-            div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                    div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
-            div.stationKeepingMult = docCfg.getStationKeepingMult(docType);
-            div.doctrinalMovementStickiness = docCfg.getMovementStickiness(docType);
-            div.activeMovementStickiness = div.doctrinalMovementStickiness;
-            div.speedGovernorEnabled = docCfg.isSpeedGovernorEnabled();
-            div.doctrinalEngineTelegraph = docCfg.getEngineTelegraph(docType);
-            if (!div.speedGovernorEnabled) {
-                div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
-            } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
-                div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
-            }
-            div.strikeCraftOpeningMission = docCfg.getStrikeCraftOpeningMission(docType);
-            div.strikeCraftMainMission = docCfg.getStrikeCraftMainMission(docType);
-            div.strikeCraftCapReserve = docCfg.getStrikeCraftCapReserve(docType);
-            div.lineStation = docCfg.getLineStation(docType);
-            div.doctrinalFormation = docCfg.getFormation(docType);
+            applyFleetDoctrineConfigToDivision(div, docType, docCfg);
         } else {
             String aiFactionId = resolveAiDivisionFactionId(div);
             PermanentDivisionManager.FleetDoctrineConfig aiDocCfg = (aiFactionId != null && !aiFactionId.isEmpty())
                     ? FactionFleetDoctrines.getDoctrineForFactionId(aiFactionId, null)
                     : null;
             if (aiDocCfg != null) {
-                div.stationSpacing = aiDocCfg.getStationSpacing(docType);
-                div.divisionInterval = aiDocCfg.getDivisionInterval(docType);
-                int cfgStandoff = aiDocCfg.getStandoffRange(docType);
-                div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                        div, docType, cfgStandoff, false);
-                div.stationKeepingMult = aiDocCfg.getStationKeepingMult(docType);
-                div.doctrinalMovementStickiness = aiDocCfg.getMovementStickiness(docType);
-                div.activeMovementStickiness = div.doctrinalMovementStickiness;
-                div.speedGovernorEnabled = aiDocCfg.isSpeedGovernorEnabled();
-                div.doctrinalEngineTelegraph = aiDocCfg.getEngineTelegraph(docType);
-                if (!div.speedGovernorEnabled) {
-                    div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
-                }
-                div.openingPhaseDurationSeconds = aiDocCfg.getOpeningDurationSeconds();
-                div.openingMission = aiDocCfg.getOpeningMission(docType);
-                div.mainMission = aiDocCfg.getMainMission(docType);
-                div.strikeCraftOpeningMission = aiDocCfg.getStrikeCraftOpeningMission(docType);
-                div.strikeCraftMainMission = aiDocCfg.getStrikeCraftMainMission(docType);
-                div.strikeCraftCapReserve = aiDocCfg.getStrikeCraftCapReserve(docType);
-                div.lineStation = aiDocCfg.getLineStation(docType);
-                div.doctrinalFormation = aiDocCfg.getFormation(docType);
+                applyFleetDoctrineConfigToDivision(div, docType, aiDocCfg);
             } else {
                 div.stationSpacing = PermanentDivisionManager.getEffectiveDefaultStationSpacingUnits(docType);
                 div.divisionInterval = PermanentDivisionManager.getEffectiveDefaultDivisionIntervalUnits(docType);
+                float defaultMatchedStandoff = PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(
+                        div, docType, null);
+                div.hasExplicitCustomStandoff = false;
                 div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
-                        div, docType, PermanentDivisionManager.getEffectiveDefaultStandoffRangeUnits(docType), false);
+                        div, docType, defaultMatchedStandoff, false);
+                div.hasExplicitCustomStrikeRange = false;
+                div.carrierStandoffMatchFighterRange = true;
+                div.hasExplicitCustomCarrierStandoff = false;
+                div.carrierStandoffRange = PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(
+                        null, div, docType, null);
                 div.stationKeepingMult = docType.defaultStationKeepingMult;
                 div.speedGovernorEnabled = CombatPhysicsProfile.isSpeedGoverningEnvironment();
                 div.doctrinalEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.AUTO;
                 if (!div.speedGovernorEnabled) {
                     div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+                } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
+                    div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
                 }
                 div.openingPhaseDurationSeconds = 45f;
                 div.openingMission = docType.defaultOpeningMission;
@@ -1023,12 +1154,48 @@ public class DivisionAutoFormer {
                         PermanentDivisionManager.FleetDoctrineConfig.defaultStrikeCraftMainMissionFor(docType);
                 div.strikeCraftCapReserve =
                         PermanentDivisionManager.FleetDoctrineConfig.defaultStrikeCraftCapReserveFor(docType);
+                div.voidstrikeTargetingBias =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeTargetingBiasFor(docType);
+                div.voidstrikeFocusCarriers =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeFocusCarriersFor(docType);
+                div.voidstrikeObservance =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeObservanceFor(docType);
+                div.voidstrikeCoordination =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeCoordinationFor(docType);
+                div.voidstrikeAttackGeometry =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeAttackGeometryFor(docType);
+                div.voidstrikeSplitMode =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSplitModeFor(docType);
+                div.voidstrikeGunneryMode =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeGunneryModeFor(docType);
+                div.voidstrikeAoaCorrection =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeAoaCorrectionFor(docType);
+                div.fighterFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultFighterFormationFor(docType);
+                div.fighterVoidstrikeFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultFighterVoidstrikeFormationFor(docType);
+                div.bomberFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultBomberFormationFor(docType);
+                div.bomberVoidstrikeFormation =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultBomberVoidstrikeFormationFor(docType);
+                div.voidstrikeSquadronDepth =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSquadronDepthFor(docType);
+                div.voidstrikeSquadronWidth =
+                        PermanentDivisionManager.FleetDoctrineConfig.defaultVoidstrikeSquadronWidthFor(docType);
                 div.lineStation = docType.defaultLineStation;
                 div.doctrinalFormation = docType.defaultFormation;
             }
         }
         if (div.lastFormationChangeTime < -100f) {
             div.activeFormation = div.doctrinalFormation;
+        }
+        if (!div.hasExplicitCustomStrikeRange) {
+            div.strikeRange = PermanentDivisionManager.clampDivisionStrikeRangeToStandoff(div);
+        } else {
+            float wScaleStrike = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+            float minStrikeFloor = PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS * wScaleStrike;
+            float maxStrikeCeil = Math.max(minStrikeFloor, div.standoffRange);
+            div.strikeRange = Math.max(minStrikeFloor, Math.min(maxStrikeCeil, div.strikeRange));
         }
 
         // Desired cohesion radius scales by archetype, ideal intra-division spacing, and commander strictness
@@ -1065,6 +1232,70 @@ public class DivisionAutoFormer {
                 resolvePhysicsAwareStationSpacing(div),
                 div.stationKeepingMult,
                 div.commander.stationKeepingStrictness);
+    }
+
+    /**
+     * Spec 01 C2-INV-34: Single unified doctrinal capability initializer shared by Player and AI faction divisions
+     * so standoff, strike range, carrier standoff, and engine telegraph inheritance are 100% symmetric.
+     */
+    private static void applyFleetDoctrineConfigToDivision(
+            DivisionState div,
+            PermanentDivisionManager.DoctrineDivisionType docType,
+            PermanentDivisionManager.FleetDoctrineConfig cfg) {
+        if (div == null || docType == null || cfg == null) return;
+        div.stationSpacing = cfg.getStationSpacing(docType);
+        div.divisionInterval = cfg.getDivisionInterval(docType);
+        div.openingPhaseDurationSeconds = cfg.getOpeningDurationSeconds();
+        div.openingMission = cfg.getOpeningMission(docType);
+        div.mainMission = cfg.getMainMission(docType);
+        float cfgStandoff = cfg.isStandoffMatchGuns(docType)
+                ? PermanentDivisionManager.computeCombatDivisionMatchedGunStandoff(div, docType, cfg)
+                : cfg.getStandoffRange(docType);
+        div.hasExplicitCustomStandoff = !cfg.isStandoffMatchGuns(docType);
+        div.standoffRange = PermanentDivisionManager.adaptDoctrinalStandoffToLiveEnvelope(
+                div, docType, cfgStandoff, div.hasExplicitCustomStandoff);
+        div.hasExplicitCustomStrikeRange = !cfg.isStrikeMatchWeapons(docType);
+        if (div.hasExplicitCustomStrikeRange) {
+            float wScaleStrike = Math.max(1.0f, CombatPhysicsProfile.getGlobalWeaponRangeScale());
+            float minStrikeFloor = PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS * wScaleStrike;
+            float maxStrikeCeil = Math.max(minStrikeFloor, div.standoffRange);
+            div.strikeRange = Math.max(minStrikeFloor,
+                    Math.min(maxStrikeCeil, cfg.getStrikeRange(docType)));
+        }
+        div.carrierStandoffMatchFighterRange = cfg.isCarrierStandoffMatchFighterRange(docType);
+        div.hasExplicitCustomCarrierStandoff = !div.carrierStandoffMatchFighterRange;
+        div.carrierStandoffRange = div.carrierStandoffMatchFighterRange
+                ? PermanentDivisionManager.computeCombatDivisionMatchedFighterStandoff(null, div, docType, cfg)
+                : cfg.getCarrierStandoffRange(docType);
+        div.stationKeepingMult = cfg.getStationKeepingMult(docType);
+        div.doctrinalMovementStickiness = cfg.getMovementStickiness(docType);
+        div.activeMovementStickiness = div.doctrinalMovementStickiness;
+        div.speedGovernorEnabled = cfg.isSpeedGovernorEnabled();
+        div.doctrinalEngineTelegraph = cfg.getEngineTelegraph(docType);
+        if (!div.speedGovernorEnabled) {
+            div.activeEngineTelegraph = PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
+        } else if (div.doctrinalEngineTelegraph != PermanentDivisionManager.DivisionEngineTelegraph.AUTO) {
+            div.activeEngineTelegraph = div.doctrinalEngineTelegraph;
+        }
+        div.strikeCraftOpeningMission = cfg.getStrikeCraftOpeningMission(docType);
+        div.strikeCraftMainMission = cfg.getStrikeCraftMainMission(docType);
+        div.strikeCraftCapReserve = cfg.getStrikeCraftCapReserve(docType);
+        div.voidstrikeTargetingBias = cfg.getVoidstrikeTargetingBias(docType);
+        div.voidstrikeFocusCarriers = cfg.isVoidstrikeFocusCarriers(docType);
+        div.voidstrikeObservance = cfg.getVoidstrikeObservance(docType);
+        div.voidstrikeCoordination = cfg.getVoidstrikeCoordination(docType);
+        div.voidstrikeAttackGeometry = cfg.getVoidstrikeAttackGeometry(docType);
+        div.voidstrikeSplitMode = cfg.getVoidstrikeSplitMode(docType);
+        div.voidstrikeGunneryMode = cfg.getVoidstrikeGunneryMode(docType);
+        div.voidstrikeAoaCorrection = cfg.getVoidstrikeAoaCorrection(docType);
+        div.fighterFormation = cfg.getFighterFormation(docType);
+        div.fighterVoidstrikeFormation = cfg.getFighterVoidstrikeFormation(docType);
+        div.bomberFormation = cfg.getBomberFormation(docType);
+        div.bomberVoidstrikeFormation = cfg.getBomberVoidstrikeFormation(docType);
+        div.voidstrikeSquadronDepth = cfg.getVoidstrikeSquadronDepth(docType);
+        div.voidstrikeSquadronWidth = cfg.getVoidstrikeSquadronWidth(docType);
+        div.lineStation = cfg.getLineStation(docType);
+        div.doctrinalFormation = cfg.getFormation(docType);
     }
 
     private static String resolveAiDivisionFactionId(DivisionState div) {
@@ -1227,12 +1458,18 @@ public class DivisionAutoFormer {
             BattleGroupState battleGroup,
             DivisionArchetype archetype,
             boolean isAlliedAi) {
-        String bucketKey = DivisionNomenclature.resolvePrefixBucketKey(archetype);
+        boolean isPostAiWar = battleGroup != null
+                && battleGroup.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.POST_AI_WAR;
+        String bucketKey = isPostAiWar
+                ? DivisionNomenclature.getPostAiWarOpForTypeCode(archetype)
+                : DivisionNomenclature.resolvePrefixBucketKey(archetype);
         int count = 0;
         for (DivisionState existing : battleGroup.divisions) {
             boolean existingAlly = existing.flagship != null && existing.flagship.isAlly();
-            if (existingAlly == isAlliedAi
-                    && bucketKey.equals(DivisionNomenclature.resolvePrefixBucketKey(existing.archetype))) {
+            String existingBucket = isPostAiWar
+                    ? DivisionNomenclature.getPostAiWarOpForTypeCode(existing.archetype)
+                    : DivisionNomenclature.resolvePrefixBucketKey(existing.archetype);
+            if (existingAlly == isAlliedAi && bucketKey.equals(existingBucket)) {
                 count++;
             }
         }
@@ -1244,7 +1481,7 @@ public class DivisionAutoFormer {
         float bestScore = -1f;
         boolean preferCarrier = archetype != null && archetype.isCarrierArchetype();
         for (ShipCapabilityProfile p : members) {
-            float score = p.fpStrength;
+            float score = p.intrinsicTsfMass;
             if (p.ship.getCaptain() != null && !p.ship.getCaptain().isDefault()) {
                 // Ships that already have a commander naturally become division flagships
                 score += 1000f + p.ship.getCaptain().getStats().getLevel() * 25f;
@@ -1271,13 +1508,16 @@ public class DivisionAutoFormer {
         boolean cfAsWarships = (bgDoc == null) || bgDoc.isCombatFreightersAsWarships();
         boolean forceAuxService = (prof.primaryTag == TacticalTag.CIVILIAN_AUX)
                 || (prof.isCombatFreighter && !cfAsWarships);
+        String profFam = resolveProfileHullFamilyKey(prof);
+        DivisionState bestMatch = null;
+        int bestScore = Integer.MIN_VALUE;
         for (DivisionState div : battleGroup.divisions) {
             boolean divIsAlly = (div.flagship != null && div.flagship.isAlly());
             if (divIsAlly != prof.ship.isAlly()) continue;
             int aliveCount = div.getAliveMembers().size();
-            int maxCap = (div.archetype != null && (div.archetype.isFrigateArchetype()
-                    || div.archetype == DivisionArchetype.SERVICE_GROUP))
-                    ? MAX_FRIGATE_DIV_SIZE
+            int maxCap = (div.archetype != null)
+                    ? Math.min(PermanentDivisionManager.MAX_DIVISION_SIZE,
+                            FactionFleetDoctrines.getMaxForArchetype(bgDoc, div.archetype))
                     : MAX_MONOTYPE_DIV_SIZE;
             if (aliveCount >= maxCap) continue;
             // Only merge mid-battle reinforcement ships into an existing division if they spawn within <= 2200u
@@ -1292,66 +1532,85 @@ public class DivisionAutoFormer {
                 if ((dx * dx + dy * dy) > (reinfMaxDist * reinfMaxDist)) continue;
             }
 
+            int matchPriority = 0;
             if (forceAuxService) {
                 if (div.archetype == DivisionArchetype.SERVICE_GROUP) {
-                    return div;
+                    matchPriority = 10000;
                 }
-                continue;
-            }
-            if (prof.primaryTag == TacticalTag.MISSILE_PHASE && div.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION) {
-                return div;
-            }
-            if (prof.primaryTag == TacticalTag.PHASE_CRUISER && div.archetype == DivisionArchetype.PHASE_CRUISER_DIVISION) {
-                return div;
-            }
-            if (prof.isPhase && div.archetype == DivisionArchetype.PHASE_DIVISION) {
-                return div;
-            }
-            if (prof.primaryTag == TacticalTag.BATTLECARRIER) {
+            } else if (prof.primaryTag == TacticalTag.MISSILE_PHASE && div.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION) {
+                matchPriority = 10000;
+            } else if (prof.primaryTag == TacticalTag.PHASE_CRUISER && div.archetype == DivisionArchetype.PHASE_CRUISER_DIVISION) {
+                matchPriority = 10000;
+            } else if (prof.isPhase && (div.archetype == DivisionArchetype.PHASE_DIVISION
+                    || (aliveCount < 3 && (div.archetype == DivisionArchetype.PHASE_CRUISER_DIVISION
+                    || div.archetype == DivisionArchetype.MISSILE_PHASE_DIVISION)))) {
+                matchPriority = (div.archetype == DivisionArchetype.PHASE_DIVISION) ? 10000 : 6000;
+            } else if (prof.primaryTag == TacticalTag.BATTLECARRIER) {
                 if (prof.hullSize == HullSize.CAPITAL_SHIP
                         && (div.archetype == DivisionArchetype.BATTLECARRIER_DIVISION
                         || div.archetype == DivisionArchetype.BATTLESHIP_DIVISION)) {
-                    return div;
-                }
-                if (prof.hullSize == HullSize.CRUISER
+                    matchPriority = (div.archetype == DivisionArchetype.BATTLECARRIER_DIVISION) ? 10000 : 8500;
+                } else if (prof.hullSize == HullSize.CRUISER
                         && (div.archetype == DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION
                         || div.archetype == DivisionArchetype.CRUISER_DIVISION)) {
-                    return div;
-                }
-                if ((prof.hullSize == HullSize.DESTROYER || prof.hullSize == HullSize.FRIGATE)
+                    matchPriority = (div.archetype == DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION) ? 10000 : 8500;
+                } else if ((prof.hullSize == HullSize.DESTROYER || prof.hullSize == HullSize.FRIGATE)
                         && (div.archetype == DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION
                         || div.archetype == DivisionArchetype.DESTROYER_DIVISION)) {
-                    return div;
+                    matchPriority = (div.archetype == DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION) ? 10000 : 8500;
                 }
-            }
-            if (prof.primaryTag == TacticalTag.CARRIER && div.archetype.isCarrierArchetype()) {
-                return div;
-            }
-            if (prof.hullSize == HullSize.CAPITAL_SHIP
+            } else if (prof.primaryTag == TacticalTag.CARRIER && div.archetype != null && div.archetype.isCarrierArchetype()) {
+                matchPriority = 10000;
+            } else if (prof.hullSize == HullSize.CAPITAL_SHIP
                     && (div.archetype == DivisionArchetype.BATTLESHIP_DIVISION
-                    || div.archetype == DivisionArchetype.BATTLECRUISER_DIVISION)) {
-                return div;
-            }
-            if (prof.hullSize == HullSize.DESTROYER
+                    || div.archetype == DivisionArchetype.BATTLECRUISER_DIVISION
+                    || div.archetype == DivisionArchetype.MISSILE_BATTLESHIP_DIVISION
+                    || div.archetype == DivisionArchetype.BATTLECARRIER_DIVISION)) {
+                matchPriority = 10000;
+            } else if (prof.hullSize == HullSize.DESTROYER
                     && div.archetype != null
                     && div.archetype.isDestroyerArchetype()) {
-                return div;
-            }
-            if (prof.hullSize == HullSize.CRUISER
-                    && !prof.isPhase
-                    && (div.archetype == DivisionArchetype.CRUISER_DIVISION
-                    || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION)) {
-                return div;
-            }
-            if (prof.hullSize == HullSize.FRIGATE
+                matchPriority = 10000;
+            } else if (prof.hullSize == HullSize.CRUISER && !prof.isPhase) {
+                if (div.archetype == DivisionArchetype.CRUISER_DIVISION
+                        || div.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION
+                        || div.archetype == DivisionArchetype.MISSILE_CRUISER_DIVISION) {
+                    matchPriority = 10000;
+                } else if (aliveCount < 3 && div.archetype == DivisionArchetype.BATTLESHIP_DIVISION) {
+                    // Reinforce an under-strength (< 3) nearby Battle Division with a heavy cruiser if no cruiser div matches better
+                    matchPriority = 4000;
+                }
+            } else if (prof.hullSize == HullSize.FRIGATE
                     && !prof.isPhase
                     && (div.archetype == DivisionArchetype.FRIGATE_DIVISION
                     || div.archetype == DivisionArchetype.STRIKE_FRIGATE_DIVISION
+                    || div.archetype == DivisionArchetype.MISSILE_FRIGATE_DIVISION
                     || (div.archetype == DivisionArchetype.CARRIER_GROUP && aliveCount < 3))) {
-                return div;
+                matchPriority = (div.archetype == DivisionArchetype.CARRIER_GROUP) ? 5000 : 10000;
+            }
+
+            if (matchPriority <= 0) continue;
+            boolean sameFamily = false;
+            if (div.profiles != null) {
+                for (int pi = 0, pn = div.profiles.size(); pi < pn; pi++) {
+                    ShipCapabilityProfile ep = div.profiles.get(pi);
+                    if (ep != null && ep.ship != null && ep.ship.isAlive()
+                            && profFam.equals(resolveProfileHullFamilyKey(ep))) {
+                        sameFamily = true;
+                        break;
+                    }
+                }
+            }
+            int score = matchPriority
+                    + (aliveCount < 3 ? (3000 - aliveCount * 400) : 0)
+                    + (sameFamily ? 1200 : 0)
+                    + (maxCap - aliveCount) * 80;
+            if (score > bestScore) {
+                bestScore = score;
+                bestMatch = div;
             }
         }
-        return null;
+        return bestMatch;
     }
 
     private static ShipCapabilityProfile popNearest(ShipAPI station, List<ShipCapabilityProfile> candidates) {
@@ -1497,7 +1756,7 @@ public class DivisionAutoFormer {
                 }
                 ShipCapabilityProfile prof = new ShipCapabilityProfile(s);
                 if (prof.primaryTag == TacticalTag.CIVILIAN_AUX) continue;
-                float fp = Math.max(1f, prof.fpStrength);
+                float fp = Math.max(1f, prof.intrinsicTsfMass);
                 totalFp += fp;
                 HullSize sz = prof.hullSize;
                 if (prof.primaryTag == TacticalTag.BATTLECARRIER) {
@@ -1534,7 +1793,7 @@ public class DivisionAutoFormer {
                     if (m == null || !PermanentDivisionManager.isEligibleFleetMember(m)) continue;
                     if (battleGroup.side == 0 && isAlliedGroup && !m.isAlly()) continue;
                     if (m.getId() != null && !countedMemberIds.add(m.getId())) continue;
-                    float fp = Math.max(1f, m.getFleetPointCost());
+                    float fp = Math.max(1f, ShipCapabilityProfile.computeFleetMemberPhysicalStrength(m));
                     DivisionArchetype arch = PermanentDivisionManager.classifyFleetMemberArchetype(
                             m, resolveDoctrineForBattleGroup(battleGroup, isAlliedGroup));
                     totalFp += fp;
@@ -1626,6 +1885,9 @@ public class DivisionAutoFormer {
             } else {
                 battleGroup.applyOperationalTemplateForBattle(PermanentDivisionManager.OperationalTemplate.LIGHT_FORCES_TORPEDO);
             }
+            if (battleGroup.fleetWideFormation == PermanentDivisionManager.FleetWideFormation.FLEET_PROTECTIVE_BASTION) {
+                battleGroup.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.DOCTRINAL_AUTO;
+            }
             return;
         }
 
@@ -1651,6 +1913,9 @@ public class DivisionAutoFormer {
             } else {
                 battleGroup.applyOperationalTemplateForBattle(PermanentDivisionManager.OperationalTemplate.LIGHT_FORCES_TORPEDO);
             }
+            if (battleGroup.fleetWideFormation == PermanentDivisionManager.FleetWideFormation.FLEET_PROTECTIVE_BASTION) {
+                battleGroup.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.DOCTRINAL_AUTO;
+            }
             return;
         }
 
@@ -1659,6 +1924,9 @@ public class DivisionAutoFormer {
         // fight as an Open Flotilla instead of anchoring the whole wolfpack onto 1 cruiser.
         if (!isCoreGunline && !isCustomConduct && heavyLineCount == 1 && heavyShare < 0.22f && lightShare >= 0.70f) {
             battleGroup.applyOperationalTemplateForBattle(PermanentDivisionManager.OperationalTemplate.LIGHT_FORCES_TORPEDO);
+            if (battleGroup.fleetWideFormation == PermanentDivisionManager.FleetWideFormation.FLEET_PROTECTIVE_BASTION) {
+                battleGroup.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.DOCTRINAL_AUTO;
+            }
             return;
         }
 
@@ -1666,5 +1934,10 @@ public class DivisionAutoFormer {
         battleGroup.objectiveCapturePolicy = fDoc.getObjectiveCapturePolicy();
         battleGroup.decisiveArm = fDoc.getDecisiveArm();
         battleGroup.engagementDiscipline = fDoc.getEngagementDiscipline();
+        if (carrierShare < 0.05f
+                && heavyLineCount == 0
+                && battleGroup.fleetWideFormation == PermanentDivisionManager.FleetWideFormation.FLEET_PROTECTIVE_BASTION) {
+            battleGroup.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.DOCTRINAL_AUTO;
+        }
     }
 }

@@ -86,7 +86,7 @@ public final class CampaignFleetTooltipOrganizer {
 
     private Object lastOrganizedSPanel = null;
     private final List<ThreatHeaderBinding> activeThreatHeaders = new ArrayList<>();
-    private long lastThreatTimeBucket = -1L;
+    private long lastThreatTickNanos = -1L;
 
     private static final class MemberIconEntry {
         final FleetMemberAPI member;
@@ -104,11 +104,15 @@ public final class CampaignFleetTooltipOrganizer {
         final DivisionHeaderCardPlugin plugin;
         final DivisionArchetype archetype;
         final int divisionNumber;
+        int frame;
+        float remainingSeconds;
 
         ThreatHeaderBinding(DivisionHeaderCardPlugin plugin, DivisionArchetype archetype, int divisionNumber) {
             this.plugin = plugin;
             this.archetype = archetype;
             this.divisionNumber = divisionNumber;
+            this.frame = DivisionNomenclature.computeInitialThreatFrame(archetype, divisionNumber);
+            this.remainingSeconds = DivisionNomenclature.sampleThreatNameIntervalSeconds(null);
         }
     }
 
@@ -527,20 +531,29 @@ public final class CampaignFleetTooltipOrganizer {
             }
 
             if (sPanel == lastOrganizedSPanel) {
-                // If this fleet uses Threat shifting corrupted text, animate the header labels in real time!
+                // Spec 01 C2-INV-10: Threat tooltip headers shift every 5.0-30.0s (in 0.1s steps) ONLY when time is flowing!
                 if (!activeThreatHeaders.isEmpty()) {
-                    long bucket = System.currentTimeMillis() / 240L;
-                    if (bucket != lastThreatTimeBucket) {
-                        lastThreatTimeBucket = bucket;
-                        for (ThreatHeaderBinding b : activeThreatHeaders) {
-                            if (b.plugin != null) {
-                                b.plugin.updateTitleAndLayout(DivisionNomenclature.formatCorruptedThreatText(
-                                        b.archetype,
-                                        b.divisionNumber,
-                                        bucket));
+                    long nowNanos = System.nanoTime();
+                    boolean timeFlowing = Global.getSector() != null && !Global.getSector().isPaused();
+                    if (lastThreatTickNanos > 0L && timeFlowing) {
+                        float dt = Math.min(0.25f, Math.max(0f, (nowNanos - lastThreatTickNanos) * 1e-9f));
+                        if (dt > 0f) {
+                            for (ThreatHeaderBinding b : activeThreatHeaders) {
+                                b.remainingSeconds -= dt;
+                                if (b.remainingSeconds <= 1e-5f) {
+                                    b.frame = DivisionNomenclature.pickNextDistinctThreatFrame(b.frame, null);
+                                    b.remainingSeconds = DivisionNomenclature.sampleThreatNameIntervalSeconds(null);
+                                    if (b.plugin != null) {
+                                        b.plugin.updateTitleAndLayout(DivisionNomenclature.formatThreatFrameText(
+                                                b.archetype,
+                                                b.divisionNumber,
+                                                b.frame));
+                                    }
+                                }
                             }
                         }
                     }
+                    lastThreatTickNanos = nowNanos;
                 }
                 return;
             }
@@ -1037,8 +1050,7 @@ public final class CampaignFleetTooltipOrganizer {
 
         List<FleetMemberAPI> orderedMembers = new ArrayList<>(allEntries.size());
         int currentSlotIndex = 0;
-        long timeBucket = System.currentTimeMillis() / 240L;
-        lastThreatTimeBucket = timeBucket;
+        lastThreatTickNanos = System.nanoTime();
         int lastPlacedColInRow = 0;
 
         try {

@@ -21,12 +21,14 @@ import com.fs.starfarer.api.combat.WeaponAPI.AIHints;
 import com.fs.starfarer.api.combat.WeaponAPI.DerivedWeaponStatsAPI;
 import com.fs.starfarer.api.combat.WeaponAPI.WeaponSize;
 import com.fs.starfarer.api.combat.WeaponAPI.WeaponType;
+import divisionai.BattlefieldFirepowerEvaluator;
 import divisionai.DivisionCommanderAI;
 import divisionai.DivisionCombatLog;
 import divisionai.DivisionModel.BattleGroupState;
 import divisionai.DivisionModel.DivisionState;
 import divisionai.OtcAI;
 import divisionai.ShipCapabilityProfile;
+import divisionai.ShipSystemCoordinator;
 import org.lwjgl.util.vector.Vector2f;
 
 import java.io.File;
@@ -202,6 +204,9 @@ public class SimArena {
         public float peakTimeRemaining = 180f;
         public boolean engineFlamedOut = false;
         public boolean isPhaseShip = false;
+        public boolean isCivilianHint = false;
+        public float effectiveArmorMult = 1.0f;
+        public float minArmorFractionOverride = -1f;
         public boolean phased = false;
         public boolean isStation = false;
         public boolean isStationModule = false;
@@ -219,6 +224,7 @@ public class SimArena {
         public int strikeAmmo;
         public int fighterBays;
         public boolean alive = true;
+        public boolean persistHulkInGrid = false;
         public ShipAPI shipTarget = null;
         public com.fs.starfarer.api.combat.ShipCommand lastGivenCommand = null;
         public final EnumSet<com.fs.starfarer.api.combat.ShipCommand> givenCommands = EnumSet.noneOf(com.fs.starfarer.api.combat.ShipCommand.class);
@@ -257,6 +263,7 @@ public class SimArena {
         public final java.util.Set<String> tags = new java.util.LinkedHashSet<>();
         public final java.util.Map<String, Object> customData = new java.util.HashMap<>();
         public com.fs.starfarer.api.combat.ShipAIPlugin shipAI = DEFAULT_SIM_SHIP_AI;
+        public com.fs.starfarer.api.characters.PersonAPI captain = null;
         public boolean isAlly = false;
         public com.fs.starfarer.api.fleet.FleetMemberAPI fleetMemberOverride = null;
         public float collisionRadius = 0f;
@@ -490,6 +497,7 @@ public class SimArena {
                     hybridFlak));
         }
 
+        public boolean simulateEngineBoostActive = false;
         public final java.util.Map<String, Float> maxSpeedMultMods = new java.util.HashMap<>();
         public final java.util.Map<String, Float> zfsbMultMods = new java.util.HashMap<>();
         private com.fs.starfarer.api.combat.MutableShipStatsAPI mutableStatsProxy = null;
@@ -554,6 +562,12 @@ public class SimArena {
                     return 50f * getEffectiveZfsbMult();
                 }
             };
+            final com.fs.starfarer.api.combat.StatBonus effArmorBonus = new com.fs.starfarer.api.combat.StatBonus() {
+                @Override
+                public float computeEffective(float baseValue) {
+                    return baseValue * effectiveArmorMult;
+                }
+            };
             mutableStatsProxy = (com.fs.starfarer.api.combat.MutableShipStatsAPI) Proxy.newProxyInstance(
                     com.fs.starfarer.api.combat.MutableShipStatsAPI.class.getClassLoader(),
                     new Class<?>[]{com.fs.starfarer.api.combat.MutableShipStatsAPI.class},
@@ -561,6 +575,12 @@ public class SimArena {
                         String mn = mm.getName();
                         if ("getMaxSpeed".equals(mn)) return maxSpdStat;
                         if ("getZeroFluxSpeedBoost".equals(mn)) return zfsbStat;
+                        if ("getEffectiveArmorBonus".equals(mn) && Math.abs(effectiveArmorMult - 1.0f) > 1e-4f) {
+                            return effArmorBonus;
+                        }
+                        if ("getMinArmorFraction".equals(mn) && minArmorFractionOverride >= 0f) {
+                            return new com.fs.starfarer.api.combat.MutableStat(minArmorFractionOverride);
+                        }
                         Class<?> mrt = mm.getReturnType();
                         if (mrt == boolean.class) return false;
                         if (mrt == int.class) return 0;
@@ -618,6 +638,9 @@ public class SimArena {
                         if (detailedCombatModel && "getHitpoints".equals(m.getName())) return maxHullHp;
                         if ("getTags".equals(m.getName())) return Collections.emptyList();
                         if ("getHints".equals(m.getName())) {
+                            if (isCivilianHint) {
+                                return EnumSet.of(ShipHullSpecAPI.ShipTypeHints.CIVILIAN, ShipHullSpecAPI.ShipTypeHints.FREIGHTER);
+                            }
                             return isPhaseShip
                                     ? EnumSet.of(ShipHullSpecAPI.ShipTypeHints.PHASE)
                                     : EnumSet.noneOf(ShipHullSpecAPI.ShipTypeHints.class);
@@ -789,6 +812,9 @@ public class SimArena {
                         if ("getFleetMember".equals(n) && fleetMemberOverride != null) {
                             return fleetMemberOverride;
                         }
+                        if ("getFleetMemberId".equals(n)) {
+                            return fleetMemberOverride != null ? fleetMemberOverride.getId() : id;
+                        }
                         if ("isExpired".equals(n) || "isRetreating".equals(n) || "isDirectRetreat".equals(n)
                                 || "isDrone".equals(n)
                                 || "isShuttlePod".equals(n)) {
@@ -818,6 +844,7 @@ public class SimArena {
                             return accel > 0f ? accel : (hullSize == HullSize.FIGHTER ? 360f : 90f);
                         }
                         if (detailedCombatModel && "getCollisionRadius".equals(n)) {
+                            if (collisionRadius > 0f) return collisionRadius;
                             if (hullSize == HullSize.CAPITAL_SHIP) return 165f;
                             if (hullSize == HullSize.CRUISER) return 110f;
                             if (hullSize == HullSize.DESTROYER) return 75f;
@@ -827,6 +854,13 @@ public class SimArena {
                         if ("getAllWings".equals(n)) return wings;
                         if ("getWing".equals(n)) return wing;
                         if ("getShipAI".equals(n)) return shipAI;
+                        if ("getCaptain".equals(n)) return captain;
+                        if ("setCaptain".equals(n)) {
+                            captain = (a != null && a.length > 0 && a[0] instanceof com.fs.starfarer.api.characters.PersonAPI)
+                                    ? (com.fs.starfarer.api.characters.PersonAPI) a[0]
+                                    : null;
+                            return null;
+                        }
                         if ("setShipAI".equals(n)) {
                             shipAI = (a != null && a.length > 0 && a[0] instanceof com.fs.starfarer.api.combat.ShipAIPlugin)
                                     ? (com.fs.starfarer.api.combat.ShipAIPlugin) a[0]
@@ -902,6 +936,7 @@ public class SimArena {
                                     (fp, fm, fa) -> {
                                         String fn = fm.getName();
                                         if ("isOverloadedOrVenting".equals(fn) || "isOverloaded".equals(fn)) return overloadTimer > 0f;
+                                        if ("isEngineBoostActive".equals(fn)) return simulateEngineBoostActive && fluxLevel <= 0.01f && overloadTimer <= 0f;
                                         if ("getOverloadTimeRemaining".equals(fn)) return overloadTimer;
                                         if ("getFluxLevel".equals(fn)) return fluxLevel;
                                         if ("getMaxFlux".equals(fn)) return maxFluxCap;
@@ -1011,8 +1046,12 @@ public class SimArena {
                 new Class<?>[]{com.fs.starfarer.api.fleet.FleetMemberAPI.class},
                 (p, m, a) -> {
                     String n = m.getName();
-                    if ("getFleetPointCost".equals(n)) return fpCost;
+                    if ("getFleetPointCost".equals(n) || "getDeploymentPointsCost".equals(n)) return (float) fpCost;
                     if ("isFighterWing".equals(n) || "isCivilian".equals(n)) return Boolean.FALSE;
+                    if ("isCapital".equals(n)) return fpCost >= 28;
+                    if ("isCruiser".equals(n)) return fpCost >= 14 && fpCost < 28;
+                    if ("isDestroyer".equals(n)) return fpCost >= 9 && fpCost < 14;
+                    if ("isFrigate".equals(n)) return fpCost < 9;
                     Class<?> rt = m.getReturnType();
                     if (rt == boolean.class) return false;
                     if (rt == int.class) return 0;
@@ -1032,6 +1071,10 @@ public class SimArena {
     public boolean uiAutopilotOn = true;
     public boolean paused = false;
     public boolean simulation = false;
+    public boolean combatOver = false;
+    public int winnerSide = -1;
+    public boolean allowOverloadInStepPhysics = false;
+    public final java.util.Map<String, Object> customData = new java.util.HashMap<>();
     public boolean fullAssaultSide0 = false;
     public boolean fullAssaultSide1 = false;
     public float baseShipSightRadius = 3000f;
@@ -1135,9 +1178,20 @@ public class SimArena {
                 new Class<?>[]{CollisionGridAPI.class},
                 (p, m, a) -> {
                     if ("getCheckIterator".equals(m.getName())) {
+                        Vector2f center = (a != null && a.length >= 1 && a[0] instanceof Vector2f) ? (Vector2f) a[0] : null;
+                        float halfW = (a != null && a.length >= 2 && a[1] instanceof Number) ? ((Number) a[1]).floatValue() * 0.5f : Float.MAX_VALUE;
+                        float halfH = (a != null && a.length >= 3 && a[2] instanceof Number) ? ((Number) a[2]).floatValue() * 0.5f : Float.MAX_VALUE;
                         List<Object> shipProxies = new ArrayList<>(ships.size());
                         for (SimShipState s : ships) {
-                            if (s.alive) shipProxies.add(s.proxy);
+                            if (!s.alive && !s.persistHulkInGrid) continue;
+                            if (center != null && halfW < 1.0e8f && halfH < 1.0e8f) {
+                                float pad = 160f;
+                                if (Math.abs(s.location.x - center.x) > halfW + pad
+                                        || Math.abs(s.location.y - center.y) > halfH + pad) {
+                                    continue;
+                                }
+                            }
+                            shipProxies.add(s.proxy);
                         }
                         return shipProxies.iterator();
                     }
@@ -1169,30 +1223,31 @@ public class SimArena {
                     if (rt == float.class) return 0f;
                     return null;
                 });
-        final CombatFleetManagerAPI fmProxy0 = (CombatFleetManagerAPI) Proxy.newProxyInstance(
-                CombatFleetManagerAPI.class.getClassLoader(),
-                new Class<?>[]{CombatFleetManagerAPI.class},
-                (p, m, a) -> {
-                    if ("getTaskManager".equals(m.getName())) return tmProxy0;
-                    if ("getReservesCopy".equals(m.getName())) return reservesSide0;
-                    Class<?> rt = m.getReturnType();
-                    if (rt == boolean.class) return false;
-                    if (rt == int.class) return 0;
-                    if (rt == float.class) return 0f;
-                    return null;
-                });
-        final CombatFleetManagerAPI fmProxy1 = (CombatFleetManagerAPI) Proxy.newProxyInstance(
-                CombatFleetManagerAPI.class.getClassLoader(),
-                new Class<?>[]{CombatFleetManagerAPI.class},
-                (p, m, a) -> {
-                    if ("getTaskManager".equals(m.getName())) return tmProxy1;
-                    if ("getReservesCopy".equals(m.getName())) return reservesSide1;
-                    Class<?> rt = m.getReturnType();
-                    if (rt == boolean.class) return false;
-                    if (rt == int.class) return 0;
-                    if (rt == float.class) return 0f;
-                    return null;
-                });
+        final CombatFleetManagerAPI fmProxy0 = createFleetManagerProxyForSide(0, tmProxy0, reservesSide0);
+        final CombatFleetManagerAPI fmProxy1 = createFleetManagerProxyForSide(1, tmProxy1, reservesSide1);
+
+        final com.fs.starfarer.api.combat.ViewportAPI viewportProxy =
+                (com.fs.starfarer.api.combat.ViewportAPI) Proxy.newProxyInstance(
+                        com.fs.starfarer.api.combat.ViewportAPI.class.getClassLoader(),
+                        new Class<?>[]{com.fs.starfarer.api.combat.ViewportAPI.class},
+                        (p, m, a) -> {
+                            String vn = m.getName();
+                            if ("getVisibleWidth".equals(vn)) return 3840f;
+                            if ("getVisibleHeight".equals(vn)) return 2160f;
+                            if ("getLLX".equals(vn)) return -1920f;
+                            if ("getLLY".equals(vn)) return -1080f;
+                            if ("convertWorldXtoScreenX".equals(vn) && a != null && a.length == 1) {
+                                return (((Number) a[0]).floatValue() + 1920f) * 0.5f;
+                            }
+                            if ("convertWorldYtoScreenY".equals(vn) && a != null && a.length == 1) {
+                                return (((Number) a[0]).floatValue() + 1080f) * 0.5f;
+                            }
+                            Class<?> rt = m.getReturnType();
+                            if (rt == boolean.class) return false;
+                            if (rt == int.class) return 0;
+                            if (rt == float.class) return 0f;
+                            return null;
+                        });
 
         final com.fs.starfarer.api.combat.CombatUIAPI uiProxy =
                 (com.fs.starfarer.api.combat.CombatUIAPI) Proxy.newProxyInstance(
@@ -1212,9 +1267,13 @@ public class SimArena {
                 (p, m, a) -> {
                     String n = m.getName();
                     if ("getCombatUI".equals(n)) return uiProxy;
+                    if ("getViewport".equals(n)) return viewportProxy;
+                    if ("getCustomData".equals(n)) return customData;
                     if ("getTotalElapsedTime".equals(n)) return elapsedTime;
                     if ("getMapWidth".equals(n)) return mapWidth;
                     if ("getMapHeight".equals(n)) return mapHeight;
+                    if ("isCombatOver".equals(n)) return combatOver;
+                    if ("getWinningSideId".equals(n) || "getWinner".equals(n)) return winnerSide;
                     if ("getShips".equals(n)) {
                         List<ShipAPI> list = new ArrayList<>(ships.size());
                         for (SimShipState s : ships) {
@@ -1222,7 +1281,9 @@ public class SimArena {
                         }
                         return list;
                     }
-                    if ("getAiGridShips".equals(n) || "getShipGrid".equals(n)) return gridProxy;
+                    if ("getAllObjectGrid".equals(n) || "getAiGridShips".equals(n) || "getShipGrid".equals(n)) {
+                        return gridProxy;
+                    }
                     if ("getFleetManager".equals(n)) {
                         int side = (a != null && a.length > 0 && a[0] instanceof Integer) ? (Integer) a[0] : 0;
                         return (side == 1) ? fmProxy1 : fmProxy0;
@@ -1237,6 +1298,46 @@ public class SimArena {
                     if ("isUIAutopilotOn".equals(n)) return uiAutopilotOn;
                     if ("isPaused".equals(n)) return paused;
                     if ("isSimulation".equals(n) || "isInCampaignSim".equals(n)) return simulation;
+                    Class<?> rt = m.getReturnType();
+                    if (rt == boolean.class) return false;
+                    if (rt == int.class) return 0;
+                    if (rt == float.class) return 0f;
+                    return null;
+                });
+    }
+
+    private CombatFleetManagerAPI createFleetManagerProxyForSide(
+            final int side,
+            final CombatTaskManagerAPI tmProxy,
+            final List<com.fs.starfarer.api.fleet.FleetMemberAPI> reserves) {
+        return (CombatFleetManagerAPI) Proxy.newProxyInstance(
+                CombatFleetManagerAPI.class.getClassLoader(),
+                new Class<?>[]{CombatFleetManagerAPI.class},
+                (p, m, a) -> {
+                    String fn = m.getName();
+                    if ("getTaskManager".equals(fn)) return tmProxy;
+                    if ("getReservesCopy".equals(fn)) return reserves;
+                    if ("getDeployedCopy".equals(fn) || "getDeployedCopyDFM".equals(fn)) {
+                        List<com.fs.starfarer.api.fleet.FleetMemberAPI> out = new ArrayList<>();
+                        for (SimShipState s : ships) {
+                            if (s.owner == side && s.alive && s.proxy.getFleetMember() != null) {
+                                out.add(s.proxy.getFleetMember());
+                            }
+                        }
+                        return out;
+                    }
+                    if ("getDestroyedCopy".equals(fn) || "getDisabledOrDestroyedCopy".equals(fn)) {
+                        List<com.fs.starfarer.api.fleet.FleetMemberAPI> out = new ArrayList<>();
+                        for (SimShipState s : ships) {
+                            if (s.owner == side && !s.alive && s.proxy.getFleetMember() != null) {
+                                out.add(s.proxy.getFleetMember());
+                            }
+                        }
+                        return out;
+                    }
+                    if ("getRetreatedCopy".equals(fn)) {
+                        return Collections.emptyList();
+                    }
                     Class<?> rt = m.getReturnType();
                     if (rt == boolean.class) return false;
                     if (rt == int.class) return 0;
@@ -1291,9 +1392,14 @@ public class SimArena {
             for (int step = 0; step < steps; step++) {
                 int tickIndex = Math.round(elapsedTime / 0.25f);
                 if (tickIndex % 2 == 0) {
-                    // 0.5s C2 tick
+                    // 0.5s full modern C2 + TSFC + Convergence tick
+                    BattlefieldFirepowerEvaluator.snapshotGroupDivisionKeyframesBeforeUpdate(
+                            engineProxy, elapsedTime, playerGroup, null, enemyGroup);
                     OtcAI.updateTelemetry(engineProxy, playerGroup);
                     OtcAI.updateTelemetry(engineProxy, enemyGroup);
+                    BattlefieldFirepowerEvaluator.setActiveOpposingViews(enemyGroup, playerGroup);
+                    BattlefieldFirepowerEvaluator.evaluateAllGroupsTimeSpaceConvergenceOncePerTick(
+                            engineProxy, elapsedTime, playerGroup, null, enemyGroup, enemyGroup, playerGroup);
 
                     if ((elapsedTime - playerGroup.lastOtcEvaluationTime) >= 1.5f) {
                         OtcAI.evaluateOtcStrategy(engineProxy, playerGroup, enemyGroup, elapsedTime);
@@ -1306,7 +1412,10 @@ public class SimArena {
 
                     DivisionCommanderAI.evaluateAndExecuteDivisions(engineProxy, playerGroup, enemyGroup, elapsedTime);
                     DivisionCommanderAI.evaluateAndExecuteDivisions(engineProxy, enemyGroup, playerGroup, elapsedTime);
+                    BattlefieldFirepowerEvaluator.refreshConvergenceTargetsAndWatermarksAfterC2(
+                            engineProxy, elapsedTime, playerGroup, null, enemyGroup);
                 }
+                ShipSystemCoordinator.advanceEveryFrame(engineProxy, playerGroup, null, enemyGroup, elapsedTime);
 
                 if (tickIndex % 4 == 0) {
                     recordReplaySnapshot();
@@ -1423,7 +1532,11 @@ public class SimArena {
                 float dist = (float) Math.sqrt(dx * dx + dy * dy);
                 if (dist <= other.engageRange) {
                     inEnemyFire = true;
-                    s.fluxLevel = Math.min(0.95f, s.fluxLevel + 0.028f * dt);
+                    float fluxCap = allowOverloadInStepPhysics ? 1.0f : 0.95f;
+                    s.fluxLevel = Math.min(fluxCap, s.fluxLevel + 0.028f * dt);
+                    if (allowOverloadInStepPhysics && s.fluxLevel >= 1.0f) {
+                        s.overloadTimer = Math.max(s.overloadTimer, 3.5f);
+                    }
                 }
             }
             if (!inEnemyFire) {

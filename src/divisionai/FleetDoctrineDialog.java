@@ -151,6 +151,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     private static final int[] STATION_SPACING_PRESETS = {200, 300, 400, 500, 600, 750, 900, 1100};
     private static final int[] DIVISION_INTERVAL_PRESETS = {500, 700, 900, 1100, 1300, 1500, 1800, 2100};
     private static final int[] STANDOFF_RANGE_PRESETS = {450, 650, 800, 950, 1150, 1400, 1700, 2000};
+    private static final int[] STRIKE_RANGE_PRESETS = {350, 500, 650, 800, 950, 1100, 1300, 1500};
+    private static final int[] CARRIER_STANDOFF_RANGE_PRESETS = {1600, 2000, 2400, 2800, 3200, 3800, 4400};
 
     private static int[] getEffectiveStationSpacingPresets() {
         if (CombatPhysicsProfile.getGlobalStationSpacingMult() <= 1.05f) return STATION_SPACING_PRESETS;
@@ -177,6 +179,29 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         int[] out = new int[STANDOFF_RANGE_PRESETS.length];
         for (int i = 0; i < STANDOFF_RANGE_PRESETS.length; i++) {
             out[i] = PermanentDivisionManager.scaleVanillaStandoffRange(dt, STANDOFF_RANGE_PRESETS[i]);
+        }
+        return out;
+    }
+
+    private static int[] getEffectiveStrikeRangePresets(DoctrineDivisionType dt) {
+        boolean isCarrier = dt != null && dt.isCarrierType();
+        boolean isMissile = dt != null && dt.primaryArchetype != null && dt.primaryArchetype.isMissileArchetype();
+        if (CombatPhysicsProfile.getGlobalStandoffMult(isCarrier, isMissile) <= 1.05f) return STRIKE_RANGE_PRESETS;
+        int[] out = new int[STRIKE_RANGE_PRESETS.length];
+        for (int i = 0; i < STRIKE_RANGE_PRESETS.length; i++) {
+            out[i] = PermanentDivisionManager.scaleVanillaStrikeRange(dt, STRIKE_RANGE_PRESETS[i]);
+        }
+        return out;
+    }
+
+    private static int[] getEffectiveCarrierStandoffRangePresets() {
+        if (Math.max(CombatPhysicsProfile.getGlobalFighterRangeScale(),
+                CombatPhysicsProfile.getGlobalWeaponRangeScale()) <= 1.05f) {
+            return CARRIER_STANDOFF_RANGE_PRESETS;
+        }
+        int[] out = new int[CARRIER_STANDOFF_RANGE_PRESETS.length];
+        for (int i = 0; i < CARRIER_STANDOFF_RANGE_PRESETS.length; i++) {
+            out[i] = PermanentDivisionManager.scaleVanillaCarrierStandoffRange(CARRIER_STANDOFF_RANGE_PRESETS[i]);
         }
         return out;
     }
@@ -317,6 +342,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     private final java.util.Set<DoctrineDivisionType> expandedRammingOptionsTypes =
             java.util.EnumSet.noneOf(DoctrineDivisionType.class);
     private TextFieldAPI customOtcTitleField = null;
+    private TextFieldAPI customVoidstrikeTermField = null;
     private TooltipMakerAPI dialogTooltipHost = null;
     private String pendingAction = null;
 
@@ -354,6 +380,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         activeCheckboxes.clear();
         prefixTextFields.clear();
         customOtcTitleField = null;
+        customVoidstrikeTermField = null;
         dialogTooltipHost = null;
         DivisionUiWidgets.resetFallbackTooltipHost();
         if (parentCoreUI != null && rootOverlayPanel != null) {
@@ -362,11 +389,25 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
     }
 
     private void commitCustomPrefixTextFields() {
-        if (prefixTextFields.isEmpty() && customOtcTitleField == null) return;
+        if (prefixTextFields.isEmpty() && customOtcTitleField == null && customVoidstrikeTermField == null) return;
         PlayerNamingConfig cfg = DivisionNomenclature.getPlayerNamingConfig();
         PlayerNamingConfig prevSnapshot = cfg.copy();
         if (customOtcTitleField != null) {
             cfg.setCustomOtcTitle(customOtcTitleField.getText());
+        }
+        if (customVoidstrikeTermField != null) {
+            String typedVs = customVoidstrikeTermField.getText() != null
+                    ? customVoidstrikeTermField.getText().trim()
+                    : "";
+            DivisionNomenclature.NamingPresetDef pDef = cfg.getPresetDef();
+            String presetVs = pDef != null && pDef.defaultVoidstrikeTerm != null
+                    ? pDef.defaultVoidstrikeTerm
+                    : DivisionNomenclature.DEFAULT_VOIDSTRIKE_TERM;
+            if (typedVs.isEmpty() || typedVs.equals(presetVs)) {
+                cfg.setCustomVoidstrikeTerm("");
+            } else {
+                cfg.setCustomVoidstrikeTerm(typedVs);
+            }
         }
         boolean anyPrefixChanged = false;
         for (Map.Entry<DivisionArchetype, TextFieldAPI> e : prefixTextFields.entrySet()) {
@@ -374,7 +415,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             TextFieldAPI tf = e.getValue();
             if (arch == null || tf == null) continue;
             String typed = tf.getText() != null ? tf.getText().trim() : "";
-            String presetDefault = DivisionNomenclature.getDefaultPrefixForPreset(cfg.getPreset(), arch);
+            String presetDefault = DivisionNomenclature.getDefaultPrefixForPresetId(cfg.getPresetId(), arch);
             String before = cfg.getPrefixForArchetype(arch);
             if (typed.isEmpty() || typed.equals(presetDefault)) {
                 cfg.setCustomPrefixForArchetype(arch, null);
@@ -419,6 +460,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         opTemplateBoxes.clear();
         prefixTextFields.clear();
         customOtcTitleField = null;
+        customVoidstrikeTermField = null;
         dialogTooltipHost = null;
         DivisionUiWidgets.resetFallbackTooltipHost();
 
@@ -781,6 +823,9 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                     int currSpacing = doctrine.getStationSpacing(dt);
                     int currInter = doctrine.getDivisionInterval(dt);
                     int currStandoff = doctrine.getStandoffRange(dt);
+                    boolean currMatchGuns = doctrine.isStandoffMatchGuns(dt);
+                    int currStrike = doctrine.getStrikeRange(dt);
+                    boolean currMatchStrike = doctrine.isStrikeMatchWeapons(dt);
                     DivisionMissionType currOpenMis = doctrine.getOpeningMission(dt);
                     DivisionMissionType currMainMis = doctrine.getMainMission(dt);
                     LineStation currLineStation = doctrine.getLineStation(dt);
@@ -799,6 +844,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                             currSpacing,
                             currInter,
                             currStandoff,
+                            currMatchGuns,
                             currOpenMis,
                             currMainMis,
                             baseColor,
@@ -814,6 +860,10 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 int spacingStep = scaledUi ? 100 : 50;
                 int intervalStep = scaledUi ? 250 : 100;
                 int standoffStep = scaledUi ? 250 : 100;
+                int strikeStep = scaledUi ? 150 : 50;
+                int carrierStandoffStep = scaledUi ? 500 : 200;
+                int currCarrierStandoff = doctrine.getCarrierStandoffRange(dt);
+                boolean currMatchFighters = doctrine.isCarrierStandoffMatchFighterRange(dt);
 
                 // 1. Standing Orders first (matching Configure Division): Opening, Main, Line Station, Standoff, Formation, Cohesion
                 addMissionDropdownRow(
@@ -852,19 +902,71 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                         darkColor,
                         positive);
 
-                addUnitModifierRow(
-                        body,
-                        bodyWidth - 16f,
-                        String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
-                        currStandoff,
-                        standoffStep,
-                        PermanentDivisionManager.MIN_STANDOFF_RANGE_UNITS,
-                        PermanentDivisionManager.getEffectiveMaxStandoffRangeUnits(),
-                        getEffectiveStandoffRangePresets(dt),
-                        "SET_STANDOFF_RANGE:" + dt.name() + ":",
-                        baseColor,
-                        darkColor,
-                        highlight);
+                boolean openIsCarrierStandoff = currOpenMis == DivisionMissionType.CARRIER_STANDOFF
+                        || (currOpenMis != null && currOpenMis.isCarrierMission);
+                boolean mainIsCarrierStandoff = currMainMis == DivisionMissionType.CARRIER_STANDOFF
+                        || (currMainMis != null && currMainMis.isCarrierMission);
+                boolean usesCarrierStandoff = openIsCarrierStandoff || mainIsCarrierStandoff;
+                boolean usesGunStandoff = !openIsCarrierStandoff || !mainIsCarrierStandoff;
+
+                if (usesGunStandoff) {
+                    addStandoffModifierRow(
+                            body,
+                            bodyWidth - 16f,
+                            currMatchGuns
+                                    ? "Standoff Range: Match Guns"
+                                    : String.format(Locale.ROOT, "Standoff Range: %du", currStandoff),
+                            "Match Guns",
+                            currStandoff,
+                            currMatchGuns,
+                            standoffStep,
+                            PermanentDivisionManager.MIN_STANDOFF_RANGE_UNITS,
+                            PermanentDivisionManager.getEffectiveMaxStandoffRangeUnits(),
+                            getEffectiveStandoffRangePresets(dt),
+                            "SET_STANDOFF_RANGE:" + dt.name() + ":",
+                            baseColor,
+                            darkColor,
+                            highlight,
+                            positive);
+                    addStandoffModifierRow(
+                            body,
+                            bodyWidth - 16f,
+                            currMatchStrike
+                                    ? "Strike Range: Match Weapons"
+                                    : String.format(Locale.ROOT, "Strike Range: %du", currStrike),
+                            "Match Weapons",
+                            currStrike,
+                            currMatchStrike,
+                            strikeStep,
+                            PermanentDivisionManager.MIN_STRIKE_RANGE_UNITS,
+                            PermanentDivisionManager.getEffectiveMaxStrikeRangeUnits(),
+                            getEffectiveStrikeRangePresets(dt),
+                            "SET_STRIKE_RANGE:" + dt.name() + ":",
+                            baseColor,
+                            darkColor,
+                            highlight,
+                            positive);
+                }
+
+                if (usesCarrierStandoff) {
+                    addCarrierStandoffModifierRow(
+                            body,
+                            bodyWidth - 16f,
+                            currMatchFighters
+                                    ? "Carrier Standoff: Match Fighter Range"
+                                    : String.format(Locale.ROOT, "Carrier Standoff: %du", currCarrierStandoff),
+                            currCarrierStandoff,
+                            currMatchFighters,
+                            carrierStandoffStep,
+                            PermanentDivisionManager.MIN_CARRIER_STANDOFF_RANGE_UNITS,
+                            PermanentDivisionManager.getEffectiveMaxCarrierStandoffRangeUnits(),
+                            getEffectiveCarrierStandoffRangePresets(),
+                            "SET_CARRIER_STANDOFF_RANGE:" + dt.name() + ":",
+                            baseColor,
+                            darkColor,
+                            highlight,
+                            positive);
+                }
 
                 addFormationSelectorRow(
                         body,
@@ -1608,7 +1710,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             Color gray) {
 
         PlayerNamingConfig namingCfg = DivisionNomenclature.getPlayerNamingConfig();
-        PlayerNamingPreset currentPreset = namingCfg.getPreset();
+        DivisionNomenclature.NamingPresetDef currentPreset = namingCfg.getPresetDef();
         NumberingStyle currentNumbering = namingCfg.getNumberingStyle();
 
         body.addSectionHeading(
@@ -1674,11 +1776,11 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         body.addCustom(presetRow, 3f);
 
         if (expanded) {
-            for (PlayerNamingPreset opt : PlayerNamingPreset.getPlayerSelectablePresets()) {
-                boolean isCurrent = (opt == currentPreset);
+            for (DivisionNomenclature.NamingPresetDef opt : DivisionNomenclature.getPlayerSelectablePresetDefs()) {
+                boolean isCurrent = (opt != null && currentPreset != null && opt.id.equalsIgnoreCase(currentPreset.id));
                 CustomPanelAPI optPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
                 TooltipMakerAPI optUi = optPanel.createUIElement(rowWidth, 28f, false);
-                String selAct = "SET_NAMING_PRESET:" + opt.name();
+                String selAct = "SET_NAMING_PRESET:" + opt.id;
                 ButtonAPI bOpt = registerButton(
                         optUi.addButton(
                                 (isCurrent ? "* " : "   ") + opt.displayName,
@@ -1788,6 +1890,32 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         otcTitleRow.addUIElement(otcTitleUi).inTL(0f, 0f);
         body.addCustom(otcTitleRow, 4f);
 
+        // 3b. Custom Voidstrike / Space Strike Designation Row
+        CustomPanelAPI vsTermRow = Global.getSettings().createCustom(rowWidth, 30f, subPanelPlugin);
+        TooltipMakerAPI vsTermUi = vsTermRow.createUIElement(rowWidth, 30f, false);
+        LabelAPI vsTermLbl = vsTermUi.addPara("Voidstrike Designation:", 0f, baseColor);
+        float vsLblBot = DivisionUiWidgets.wrapLabelInPlace(vsTermLbl, CONTROL_COL_X - 14f, 6f, 6f);
+        customVoidstrikeTermField = vsTermUi.addTextField(240f, 22f, "graphics/fonts/insignia15LTaa.fnt", 0f);
+        String activeVsTerm = namingCfg.getVoidstrikeTerm();
+        customVoidstrikeTermField.setText(activeVsTerm);
+        customVoidstrikeTermField.getPosition().inTL(CONTROL_COL_X, 4f);
+
+        String vsSample1 = activeVsTerm + " 1";
+        String vsSample2 = activeVsTerm + " 2";
+        LabelAPI vsPrevLbl = vsTermUi.addPara(
+                "Preview:  \"%s\",  \"%s\"",
+                0f,
+                gray,
+                highlight,
+                vsSample1,
+                vsSample2);
+        float vsPrevBot = DivisionUiWidgets.wrapLabelInPlace(
+                vsPrevLbl, rowWidth - (CONTROL_COL_X + 256f) - 8f, CONTROL_COL_X + 256f, 6f);
+        DivisionUiWidgets.resizeRowToFit(
+                vsTermRow, vsTermUi, rowWidth, Math.max(30f, Math.max(vsLblBot, vsPrevBot) + 4f));
+        vsTermRow.addUIElement(vsTermUi).inTL(0f, 0f);
+        body.addCustom(vsTermRow, 4f);
+
         // 4. Per-Archetype Custom Prefix Rows
         body.addSectionHeading(
                 "DIVISION TYPE PREFIXES",
@@ -1881,6 +2009,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             int currSpacing,
             int currInter,
             int currStandoff,
+            boolean currMatchGuns,
             DivisionMissionType currOpenMis,
             DivisionMissionType currMainMis,
             Color baseColor,
@@ -1918,14 +2047,23 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 || metaScMain != StrikeCraftMissionType.MATCH_DIVISION)
                 ? ("  |  SC: " + metaScOpen.shortName + " -> " + metaScMain.shortName)
                 : "";
+        boolean cardUsesCarrierStandoff = (currOpenMis == DivisionMissionType.CARRIER_STANDOFF
+                || (currOpenMis != null && currOpenMis.isCarrierMission))
+                && (currMainMis == DivisionMissionType.CARRIER_STANDOFF
+                || (currMainMis != null && currMainMis.isCarrierMission));
+        String standoffSummary = cardUsesCarrierStandoff
+                ? (docMeta.isCarrierStandoffMatchFighterRange(dt)
+                        ? "Match Fighter Range"
+                        : (docMeta.getCarrierStandoffRange(dt) + "u"))
+                : (currMatchGuns ? "Match Guns" : (currStandoff + "u"));
         String meta = String.format(
                 Locale.ROOT,
-                "%s  |  %s  |  Spacing %du / Interval %du / Standoff %du  |  %s -> %s%s",
+                "%s  |  %s  |  Spacing %du / Interval %du / Standoff %s  |  %s -> %s%s",
                 currLineStation.displayName,
                 currFormation.shortName,
                 currSpacing,
                 currInter,
-                currStandoff,
+                standoffSummary,
                 currOpenMis.shortName,
                 currMainMis.shortName,
                 scSuffix);
@@ -2292,7 +2430,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         for (int i = 0; i < allAuths.length; i++) {
             float relX = startX + i * (cardW + cardGap);
             float relY = bannerPanelH - 6f - cardH;
-            otcPennantBoxes.add(new DivisionUiWidgets.OtcPennantBox(allAuths[i], bannerPanel, relX, relY, cardW, cardH));
+            otcPennantBoxes.add(new DivisionUiWidgets.OtcPennantBox(
+                    allAuths[i], bannerPanel, body, relX, relY, cardW, cardH));
         }
         LabelAPI headerLbl = Global.getSettings().createLabel(current.dropdownLabel, Fonts.ORBITRON_20AA);
         headerLbl.setColor(new Color(255, 222, 90, 255));
@@ -2572,7 +2711,7 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         final float totalColsW = allTpls.length * colW + (allTpls.length - 1) * colGap;
         final float colStartX = Math.max(12f, Math.round((rowWidth - totalColsW) * 0.5f));
         final float topPad = 8f;
-        final float tplPanelH = 194f;
+        final float tplPanelH = 262f;
         final CustomPanelAPI[] tplBannerRef = new CustomPanelAPI[1];
 
         BaseCustomUIPanelPlugin tplBannerPlugin = new BaseCustomUIPanelPlugin() {
@@ -2609,7 +2748,8 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             float colMidX = colStartX + i * (colW + colGap) + colW * 0.5f;
             float relCardX = Math.round(colMidX - cardSize * 0.5f);
             float relCardY = tplPanelH - topPad - cardSize;
-            opTemplateBoxes.add(new DivisionUiWidgets.OperationalTemplateBox(tpl, tplPanel, relCardX, relCardY, cardSize, cardSize));
+            opTemplateBoxes.add(new DivisionUiWidgets.OperationalTemplateBox(
+                    tpl, tplPanel, body, relCardX, relCardY, cardSize, cardSize));
 
             String act = "SET_OP_TEMPLATE:" + tpl.name();
             ButtonAPI bTpl = registerButton(
@@ -2635,13 +2775,53 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                     tpl.summary + " Populates the four operational options below, which can be adjusted individually.");
         }
 
-        String tplStatus = matchedTpl != null
-                ? matchedTpl.summary
-                : "Custom conduct active - select a preset above to reset all four rows.";
-        LabelAPI tplSumLbl = Global.getSettings().createLabel(tplStatus, Fonts.GROUP_NUM_FONT);
-        tplSumLbl.setColor(matchedTpl != null ? new Color(195, 220, 240, 245) : highlight);
-        tplSumLbl.setAlignment(Alignment.MID);
-        tplPanel.addComponent((UIComponentAPI) tplSumLbl).setSize(rowWidth - 24f, 18f).inTL(12f, topPad + cardSize + 36f);
+        OtcAuthority curAuthForCoupling = doctrine.getOtcAuthority();
+        String couplingTitle = PermanentDivisionManager.resolveOtcConductCouplingTitle(
+                curAuthForCoupling,
+                doctrine.getOperationalAnchor(),
+                doctrine.getDecisiveArm(),
+                doctrine.getEngagementDiscipline());
+        String couplingSummary = PermanentDivisionManager.resolveOtcConductCouplingSummary(
+                curAuthForCoupling,
+                doctrine.getOperationalAnchor(),
+                doctrine.getDecisiveArm(),
+                doctrine.getEngagementDiscipline());
+        String conductLabel = (matchedTpl != null) ? matchedTpl.displayName : "Custom Conduct";
+        String bracketTag = "[" + curAuthForCoupling.dropdownLabel + " + " + conductLabel + "]";
+        String tplHeaderText = bracketTag + " - " + couplingTitle;
+        Color goldBracketColor = new Color(255, 218, 90);
+        LabelAPI tplHdrLbl = Global.getSettings().createLabel("", Fonts.GROUP_NUM_FONT);
+        tplHdrLbl.setColor(activeValueColor);
+        tplHdrLbl.setAlignment(Alignment.MID);
+        tplPanel.addComponent((UIComponentAPI) tplHdrLbl).setSize(rowWidth - 24f, 18f).inTL(12f, topPad + cardSize + 34f);
+        String fittedHdr = CampaignFleetTooltipOrganizer.fitSingleLineToWidth(tplHeaderText, tplHdrLbl, rowWidth - 32f);
+        tplHdrLbl.setText(fittedHdr);
+        if (fittedHdr.startsWith(bracketTag)) {
+            tplHdrLbl.setHighlight(bracketTag);
+            tplHdrLbl.setHighlightColor(goldBracketColor);
+        }
+
+        DivisionUiWidgets.addWrappedCenteredLines(
+                tplPanel,
+                couplingSummary,
+                Fonts.GROUP_NUM_FONT,
+                new Color(205, 224, 238, 245),
+                12f,
+                topPad + cardSize + 53f,
+                rowWidth - 24f,
+                16f,
+                4,
+                false);
+        DivisionUiWidgets.addTooltip(
+                tplUi,
+                (UIComponentAPI) tplHdrLbl,
+                couplingTitle,
+                bracketTag + " " + couplingSummary,
+                bracketTag,
+                goldBracketColor,
+                null,
+                null,
+                DivisionCodexSetup.ENTRY_OTC);
 
         tplUi.setHeightSoFar(tplPanelH);
         tplPanel.addUIElement(tplUi).inTL(0f, 0f);
@@ -3240,6 +3420,216 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
         body.addCustom(rowPanel, 2f);
     }
 
+    private void addStandoffModifierRow(
+            TooltipMakerAPI body,
+            float rowWidth,
+            String labelText,
+            String autoButtonLabel,
+            int currentValue,
+            boolean isMatchGuns,
+            int step,
+            int minVal,
+            int maxVal,
+            int[] presets,
+            String actionPrefix,
+            Color baseColor,
+            Color darkColor,
+            Color activeValueColor,
+            Color positive) {
+
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 28f, false);
+
+        LabelAPI unitLbl = rowUi.addPara(labelText, 0f, isMatchGuns ? positive : activeValueColor, labelText);
+        float unitLblBot = DivisionUiWidgets.wrapLabelInPlace(unitLbl, CONTROL_COL_X - 24f, 14f, 5f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) unitLbl, labelText);
+
+        float xCursor = CONTROL_COL_X;
+
+        String autoAct = actionPrefix + "AUTO";
+        float autoBtnW = (autoButtonLabel != null && autoButtonLabel.length() > 11) ? 108f : 96f;
+        ButtonAPI bMatch = registerButton(
+                rowUi.addButton(
+                        autoButtonLabel != null ? autoButtonLabel : "Match Guns",
+                        autoAct,
+                        isMatchGuns ? positive : baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.TL_BR,
+                        autoBtnW,
+                        22f,
+                        0f),
+                autoAct);
+        if (isMatchGuns) {
+            bMatch.highlight();
+        }
+        bMatch.getPosition().inTL(xCursor, 3f);
+        xCursor += autoBtnW + 6f;
+
+        String decAct = actionPrefix + Math.max(minVal, currentValue - step);
+        ButtonAPI bDec = registerButton(
+                rowUi.addButton(
+                        "-" + step + "u",
+                        decAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                decAct);
+        bDec.setEnabled(isMatchGuns || currentValue > minVal);
+        bDec.getPosition().inTL(xCursor, 3f);
+        xCursor += 60f;
+
+        for (int p : presets) {
+            boolean selected = !isMatchGuns && Math.abs(p - currentValue) < 10;
+            String valAct = actionPrefix + p;
+            ButtonAPI bVal = registerButton(
+                    rowUi.addButton(
+                            p + "u",
+                            valAct,
+                            selected ? activeValueColor : baseColor,
+                            darkColor,
+                            Alignment.MID,
+                            CutStyle.ALL,
+                            62f,
+                            22f,
+                            0f),
+                    valAct);
+            if (selected) {
+                bVal.highlight();
+            }
+            bVal.getPosition().inTL(xCursor, 3f);
+            xCursor += 66f;
+        }
+
+        String incAct = actionPrefix + Math.min(maxVal, currentValue + step);
+        ButtonAPI bInc = registerButton(
+                rowUi.addButton(
+                        "+" + step + "u",
+                        incAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                incAct);
+        bInc.setEnabled(isMatchGuns || currentValue < maxVal);
+        bInc.getPosition().inTL(xCursor, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(28f, unitLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        body.addCustom(rowPanel, 2f);
+    }
+
+    private void addCarrierStandoffModifierRow(
+            TooltipMakerAPI body,
+            float rowWidth,
+            String labelText,
+            int currentValue,
+            boolean isMatchFighterRange,
+            int step,
+            int minVal,
+            int maxVal,
+            int[] presets,
+            String actionPrefix,
+            Color baseColor,
+            Color darkColor,
+            Color activeValueColor,
+            Color positive) {
+
+        CustomPanelAPI rowPanel = Global.getSettings().createCustom(rowWidth, 28f, subPanelPlugin);
+        TooltipMakerAPI rowUi = rowPanel.createUIElement(rowWidth, 28f, false);
+
+        LabelAPI unitLbl = rowUi.addPara(labelText, 0f, isMatchFighterRange ? positive : activeValueColor, labelText);
+        float unitLblBot = DivisionUiWidgets.wrapLabelInPlace(unitLbl, CONTROL_COL_X - 24f, 14f, 5f);
+        DivisionUiWidgets.attachRowLabelTooltip(rowUi, (com.fs.starfarer.api.ui.UIComponentAPI) unitLbl, labelText);
+
+        float xCursor = CONTROL_COL_X;
+
+        String autoAct = actionPrefix + "AUTO";
+        ButtonAPI bMatch = registerButton(
+                rowUi.addButton(
+                        "Match Fighter Range",
+                        autoAct,
+                        isMatchFighterRange ? positive : baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.TL_BR,
+                        152f,
+                        22f,
+                        0f),
+                autoAct);
+        if (isMatchFighterRange) {
+            bMatch.highlight();
+        }
+        bMatch.getPosition().inTL(xCursor, 3f);
+        xCursor += 158f;
+
+        String decAct = actionPrefix + Math.max(minVal, currentValue - step);
+        ButtonAPI bDec = registerButton(
+                rowUi.addButton(
+                        "-" + step + "u",
+                        decAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                decAct);
+        bDec.setEnabled(isMatchFighterRange || currentValue > minVal);
+        bDec.getPosition().inTL(xCursor, 3f);
+        xCursor += 60f;
+
+        for (int p : presets) {
+            boolean selected = !isMatchFighterRange && Math.abs(p - currentValue) < 10;
+            String valAct = actionPrefix + p;
+            ButtonAPI bVal = registerButton(
+                    rowUi.addButton(
+                            p + "u",
+                            valAct,
+                            selected ? activeValueColor : baseColor,
+                            darkColor,
+                            Alignment.MID,
+                            CutStyle.ALL,
+                            62f,
+                            22f,
+                            0f),
+                    valAct);
+            if (selected) {
+                bVal.highlight();
+            }
+            bVal.getPosition().inTL(xCursor, 3f);
+            xCursor += 66f;
+        }
+
+        String incAct = actionPrefix + Math.min(maxVal, currentValue + step);
+        ButtonAPI bInc = registerButton(
+                rowUi.addButton(
+                        "+" + step + "u",
+                        incAct,
+                        baseColor,
+                        darkColor,
+                        Alignment.MID,
+                        CutStyle.ALL,
+                        54f,
+                        22f,
+                        0f),
+                incAct);
+        bInc.setEnabled(isMatchFighterRange || currentValue < maxVal);
+        bInc.getPosition().inTL(xCursor, 3f);
+
+        DivisionUiWidgets.resizeRowToFit(rowPanel, rowUi, rowWidth, Math.max(28f, unitLblBot + 4f));
+        rowPanel.addUIElement(rowUi).inTL(0f, 0f);
+        body.addCustom(rowPanel, 2f);
+    }
+
     private void addLimitRow(
             TooltipMakerAPI body,
             float rowWidth,
@@ -3526,16 +3916,15 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             return;
         }
         if (cmd.startsWith("SET_NAMING_PRESET:")) {
-            PlayerNamingPreset preset = PlayerNamingPreset.fromId(
-                    cmd.substring("SET_NAMING_PRESET:".length()),
-                    PlayerNamingPreset.NAVAL_STANDARD);
+            String presetId = cmd.substring("SET_NAMING_PRESET:".length());
             PlayerNamingConfig cfg = DivisionNomenclature.getPlayerNamingConfig();
             PlayerNamingConfig prevSnapshot = cfg.copy();
             cfg.clearCustomPrefixes();
-            cfg.setPreset(preset);
+            cfg.setPresetById(presetId);
             PermanentDivisionManager.updateDefaultNamedPlayerDivisionsAfterNamingChange(prevSnapshot);
             prefixTextFields.clear();
             customOtcTitleField = null;
+            customVoidstrikeTermField = null;
             expandedDropdownKey = null;
             rebuildContent();
             return;
@@ -3861,9 +4250,48 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             int sep = rest.indexOf(':');
             if (sep > 0) {
                 String dtStr = rest.substring(0, sep);
-                int val = Integer.parseInt(rest.substring(sep + 1));
+                String valStr = rest.substring(sep + 1);
                 DoctrineDivisionType dt = DoctrineDivisionType.valueOf(dtStr);
-                PermanentDivisionManager.updateDivisionTypeStandoffRange(dt, val);
+                if ("AUTO".equals(valStr)) {
+                    PermanentDivisionManager.updateDivisionTypeStandoffMatchGuns(dt, true);
+                } else {
+                    int val = Integer.parseInt(valStr);
+                    PermanentDivisionManager.updateDivisionTypeStandoffRange(dt, val);
+                }
+                rebuildContent();
+            }
+            return;
+        }
+        if (cmd.startsWith("SET_STRIKE_RANGE:")) {
+            String rest = cmd.substring("SET_STRIKE_RANGE:".length());
+            int sep = rest.indexOf(':');
+            if (sep > 0) {
+                String dtStr = rest.substring(0, sep);
+                String valStr = rest.substring(sep + 1);
+                DoctrineDivisionType dt = DoctrineDivisionType.valueOf(dtStr);
+                if ("AUTO".equals(valStr)) {
+                    PermanentDivisionManager.updateDivisionTypeStrikeMatchWeapons(dt, true);
+                } else {
+                    int val = Integer.parseInt(valStr);
+                    PermanentDivisionManager.updateDivisionTypeStrikeRange(dt, val);
+                }
+                rebuildContent();
+            }
+            return;
+        }
+        if (cmd.startsWith("SET_CARRIER_STANDOFF_RANGE:")) {
+            String rest = cmd.substring("SET_CARRIER_STANDOFF_RANGE:".length());
+            int sep = rest.indexOf(':');
+            if (sep > 0) {
+                String dtStr = rest.substring(0, sep);
+                String valStr = rest.substring(sep + 1);
+                DoctrineDivisionType dt = DoctrineDivisionType.valueOf(dtStr);
+                if ("AUTO".equals(valStr)) {
+                    PermanentDivisionManager.updateDivisionTypeCarrierStandoffMatchFighterRange(dt, true);
+                } else {
+                    int val = Integer.parseInt(valStr);
+                    PermanentDivisionManager.updateDivisionTypeCarrierStandoffRange(dt, val);
+                }
                 rebuildContent();
             }
             return;
@@ -4173,26 +4601,28 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
             if (event.isLMBDownEvent()) {
                 float ex = event.getX();
                 float ey = event.getY();
-                for (DivisionUiWidgets.OtcPennantBox box : otcPennantBoxes) {
-                    if (box != null && box.contains(ex, ey)) {
-                        event.consume();
-                        try {
-                            Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
-                        } catch (Throwable ignored) {
+                if (!isPointOverAnyRegisteredButton(ex, ey)) {
+                    for (DivisionUiWidgets.OtcPennantBox box : otcPennantBoxes) {
+                        if (box != null && box.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(box.hostPanel)) {
+                            event.consume();
+                            try {
+                                Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
+                            } catch (Throwable ignored) {
+                            }
+                            handleAction("SET_OTC_AUTH:" + box.authority.name());
+                            return;
                         }
-                        handleAction("SET_OTC_AUTH:" + box.authority.name());
-                        return;
                     }
-                }
-                for (DivisionUiWidgets.OperationalTemplateBox tplBox : opTemplateBoxes) {
-                    if (tplBox != null && tplBox.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(tplBox.hostPanel)) {
-                        event.consume();
-                        try {
-                            Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
-                        } catch (Throwable ignored) {
+                    for (DivisionUiWidgets.OperationalTemplateBox tplBox : opTemplateBoxes) {
+                        if (tplBox != null && tplBox.contains(ex, ey) && DivisionUiWidgets.isPanelVisibleOnScreen(tplBox.hostPanel)) {
+                            event.consume();
+                            try {
+                                Global.getSoundPlayer().playUISound("ui_button_pressed", 1f, 1f);
+                            } catch (Throwable ignored) {
+                            }
+                            handleAction("SET_OP_TEMPLATE:" + tplBox.template.name());
+                            return;
                         }
-                        handleAction("SET_OP_TEMPLATE:" + tplBox.template.name());
-                        return;
                     }
                 }
             }
@@ -4200,6 +4630,20 @@ public class FleetDoctrineDialog extends BaseCustomUIPanelPlugin {
                 event.consume();
             }
         }
+    }
+
+    private boolean isPointOverAnyRegisteredButton(float x, float y) {
+        for (ButtonAPI btn : activeButtons.keySet()) {
+            if (btn != null && DivisionUiWidgets.isPointInsideComponent(x, y, btn)) {
+                return true;
+            }
+        }
+        for (ButtonAPI cb : activeCheckboxes.keySet()) {
+            if (cb != null && DivisionUiWidgets.isPointInsideComponent(x, y, cb)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private final DivisionUiWidgets.ButtonRegistrar buttonRegistrar = new DivisionUiWidgets.ButtonRegistrar() {

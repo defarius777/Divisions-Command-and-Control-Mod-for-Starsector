@@ -195,10 +195,27 @@ public final class FactionLibrary {
         public NomenclatureCategory nomenclatureCategory = NomenclatureCategory.HUMAN_NAVAL;
         public FactionNamingStyle namingStyle = FactionNamingStyle.STANDARD_PREFIX;
         public PlayerNamingPreset basePreset = PlayerNamingPreset.NAVAL_STANDARD;
+        /** Extensible preset ID from {@code division_faction_library.json} ({@code namingPresets}); may reference a custom submod preset. */
+        public String basePresetId = PlayerNamingPreset.NAVAL_STANDARD.name();
         public NumberingStyle defaultNumbering = NumberingStyle.ARABIC;
+        public NumberingStyle serviceNumbering = null;
         public NumberingStyle battleshipNumbering = NumberingStyle.ROMAN;
         public boolean battleshipDotRoman = true;
         public int commanderPossessiveChance = 0;
+        /** Faction-specific strike-craft wave designation (e.g. "Space Strike", "Strike Package", "Raider Strike", "Voidstrike"). */
+        public String voidstrikeTerm = null;
+        /** Faction-specific OTC title (e.g. "Hegemony Command", "League Navarchy", "Diktat Command"). */
+        public String otcTitle = null;
+        /** Optional named-commander OTC title pattern supporting {@code {commander}} (e.g. {@code "Warlord {commander}"} or {@code "{commander}"}). */
+        public String commanderOtcTitlePattern = null;
+        /** Whether {@link #otcTitle} / {@link #commanderOtcTitlePattern} also apply to alias faction IDs listed under {@link #aliases}. */
+        public boolean otcTitleApplyToAliases = true;
+        /** Optional Convergence origin ID from {@code convergenceOrigins} (e.g. {@code "DUSTKEEPER_WARMIND"}). */
+        public String convergenceOrigin = null;
+        /** Optional direct Convergence OTC header prefix (e.g. {@code "CUSTOM NEXUS/"}). */
+        public String convergencePrefix = null;
+        /** Optional direct Convergence OTC header jitter word (e.g. {@code "OVERMIND"}). */
+        public String convergenceJitterWord = null;
 
         public OrganizationRating warOrganizationRating = OrganizationRating.HIGH;
         public final Map<FleetRoleCategory, OrganizationRating> roleOrganizationOverrides =
@@ -294,9 +311,42 @@ public final class FactionLibrary {
             if (war != null && !war.isEmpty()) {
                 return war;
             }
-            return DivisionNomenclature.getDefaultPrefixForPreset(
-                    basePreset != null ? basePreset : PlayerNamingPreset.NAVAL_STANDARD,
-                    arch);
+            String pid = (basePresetId != null && !basePresetId.trim().isEmpty())
+                    ? basePresetId
+                    : (basePreset != null ? basePreset.name() : PlayerNamingPreset.NAVAL_STANDARD.name());
+            return DivisionNomenclature.getDefaultPrefixForPresetId(pid, arch);
+        }
+
+        public String resolveVoidstrikeTerm() {
+            if (nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
+                return DivisionNomenclature.getAbyssalVoidstrikeTerm();
+            }
+            if (voidstrikeTerm != null && !voidstrikeTerm.trim().isEmpty()) {
+                return voidstrikeTerm.trim();
+            }
+            if (nomenclatureCategory == NomenclatureCategory.THREAT_SWARM) {
+                return DivisionNomenclature.getThreatVoidstrikeTerm();
+            }
+            if (nomenclatureCategory == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+                return DivisionNomenclature.getDerelictVoidstrikeTerm();
+            }
+            if (nomenclatureCategory == NomenclatureCategory.POST_AI_WAR) {
+                return DivisionNomenclature.getPostAiWarVoidstrikeTerm();
+            }
+            DivisionNomenclature.NamingPresetDef presetDef = DivisionNomenclature.getNamingPresetDefExact(basePresetId);
+            if (presetDef != null
+                    && !PlayerNamingPreset.NAVAL_STANDARD.name().equalsIgnoreCase(presetDef.id)
+                    && presetDef.defaultVoidstrikeTerm != null
+                    && !presetDef.defaultVoidstrikeTerm.isEmpty()) {
+                return presetDef.defaultVoidstrikeTerm;
+            }
+            if (basePreset != null
+                    && basePreset != PlayerNamingPreset.NAVAL_STANDARD
+                    && basePreset.defaultVoidstrikeTerm != null
+                    && !basePreset.defaultVoidstrikeTerm.isEmpty()) {
+                return basePreset.defaultVoidstrikeTerm;
+            }
+            return DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS;
         }
 
         public void applyDivisionSchemePreferences(PermanentDivisionManager.FleetDoctrineConfig cfg) {
@@ -367,6 +417,7 @@ public final class FactionLibrary {
     }
 
     private static OrganizationRating DEFAULT_FALLBACK_RATING = OrganizationRating.HIGH;
+    private static String DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS = DivisionNomenclature.DEFAULT_FACTION_VOIDSTRIKE_TERM;
     private static final Map<String, FactionAttributes> FACTION_REGISTRY = new LinkedHashMap<>();
     private static final Map<DivisionArchetype, String> DEFAULT_MERCHANT_PREFIXES = new EnumMap<>(DivisionArchetype.class);
     private static final Map<DivisionArchetype, String> DEFAULT_SMUGGLER_PREFIXES = new EnumMap<>(DivisionArchetype.class);
@@ -548,12 +599,13 @@ public final class FactionLibrary {
             }
         }
 
+        float fleetMass = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         if (mem != null) {
             if (mem.getBoolean(MemFlags.MEMORY_KEY_WAR_FLEET)) {
                 return FleetRoleCategory.WAR_FLEET;
             }
             if (mem.getBoolean(MemFlags.MEMORY_KEY_PATROL_FLEET)) {
-                return fleet.getFleetPoints() >= 110
+                return fleetMass >= 110f
                         ? FleetRoleCategory.WAR_FLEET
                         : FleetRoleCategory.PATROL_PICKET;
             }
@@ -575,7 +627,7 @@ public final class FactionLibrary {
         }
         if (name.contains("picket") || name.contains("scout") || name.contains("fast patrol")
                 || name.contains("patrol")) {
-            return fleet.getFleetPoints() >= 110
+            return fleetMass >= 110f
                     ? FleetRoleCategory.WAR_FLEET
                     : FleetRoleCategory.PATROL_PICKET;
         }
@@ -615,7 +667,8 @@ public final class FactionLibrary {
         NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
         if (nomCat == NomenclatureCategory.ABYSSAL_ERROR
                 || nomCat == NomenclatureCategory.THREAT_SWARM
-                || nomCat == NomenclatureCategory.POST_AI_WAR) {
+                || nomCat == NomenclatureCategory.POST_AI_WAR
+                || nomCat == NomenclatureCategory.DERELICT_EXPLORARIUM) {
             return OrganizationRating.PERFECT;
         }
 
@@ -922,20 +975,29 @@ public final class FactionLibrary {
         attr.nomenclatureCategory = NomenclatureCategory.HUMAN_NAVAL;
         attr.namingStyle = FactionNamingStyle.STANDARD_PREFIX;
         attr.basePreset = PlayerNamingPreset.NAVAL_STANDARD;
+        attr.basePresetId = PlayerNamingPreset.NAVAL_STANDARD.name();
         attr.defaultNumbering = NumberingStyle.ARABIC;
         attr.battleshipNumbering = NumberingStyle.ROMAN;
         attr.battleshipDotRoman = true;
         attr.warOrganizationRating = DEFAULT_FALLBACK_RATING; // HIGH (80%)
-        populateDefaultPresetPrefixes(attr, PlayerNamingPreset.NAVAL_STANDARD);
+        populateDefaultPresetPrefixes(attr, attr.basePresetId);
         return attr;
     }
 
-    private static void populateDefaultPresetPrefixes(FactionAttributes attr, PlayerNamingPreset preset) {
+    private static void populateDefaultPresetPrefixes(FactionAttributes attr, String presetId) {
+        String pid = (presetId != null && !presetId.trim().isEmpty())
+                ? presetId.trim().toUpperCase(Locale.ROOT)
+                : PlayerNamingPreset.NAVAL_STANDARD.name();
         for (DivisionArchetype arch : DivisionArchetype.values()) {
-            attr.warFleetPrefixes.put(arch, DivisionNomenclature.getDefaultPrefixForPreset(preset, arch));
+            attr.warFleetPrefixes.put(arch, DivisionNomenclature.getDefaultPrefixForPresetId(pid, arch));
         }
-        if (preset == PlayerNamingPreset.NAVAL_STANDARD) {
-            attr.warFleetPrefixes.put(DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div.");
+        DivisionNomenclature.NamingPresetDef presetDef = DivisionNomenclature.getNamingPresetDefExact(pid);
+        if (PlayerNamingPreset.NAVAL_STANDARD.name().equalsIgnoreCase(pid)
+                || (presetDef != null && presetDef.battleshipDotRoman)) {
+            String curBb = attr.warFleetPrefixes.get(DivisionArchetype.BATTLESHIP_DIVISION);
+            if ("Battle Div".equals(curBb)) {
+                attr.warFleetPrefixes.put(DivisionArchetype.BATTLESHIP_DIVISION, "Battle Div.");
+            }
         }
     }
 
@@ -943,6 +1005,8 @@ public final class FactionLibrary {
     private static void installBuiltInLibrary() {
         FACTION_REGISTRY.clear();
         DEFAULT_FALLBACK_RATING = OrganizationRating.HIGH;
+        DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS = DivisionNomenclature.DEFAULT_FACTION_VOIDSTRIKE_TERM;
+        DivisionNomenclature.resetNomenclatureDataToBuiltInDefaults();
 
         // Global role-based prefix defaults (used when a faction doesn't specify custom role prefixes)
         DEFAULT_MERCHANT_PREFIXES.clear();
@@ -1027,6 +1091,7 @@ public final class FactionLibrary {
 
     public static synchronized void ensureLoaded() {
         if (configLoaded) return;
+        configLoaded = true; // Set before parsing so DivisionNomenclature helpers called during parse don't recurse
         installBuiltInLibrary();
         try {
             Object rootJson = JsonReflectBridge.loadMergedModJson(CONFIG_PATH, MOD_ID);
@@ -1035,15 +1100,217 @@ public final class FactionLibrary {
             }
         } catch (Throwable t) {
             LOG.warn("[DivisionAI] Failed to parse division_faction_library.json; built-in library active.", t);
-        } finally {
-            configLoaded = true;
+        }
+    }
+
+    /**
+     * Resets the library and reloads {@code data/config/division_faction_library.json} cleanly.
+     */
+    public static synchronized void reload() {
+        configLoaded = false;
+        ensureLoaded();
+    }
+
+    /**
+     * Applies an additional JSON overlay (simulating a submod merging into
+     * {@code data/config/division_faction_library.json}) onto the currently loaded library.
+     */
+    public static synchronized boolean applyJsonOverlay(String rawJson) {
+        ensureLoaded();
+        if (rawJson == null || rawJson.trim().isEmpty()) return false;
+        try {
+            Object overlay = JsonReflectBridge.newJsonObject(rawJson);
+            if (overlay == null) return false;
+            parseMergedLibraryJson(overlay);
+            return true;
+        } catch (Throwable t) {
+            LOG.warn("[DivisionAI] Failed to apply faction library JSON overlay.", t);
+            return false;
+        }
+    }
+
+    private static void parseNomenclatureSections(Object rootJson) throws Throwable {
+        // 1. Naming Presets (player-selectable and faction base presets; submods can override or add custom preset IDs)
+        Object presetsObj = JsonReflectBridge.optJSONObject(rootJson, "namingPresets");
+        if (presetsObj != null) {
+            Object pNames = JsonReflectBridge.names(presetsObj);
+            if (pNames != null) {
+                int pLen = JsonReflectBridge.arrayLength(pNames);
+                for (int i = 0; i < pLen; i++) {
+                    String presetKey = JsonReflectBridge.arrayOptString(pNames, i, "");
+                    if (presetKey == null || presetKey.isEmpty() || presetKey.startsWith("#")) continue;
+                    Object pObj = JsonReflectBridge.optJSONObject(presetsObj, presetKey);
+                    if (pObj == null) continue;
+
+                    DivisionNomenclature.NamingPresetDef def =
+                            DivisionNomenclature.getOrCreatePresetForJsonLoad(presetKey);
+                    if (def == null) continue;
+
+                    String disp = JsonReflectBridge.optString(pObj, "displayName", "");
+                    if (disp != null && !disp.trim().isEmpty()) def.displayName = disp.trim();
+                    String sum = JsonReflectBridge.optString(pObj, "summary", "");
+                    if (sum != null && !sum.trim().isEmpty()) def.summary = sum.trim();
+                    String catStr = JsonReflectBridge.optString(pObj, "category", "");
+                    if (catStr != null && !catStr.trim().isEmpty()) {
+                        for (NomenclatureCategory c : NomenclatureCategory.values()) {
+                            if (c.name().equalsIgnoreCase(catStr.trim())) {
+                                def.category = c;
+                                break;
+                            }
+                        }
+                    }
+                    String numStr = JsonReflectBridge.optString(pObj, "defaultNumbering", "");
+                    if (numStr != null && !numStr.trim().isEmpty()) {
+                        def.defaultNumbering = NumberingStyle.fromId(numStr, def.defaultNumbering);
+                    }
+                    String serviceStyle = JsonReflectBridge.optString(pObj, "serviceNumbering", "");
+                    if (!serviceStyle.isEmpty()) def.serviceNumbering = NumberingStyle.fromId(serviceStyle, def.serviceNumbering);
+                    String bNumStr = JsonReflectBridge.optString(pObj, "battleshipNumbering", "");
+                    if (bNumStr != null && !bNumStr.trim().isEmpty()) {
+                        def.battleshipNumbering = NumberingStyle.fromId(bNumStr, def.battleshipNumbering);
+                    }
+                    if (JsonReflectBridge.has(pObj, "battleshipDotRoman")) {
+                        def.battleshipDotRoman = JsonReflectBridge.optBoolean(pObj, "battleshipDotRoman", def.battleshipDotRoman);
+                    }
+                    String otcStr = JsonReflectBridge.optString(pObj, "defaultOtcTitle", "");
+                    if (otcStr != null && !otcStr.trim().isEmpty()) {
+                        def.defaultOtcTitle = otcStr.trim();
+                    }
+                    String vsStr = JsonReflectBridge.optString(pObj, "defaultVoidstrikeTerm", "");
+                    if (vsStr != null && !vsStr.trim().isEmpty()) {
+                        def.defaultVoidstrikeTerm = vsStr.trim();
+                    }
+                    if (JsonReflectBridge.has(pObj, "playerSelectable")) {
+                        def.playerSelectable = JsonReflectBridge.optBoolean(pObj, "playerSelectable", def.playerSelectable);
+                    }
+                    String reqFacStr = JsonReflectBridge.optString(pObj, "requiresFaction", "");
+                    if (reqFacStr != null && !reqFacStr.trim().isEmpty()) {
+                        def.requiresFactions.clear();
+                        def.requiresFactions.add(reqFacStr.trim());
+                    }
+                    Object reqFacArr = JsonReflectBridge.optJSONArray(pObj, "requiresFactions");
+                    if (reqFacArr != null) {
+                        parseStringList(reqFacArr, def.requiresFactions, true);
+                    }
+                    Object prefObj = JsonReflectBridge.optJSONObject(pObj, "prefixes");
+                    if (prefObj != null) {
+                        parseArchetypePrefixMap(prefObj, def.prefixes);
+                    }
+                }
+            }
+        }
+
+        // 2. Convergence OTC Origins ("prefix" + "jitterWord" pairs for synthetic/AI flagships)
+        Object convObj = JsonReflectBridge.optJSONObject(rootJson, "convergenceOrigins");
+        if (convObj != null) {
+            Object cNames = JsonReflectBridge.names(convObj);
+            if (cNames != null) {
+                int cLen = JsonReflectBridge.arrayLength(cNames);
+                for (int i = 0; i < cLen; i++) {
+                    String originKey = JsonReflectBridge.arrayOptString(cNames, i, "");
+                    if (originKey == null || originKey.isEmpty() || originKey.startsWith("#")) continue;
+                    Object oObj = JsonReflectBridge.optJSONObject(convObj, originKey);
+                    if (oObj == null) continue;
+                    String prefix = JsonReflectBridge.optString(oObj, "prefix", "");
+                    String jitter = JsonReflectBridge.optString(oObj, "jitterWord", "");
+                    DivisionNomenclature.registerConvergenceOriginHeader(originKey, prefix, jitter);
+                }
+            }
+        }
+
+        // 3. Global Cultural Pools (phonetic callsigns, pirate/indie & Persean fallback nouns, short role words)
+        Object poolsObj = JsonReflectBridge.optJSONObject(rootJson, "culturalPools");
+        if (poolsObj != null) {
+            List<String> phonetic = JsonReflectBridge.optStringList(poolsObj, "phoneticCallsigns");
+            if (!phonetic.isEmpty()) {
+                DivisionNomenclature.setPhoneticCallsigns(phonetic);
+            }
+            List<String> pirateNouns = JsonReflectBridge.optStringList(poolsObj, "pirateIndieUnitNouns");
+            if (!pirateNouns.isEmpty()) {
+                DivisionNomenclature.setPirateIndieUnitNouns(pirateNouns);
+            }
+            List<String> perseanNouns = JsonReflectBridge.optStringList(poolsObj, "perseanUnitNouns");
+            if (!perseanNouns.isEmpty()) {
+                DivisionNomenclature.setPerseanUnitNouns(perseanNouns);
+            }
+            Object roleWordsObj = JsonReflectBridge.optJSONObject(poolsObj, "shortRoleWords");
+            if (roleWordsObj != null) {
+                Map<DivisionArchetype, String> parsed = new EnumMap<>(DivisionArchetype.class);
+                parseArchetypePrefixMap(roleWordsObj, parsed);
+                for (Map.Entry<DivisionArchetype, String> e : parsed.entrySet()) {
+                    DivisionNomenclature.putShortRoleWord(e.getKey(), e.getValue());
+                }
+            }
+        }
+
+        // 4. Special Nomenclatures (Post-AI War OpFor, Derelict Explorarium, Threat Swarm, Abyssal Error)
+        Object specialObj = JsonReflectBridge.optJSONObject(rootJson, "specialNomenclatures");
+        if (specialObj != null) {
+            Object postObj = JsonReflectBridge.optJSONObject(specialObj, "postAiWar");
+            if (postObj != null) {
+                Map<DivisionArchetype, String> typeCodes = new EnumMap<>(DivisionArchetype.class);
+                Object tcObj = JsonReflectBridge.optJSONObject(postObj, "typeCodes");
+                if (tcObj != null) parseArchetypePrefixMap(tcObj, typeCodes);
+                DivisionNomenclature.configurePostAiWarNomenclature(
+                        JsonReflectBridge.optString(postObj, "otcTitle", ""),
+                        JsonReflectBridge.optString(postObj, "divisionPrefix", ""),
+                        JsonReflectBridge.optString(postObj, "divisionSuffix", ""),
+                        JsonReflectBridge.optString(postObj, "voidstrikeTerm", ""),
+                        typeCodes);
+            }
+            Object derObj = JsonReflectBridge.optJSONObject(specialObj, "derelict");
+            if (derObj != null) {
+                Map<DivisionArchetype, String> iffCodes = new EnumMap<>(DivisionArchetype.class);
+                Map<DivisionArchetype, String> prefixes = new EnumMap<>(DivisionArchetype.class);
+                Object iffObj = JsonReflectBridge.optJSONObject(derObj, "iffCodes");
+                if (iffObj != null) parseArchetypePrefixMap(iffObj, iffCodes);
+                Object pObj = JsonReflectBridge.optJSONObject(derObj, "prefixes");
+                if (pObj != null) parseArchetypePrefixMap(pObj, prefixes);
+                DivisionNomenclature.configureDerelictNomenclature(
+                        JsonReflectBridge.optString(derObj, "otcTitle", ""),
+                        JsonReflectBridge.optString(derObj, "voidstrikeTerm", ""),
+                        iffCodes,
+                        prefixes);
+            }
+            Object thrObj = JsonReflectBridge.optJSONObject(specialObj, "threat");
+            if (thrObj != null) {
+                List<String> frames = JsonReflectBridge.optStringList(thrObj, "frameTemplates");
+                Map<DivisionArchetype, String> baseUnits = new EnumMap<>(DivisionArchetype.class);
+                Map<DivisionArchetype, String> typeDesigs = new EnumMap<>(DivisionArchetype.class);
+                Object buObj = JsonReflectBridge.optJSONObject(thrObj, "baseUnits");
+                if (buObj != null) parseArchetypePrefixMap(buObj, baseUnits);
+                Object tdObj = JsonReflectBridge.optJSONObject(thrObj, "typeDesignations");
+                if (tdObj != null) parseArchetypePrefixMap(tdObj, typeDesigs);
+                DivisionNomenclature.configureThreatNomenclature(
+                        JsonReflectBridge.optString(thrObj, "otcTitle", ""),
+                        JsonReflectBridge.optString(thrObj, "voidstrikeTerm", ""),
+                        frames,
+                        baseUnits,
+                        typeDesigs);
+            }
+            Object abyObj = JsonReflectBridge.optJSONObject(specialObj, "abyssal");
+            if (abyObj != null) {
+                DivisionNomenclature.configureAbyssalNomenclature(
+                        JsonReflectBridge.optString(abyObj, "errorText", ""),
+                        JsonReflectBridge.optString(abyObj, "otcTitle", ""),
+                        JsonReflectBridge.optString(abyObj, "voidstrikeTerm", ""));
+            }
         }
     }
 
 
     private static void parseMergedLibraryJson(Object rootJson) throws Throwable {
-        String defRatingStr = JsonReflectBridge.optString(rootJson, "defaultOrganizationRating", "high");
-        DEFAULT_FALLBACK_RATING = OrganizationRating.fromId(defRatingStr, OrganizationRating.HIGH);
+        // Parse global nomenclature registries FIRST so factions referencing custom presets inherit them cleanly.
+        parseNomenclatureSections(rootJson);
+
+        String defRatingStr = JsonReflectBridge.optString(rootJson, "defaultOrganizationRating", "");
+        if (defRatingStr != null && !defRatingStr.trim().isEmpty()) {
+            DEFAULT_FALLBACK_RATING = OrganizationRating.fromId(defRatingStr, DEFAULT_FALLBACK_RATING);
+        }
+        String defVsTerm = JsonReflectBridge.optString(rootJson, "defaultVoidstrikeTerm", "");
+        if (defVsTerm != null && !defVsTerm.trim().isEmpty()) {
+            DEFAULT_VOIDSTRIKE_TERM_FOR_FACTIONS = defVsTerm.trim();
+        }
 
         Object defMerchObj = JsonReflectBridge.optJSONObject(rootJson, "defaultMerchantPrefixes");
         if (defMerchObj != null) {
@@ -1092,9 +1359,10 @@ public final class FactionLibrary {
 
             String presetStr = JsonReflectBridge.optString(fObj, "basePreset", "");
             if (!presetStr.isEmpty()) {
-                PlayerNamingPreset p = PlayerNamingPreset.fromId(presetStr, attr.basePreset);
-                attr.basePreset = p;
-                populateDefaultPresetPrefixes(attr, p);
+                String normPresetId = presetStr.trim().toUpperCase(Locale.ROOT);
+                attr.basePresetId = normPresetId;
+                attr.basePreset = PlayerNamingPreset.fromId(normPresetId, attr.basePreset);
+                populateDefaultPresetPrefixes(attr, normPresetId);
             }
 
             String numStr = JsonReflectBridge.optString(fObj, "defaultNumbering", "");
@@ -1102,6 +1370,8 @@ public final class FactionLibrary {
                 attr.defaultNumbering = NumberingStyle.fromId(numStr, attr.defaultNumbering);
             }
 
+            String serviceStyle = JsonReflectBridge.optString(fObj, "serviceNumbering", "");
+            if (!serviceStyle.isEmpty()) attr.serviceNumbering = NumberingStyle.fromId(serviceStyle, attr.serviceNumbering);
             String bNumStr = JsonReflectBridge.optString(fObj, "battleshipNumbering", "");
             if (!bNumStr.isEmpty()) {
                 attr.battleshipNumbering = NumberingStyle.fromId(bNumStr, attr.battleshipNumbering);
@@ -1109,6 +1379,33 @@ public final class FactionLibrary {
 
             attr.battleshipDotRoman = JsonReflectBridge.optBoolean(fObj, "battleshipDotRoman", attr.battleshipDotRoman);
             attr.commanderPossessiveChance = JsonReflectBridge.optInt(fObj, "commanderPossessiveChance", attr.commanderPossessiveChance);
+            String vsTermStr = JsonReflectBridge.optString(fObj, "voidstrikeTerm", "");
+            if (vsTermStr != null && !vsTermStr.trim().isEmpty()) {
+                attr.voidstrikeTerm = vsTermStr.trim();
+            }
+            String otcTitleStr = JsonReflectBridge.optString(fObj, "otcTitle", "");
+            if (otcTitleStr != null && !otcTitleStr.trim().isEmpty()) {
+                attr.otcTitle = otcTitleStr.trim();
+            }
+            String cmdrOtcPatternStr = JsonReflectBridge.optString(fObj, "commanderOtcTitlePattern", "");
+            if (cmdrOtcPatternStr != null && !cmdrOtcPatternStr.trim().isEmpty()) {
+                attr.commanderOtcTitlePattern = cmdrOtcPatternStr.trim();
+            }
+            if (JsonReflectBridge.has(fObj, "otcTitleApplyToAliases")) {
+                attr.otcTitleApplyToAliases = JsonReflectBridge.optBoolean(fObj, "otcTitleApplyToAliases", attr.otcTitleApplyToAliases);
+            }
+            String convOriginStr = JsonReflectBridge.optString(fObj, "convergenceOrigin", "");
+            if (convOriginStr != null && !convOriginStr.trim().isEmpty()) {
+                attr.convergenceOrigin = convOriginStr.trim().toUpperCase(Locale.ROOT);
+            }
+            String convPrefStr = JsonReflectBridge.optString(fObj, "convergencePrefix", "");
+            if (convPrefStr != null && !convPrefStr.trim().isEmpty()) {
+                attr.convergencePrefix = DivisionNomenclature.normalizeConvergencePrefix(convPrefStr);
+            }
+            String convJitterStr = JsonReflectBridge.optString(fObj, "convergenceJitterWord", "");
+            if (convJitterStr != null && !convJitterStr.trim().isEmpty()) {
+                attr.convergenceJitterWord = convJitterStr.trim();
+            }
             attr.separatesBattlecarriers = JsonReflectBridge.optBoolean(fObj, "separatesBattlecarriers", attr.separatesBattlecarriers);
             attr.separatesBattlecruisers = JsonReflectBridge.optBoolean(fObj, "separatesBattlecruisers", attr.separatesBattlecruisers);
             attr.separatesStrikeScreen = JsonReflectBridge.optBoolean(fObj, "separatesStrikeScreen", attr.separatesStrikeScreen);

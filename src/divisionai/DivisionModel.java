@@ -169,6 +169,37 @@ public class DivisionModel {
                     || this == MISSILE_FRIGATE_DIVISION
                     || this == MISSILE_PHASE_DIVISION;
         }
+
+        /** Canonical lowercase naval hull code for starsector.log telemetry tags (e.g. player_bb_div_1). */
+        public String getTelemetryHullCode() {
+            switch (this) {
+                case BATTLESHIP_DIVISION: return "bb";
+                case BATTLECRUISER_DIVISION: return "bc";
+                case MISSILE_BATTLESHIP_DIVISION: return "bbg";
+                case BATTLECARRIER_DIVISION: return "bcv";
+                case MEDIUM_BATTLECARRIER_DIVISION: return "cav";
+                case LIGHT_BATTLECARRIER_DIVISION: return "ddv";
+                case FLEET_CARRIER_DIVISION: return "cv";
+                case LIGHT_CARRIER_DIVISION: return "cvl";
+                case ESCORT_CARRIER_DIVISION: return "cve";
+                case CARRIER_GROUP: return "cvg";
+                case CRUISER_DIVISION: return "ca";
+                case MISSILE_CRUISER_DIVISION: return "cg";
+                case STRIKE_CRUISER_DIVISION: return "cs";
+                case PHASE_CRUISER_DIVISION: return "cp";
+                case DESTROYER_DIVISION: return "dd";
+                case STRIKE_DESTROYER_DIVISION: return "dds";
+                case MISSILE_DESTROYER_DIVISION: return "ddg";
+                case FRIGATE_DIVISION: return "ff";
+                case STRIKE_FRIGATE_DIVISION: return "ffs";
+                case MISSILE_FRIGATE_DIVISION: return "ffg";
+                case PHASE_DIVISION: return "pf";
+                case MISSILE_PHASE_DIVISION: return "pfg";
+                case SERVICE_GROUP: return "aux";
+                case FORCE_DIVISION:
+                default: return "tf";
+            }
+        }
     }
 
     /**
@@ -258,6 +289,34 @@ public class DivisionModel {
     }
 
     /**
+     * Spec 01 / Wave 4: Structured origin tag for committed division intents (replaces fragile
+     * string-matching on log reason prose inside {@code DivisionCommanderAI.commitIntent}).
+     */
+    public enum IntentSource {
+        DOCTRINE,
+        OTC_ORDER,
+        SURVIVAL_OR_VENT,
+        ENDGAME_MOP_UP,
+        FULL_ASSAULT,
+        PLAYER_DIRECT_OBJECTIVE,
+        PLAYER_WAYPOINT,
+        PLAYER_COMBAT_ORDER;
+
+        public boolean isPlayerDirectOrder() {
+            return this == PLAYER_DIRECT_OBJECTIVE
+                    || this == PLAYER_WAYPOINT
+                    || this == PLAYER_COMBAT_ORDER;
+        }
+
+        public boolean isExemptFromRapidFlipAudit() {
+            return this == SURVIVAL_OR_VENT
+                    || this == ENDGAME_MOP_UP
+                    || this == FULL_ASSAULT
+                    || isPlayerDirectOrder();
+        }
+    }
+
+    /**
      * Kind of task the OTC hands a division while orchestrating the battle.
      */
     public enum OtcOrderType {
@@ -271,7 +330,362 @@ public class DivisionModel {
         HOLD_RESERVE,     // stay in battlegroup reserve until committed
         GENERAL_CHASE,           // exploit: pursue a broken enemy division within the pursuit leash
         TACTICAL_RETREAT,        // Item E: offset space centroid by (dx, dy) to trade space for time without losing gun uptime
-        FEIGN_RETREAT_TRAP       // Item F: deliberate bait withdrawal that springs a synchronized alpha strike on pursuers
+        FEIGN_RETREAT_TRAP,      // Item F: deliberate bait withdrawal that springs a synchronized alpha strike on pursuers
+        MARCH_IN_ZONE            // Spec 01 C2-INV-18: monotonic approach march in assigned OTC Battle Zone before main-body contact
+    }
+
+    /**
+     * Spec 01 C2-INV-18: Dynamic TSFC Operational Battle Zones spawned and deformed by the OTC.
+     * Seeded at deployment from the active Grand Formation + LineStation echelons, and deformed in contact
+     * by live TSFC supply/demand, weak-point seams, netSpaceControl, and active StrikePlan / Voidstrike kill-boxes.
+     */
+    public enum OtcBattleZoneType {
+        VAN_RECON_SCREEN("FORWARD SCREEN", "SCREEN", PermanentDivisionManager.LineStation.VAN),
+        CENTER_ANVIL("CENTER LINE", "CENTER", PermanentDivisionManager.LineStation.CENTER),
+        PORT_WING_SECTOR("PORT FLANK", "PORT", PermanentDivisionManager.LineStation.CENTER),
+        STARBOARD_WING_SECTOR("STBD FLANK", "STBD", PermanentDivisionManager.LineStation.CENTER),
+        REAR_SANCTUARY("REAR LEE", "REAR", PermanentDivisionManager.LineStation.REAR),
+        STRIKE_KILL_BOX("KILLZONE", "KILLZONE", PermanentDivisionManager.LineStation.VAN);
+
+        public final String warroomLabel;
+        public final String compactTag;
+        public final PermanentDivisionManager.LineStation affinityBand;
+
+        OtcBattleZoneType(String warroomLabel, String compactTag, PermanentDivisionManager.LineStation affinityBand) {
+            this.warroomLabel = warroomLabel;
+            this.compactTag = compactTag;
+            this.affinityBand = affinityBand;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-19: Dynamic fleet-relative tactical role computed against the live deployed friendly
+     * (+ co-belligerent allied) combat roster across relative Anvil durability, P70 gun reach, and Time speed.
+     */
+    public enum FleetRelativeDivisionRole {
+        HEAVY_LINE_ANVIL("Anvil Core"),
+        LONG_RANGE_FIRE_SUPPORT("Long-Range Support"),
+        INNER_EXPLOITATION("Inner Exploitation"),
+        LIGHT_SCREEN_RECON("Light Screen"),
+        CARRIER_STRIKE_SUPPORT("Carrier Support");
+
+        public final String displayName;
+
+        FleetRelativeDivisionRole(String displayName) {
+            this.displayName = displayName;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-20: Distinct C2 spatial coupling primitive corresponding to each {@code OtcAuthority}.
+     */
+    public enum OtcSpatialPrimitive {
+        DRESSED_ECHELON("Dressed Echelon", "DRESSED"),
+        OPERATIONAL_ZONES("Operational Zones", "ZONES"),
+        VETO_ENVELOPES("Veto Envelopes", "VETO"),
+        FIRE_CONTROL_SECTORS("Fire-Control Sectors", "FIRE CTRL");
+
+        public final String displayName;
+        public final String hudTag;
+
+        OtcSpatialPrimitive(String displayName, String hudTag) {
+            this.displayName = displayName;
+            this.hudTag = hudTag;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-20: Fleet-level operational maneuver geometry emerging from {@code OtcAuthority x Conduct of Battle}
+     * symmetrically across Player, Allied AI, and Enemy OTCs.
+     */
+    public enum OtcOperationalGeometry {
+        DRESSED_BATTLELINE("Dressed Battleline", "BATTLELINE"),
+        CRUSHED_WING_OBLIQUE("Oblique Order", "OBLIQUE ORDER"),
+        CONVERGENT_WOLFPACKS("Convergent Wolfpacks", "WOLFPACKS"),
+        CARRIER_GUIDED_BREAKWATER("Carrier-Guided Breakwater", "BREAKWATER");
+
+        public final String displayName;
+        public final String hudTag;
+
+        OtcOperationalGeometry(String displayName, String hudTag) {
+            this.displayName = displayName;
+            this.hudTag = hudTag;
+        }
+    }
+
+    /**
+     * Pre-allocated per-zone runtime state extracted from the 3-way (Own + Allied) ∩ Enemy TSFC field intersection
+     * (zero per-tick heap allocation; divorced from Fleet-Wide Formation echelon boxes).
+     */
+    public static class OtcBattleZone {
+        public static final int MAX_RECON_NODES = 16;
+
+        public final OtcBattleZoneType type;
+        public boolean active = false;
+        public float lastActiveTime = -100f;
+        public final Vector2f center = new Vector2f();
+        public final Vector2f peakPoint = new Vector2f();
+        public float peakIntensity = 0f;
+        public float effectiveRadius = 0f;
+        /** Radius for circular / focal zones (STRIKE_KILL_BOX). */
+        public float focalRadius = 0f;
+        public float friendlyTsfSupply = 0f;
+        public float alliedTsfSupply = 0f;
+        public float hostileTsfDemand = 0f;
+        /** Strictly FoW-visible enemy TSF in this zone (excludes unspotted reserve padding). */
+        public float spottedHostileTsfDemand = 0f;
+        /** Friendly + Allied TSF actually in weapon reach of this zone's clash right now (TTA <= 3.5s). */
+        public float engagedFriendlyTsfNow = 0f;
+        /** Time-discounted uncommitted Friendly + Allied TSF closing within 3.5s < TTA <= 15s. */
+        public float inboundFriendlyTsf15s = 0f;
+        /** Earliest ETA (seconds) of an uncommitted friendly heavy/line division closing on this zone (>0 when inbound). */
+        public float earliestReinforceEtaSec = -1f;
+        /** True when physical time-horizon TTA supply fields were evaluated for this zone on the current tick. */
+        public boolean timeHorizonEvaluated = false;
+        /** True only when a friendly forward-screen / scouting surface hull has a visible enemy inside its vision circle. */
+        public boolean scoutDirectVisionContact = false;
+        /** True on CENTER_ANVIL when non-recon main-body surface combat divisions exist (prevents fake battleline cards in all-scout forces). */
+        public boolean isMainBodyPresent = false;
+        /** True on REAR_SANCTUARY when durable anvils, carriers, reserves, or venting divisions justify a Rear Lee envelope. */
+        public boolean hasRearLeeAssets = false;
+        /** Ordered port-to-starboard Recon Screen blanket nodes (zero-allocation primitive buffers for VAN_RECON_SCREEN). */
+        public int reconNodeCount = 0;
+        public final float[] reconNodeX = new float[MAX_RECON_NODES];
+        public final float[] reconNodeY = new float[MAX_RECON_NODES];
+        public final float[] reconNodeRadius = new float[MAX_RECON_NODES];
+        public float reconSpanWidth = 0f;
+        /** True when carrier ARMED_RECONNAISSANCE strike craft are also actively reconnoitering ahead. */
+        public boolean hasCarrierReconSupport = false;
+        public float seamOpportunityScore = 0f;
+        public DivisionState primaryEnemyInZone = null;
+
+        public OtcBattleZone(OtcBattleZoneType type) {
+            this.type = type;
+        }
+
+        public float getEffectiveHorizonFriendlySupply() {
+            if (timeHorizonEvaluated) {
+                return engagedFriendlyTsfNow + inboundFriendlyTsf15s;
+            }
+            return friendlyTsfSupply + alliedTsfSupply;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-22: Pre-allocated, data-driven 1..K Contested Engagement Zone ("Battle Zone") emerging wherever
+     * opposing forces actually clash or close within a 15-second Time-to-Action (TTA) horizon — never restricted to a
+     * fixed 3-slot wing template, and never crediting friendly cruisers/battleships 40 seconds away as present firepower.
+     */
+    public static class OtcEngagementZone {
+        public static final int MAX_ZONES = 6;
+
+        public boolean active = false;
+        /** Stable cluster identity across ticks (matched by spatial/objective proximity for zero-strobe UI & C2). */
+        public int persistentId = 0;
+        public float lastActiveTime = -100f;
+        public final Vector2f center = new Vector2f();
+        public final Vector2f friendlyCog = new Vector2f();
+        public final Vector2f enemyCog = new Vector2f();
+        public float radius = 900f;
+        /** Coordinates along the fleet's operational frame (s > 0 ahead of anchor, u < 0 port, u > 0 starboard). */
+        public float frameS = 0f;
+        public float frameU = 0f;
+        /** Contested BattleObjectiveAPI within this clash if fought over an objective, else null. */
+        public com.fs.starfarer.api.combat.BattleObjectiveAPI anchorObjective = null;
+        /** Clean military sector name (e.g., "NAV BUOY ALPHA", "CENTER CLASH", "PORT FLANK", "FAR STBD CLASH", "REAR SECTOR"). */
+        public String zoneTitle = "CENTER CLASH";
+
+        /** Horizon 1 (Now, TTA <= 3.5s): Friendly + Allied TSF currently able to bring weapons to bear in this clash. */
+        public float engagedFriendlyTsfNow = 0f;
+        /** Horizon 2 (3.5s < TTA <= 15.0s): Time-discounted uncommitted Friendly + Allied TSF closing on this clash. */
+        public float inboundFriendlyTsf15s = 0f;
+        /** Horizon 1 (Now, TTA <= 3.5s): FoW-visible Hostile TSF currently bearing on this clash. */
+        public float engagedHostileTsfNow = 0f;
+        /** Horizon 2 (3.5s < TTA <= 15.0s): Time-discounted FoW-visible Hostile TSF closing on this clash. */
+        public float inboundHostileTsf15s = 0f;
+
+        /** Earliest arrival ETA (seconds) of a friendly cruiser/capital main-body division still closing (3.5s < ETA <= 45s). */
+        public float mainBodyArrivalEtaSec = -1f;
+        public DivisionState inboundMainBodyDivision = null;
+        public DivisionState leadFriendlyDivision = null;
+        public DivisionState primaryEnemyDivision = null;
+        // C2-INV-39: membership travels with the zone when clusters are sorted/compacted.
+        static final int MAX_CONTACTS = 32;
+        private final DivisionState[] contacts = new DivisionState[MAX_CONTACTS];
+        private int contactCount;
+
+        void addContact(DivisionState contact) {
+            contacts[contactCount++] = contact;
+        }
+        public int engagedFriendlyDivCount = 0;
+        public int engagedEnemyDivCount = 0;
+
+        /** True when light/vanguard forces are severely outgunned right now (< 0.65x) while heavy main-body units are > 12s back. */
+        public boolean vanguardOutgunnedTrap = false;
+        /** Exposed enemy flank opportunity inside this clash (-1 = enemy port flank exposed, +1 = enemy starboard flank exposed, 0 = none). */
+        public int exposedEnemyFlankSide = 0;
+        public float exposedFlankScore = 0f;
+
+        public float getImmediateForceRatio() {
+            float enemyNow = Math.max(4f, engagedHostileTsfNow);
+            return engagedFriendlyTsfNow / enemyNow;
+        }
+
+        // C2-INV-43: preserve physical reach for contact detection. Not every reachable
+        // formation can deliver its fire at this front; subtract only from inbound TSF.
+        float deferredFriendly, deferredHostile;
+
+        public float deliverableFriendly() { return Math.max(0f, inboundFriendlyTsf15s - deferredFriendly); }
+        public float deliverableHostile() { return Math.max(0f, inboundHostileTsf15s - deferredHostile); }
+
+        // Marginal arrivals alone are poor evidence that an established lead disappears.
+        // Keep matched arrivals on both sides. Phase in the challenger's net surplus
+        // over 75..125% of the gap. No prior to protect at first contact or parity.
+        private float uncertainSurplus(float leader, float challenger, float net) {
+            if (net <= 0f || engagedFriendlyTsfNow < 2f || engagedHostileTsfNow < 6f
+                    || leader <= challenger || leader < 1.25f * challenger
+                    || (leader == engagedHostileTsfNow && challenger >= 0.80f * leader)) return 0f;
+            float confidence = Math.max(0f, Math.min(1f, 2f * (net / (leader - challenger) - 0.75f)));
+            return net * (1f - confidence);
+        }
+
+        public float projectedFriendlyTsf() {
+            float arrival = deliverableFriendly();
+            return engagedFriendlyTsfNow + arrival - uncertainSurplus(engagedHostileTsfNow,
+                    engagedFriendlyTsfNow, arrival - deliverableHostile());
+        }
+
+        public float projectedHostileTsf() {
+            float arrival = deliverableHostile();
+            return engagedHostileTsfNow + arrival - uncertainSurplus(engagedFriendlyTsfNow,
+                    engagedHostileTsfNow, arrival - deliverableFriendly());
+        }
+
+        public float getHorizon15sForceRatio() {
+            return projectedFriendlyTsf() / Math.max(4f, projectedHostileTsf());
+        }
+
+        public void reset() {
+            active = false;
+            radius = 900f;
+            frameS = 0f;
+            frameU = 0f;
+            anchorObjective = null;
+            engagedFriendlyTsfNow = 0f;
+            inboundFriendlyTsf15s = 0f;
+            engagedHostileTsfNow = 0f;
+            inboundHostileTsf15s = 0f;
+            deferredFriendly = deferredHostile = 0f;
+            mainBodyArrivalEtaSec = -1f;
+            inboundMainBodyDivision = null;
+            leadFriendlyDivision = null;
+            primaryEnemyDivision = null;
+            while (contactCount > 0) contacts[--contactCount] = null;
+            engagedFriendlyDivCount = 0;
+            engagedEnemyDivCount = 0;
+            vanguardOutgunnedTrap = false;
+            exposedEnemyFlankSide = 0;
+            exposedFlankScore = 0f;
+        }
+    }
+
+    /**
+     * Spec 01 C2-INV-19: Pre-allocated 32x32 zero-allocation scalar field grid storing the 3-way intersection of
+     * (Own + Co-Belligerent Allied) TSFC envelopes against FoW-visible Enemy TSFC envelopes. Drives both OTC Battle
+     * Zone extraction (watershed lobes that spawn, warp, and dissolve dynamically) and Warroom bilinear heatmap
+     * smudges + marching-squares isobar contours.
+     */
+    public static class OtcTsfcBattleZoneField {
+        public static final int GRID_N = 32;
+        public static final int GRID_CELLS = GRID_N * GRID_N;
+
+        public boolean valid = false;
+        public boolean hasHistory = false;
+        public boolean lastHadEnemyGroup = false;
+        public float minX = -6000f;
+        public float minY = -6000f;
+        public float stepX = 400f;
+        public float stepY = 400f;
+        public float lastEvalTime = -100f;
+
+        public float prevMinX = -6000f;
+        public float prevMinY = -6000f;
+        public float prevStepX = 400f;
+        public float prevStepY = 400f;
+        public float prevEvalTime = -100f;
+
+        /** (Own + Allied) Space/Firepower ∩ Enemy Space/Firepower contact ridge [0..1]. */
+        public final float[] clashField = new float[GRID_CELLS];
+        /** Left/Port enemy-shoulder exploitation seam lobe [0..1] (0 in empty vacuum -> dissolves!). */
+        public final float[] seamPortField = new float[GRID_CELLS];
+        /** Right/Starboard enemy-shoulder exploitation seam lobe [0..1] (0 in empty vacuum -> dissolves!). */
+        public final float[] seamStbdField = new float[GRID_CELLS];
+        /** Pre-contact recon corridor haze OR in-contact threat-chord screen interdiction lens [0..1]. */
+        public final float[] screenField = new float[GRID_CELLS];
+        /** Positive (Own + Allied) anvil lee minus Enemy danger wind-shadow pool [0..1]. */
+        public final float[] sanctuaryField = new float[GRID_CELLS];
+        /** Signed local force balance [-1..+1] (<0 = enemy overmatch / crimson tint, >0 = friendly dominance / cyan tint). */
+        public final float[] balanceField = new float[GRID_CELLS];
+
+        public final float[] prevClashField = new float[GRID_CELLS];
+        public final float[] prevSeamPortField = new float[GRID_CELLS];
+        public final float[] prevSeamStbdField = new float[GRID_CELLS];
+        public final float[] prevScreenField = new float[GRID_CELLS];
+        public final float[] prevSanctuaryField = new float[GRID_CELLS];
+        public final float[] prevBalanceField = new float[GRID_CELLS];
+
+        public void snapshotToHistory() {
+            if (!this.valid || this.stepX <= 1f || this.stepY <= 1f) {
+                this.hasHistory = false;
+                return;
+            }
+            this.hasHistory = true;
+            this.prevMinX = this.minX;
+            this.prevMinY = this.minY;
+            this.prevStepX = this.stepX;
+            this.prevStepY = this.stepY;
+            this.prevEvalTime = this.lastEvalTime;
+            System.arraycopy(clashField, 0, prevClashField, 0, GRID_CELLS);
+            System.arraycopy(seamPortField, 0, prevSeamPortField, 0, GRID_CELLS);
+            System.arraycopy(seamStbdField, 0, prevSeamStbdField, 0, GRID_CELLS);
+            System.arraycopy(screenField, 0, prevScreenField, 0, GRID_CELLS);
+            System.arraycopy(sanctuaryField, 0, prevSanctuaryField, 0, GRID_CELLS);
+            System.arraycopy(balanceField, 0, prevBalanceField, 0, GRID_CELLS);
+        }
+
+        public float sampleHistoryChannel(float[] prevArr, float wx, float wy) {
+            if (!hasHistory || prevStepX <= 1f || prevStepY <= 1f) return 0f;
+            float gxF = (wx - prevMinX) / prevStepX;
+            float gyF = (wy - prevMinY) / prevStepY;
+            if (gxF < 0f || gyF < 0f || gxF > (GRID_N - 1) || gyF > (GRID_N - 1)) return 0f;
+            int gx0 = Math.min(GRID_N - 2, (int) gxF);
+            int gy0 = Math.min(GRID_N - 2, (int) gyF);
+            float tx = Math.max(0f, Math.min(1f, gxF - gx0));
+            float ty = Math.max(0f, Math.min(1f, gyF - gy0));
+            int r0 = gy0 * GRID_N;
+            int r1 = (gy0 + 1) * GRID_N;
+            float v00 = prevArr[r0 + gx0];
+            float v10 = prevArr[r0 + gx0 + 1];
+            float v01 = prevArr[r1 + gx0];
+            float v11 = prevArr[r1 + gx0 + 1];
+            float v0 = v00 + (v10 - v00) * tx;
+            float v1 = v01 + (v11 - v01) * tx;
+            return v0 + (v1 - v0) * ty;
+        }
+
+        public void clear() {
+            this.valid = false;
+            java.util.Arrays.fill(clashField, 0f);
+            java.util.Arrays.fill(seamPortField, 0f);
+            java.util.Arrays.fill(seamStbdField, 0f);
+            java.util.Arrays.fill(screenField, 0f);
+            java.util.Arrays.fill(sanctuaryField, 0f);
+            java.util.Arrays.fill(balanceField, 0f);
+        }
+
+        public void clearHistory() {
+            this.hasHistory = false;
+        }
     }
 
     /**
@@ -368,7 +782,6 @@ public class DivisionModel {
                 PermanentDivisionManager.MultiDivisionSetpiece.NONE;
         public final List<DivisionState> participants = new ArrayList<>();
         public final Map<String, Vector2f> marshalOffsets = new HashMap<>();
-        public final Map<String, Vector2f> passTargetOffsets = new HashMap<>();
         public final Map<String, PermanentDivisionManager.DivisionSetpieceAttack> participantSetpieces = new HashMap<>();
         public final Map<String, PermanentDivisionManager.DivisionFormation> participantFormations = new HashMap<>();
         public float createdTime;
@@ -377,7 +790,32 @@ public class DivisionModel {
         public boolean committed;
         public boolean carrierSortieCommitted;
         public float commitTime = -100f;
+        /** Spec 01 C2-INV-21: when the slowest recruited striker is planned to arrive (now + slowest ETA at planning). */
+        public float plannedImpactTime = -100f;
         public ShipAPI focusShip;
+        public final Vector2f anchorPos = new Vector2f();
+        public boolean anchorInitialized = false;
+
+        public void updateSmoothedAnchor(Vector2f rawPos) {
+            if (rawPos == null) return;
+            if (!anchorInitialized) {
+                anchorPos.set(rawPos);
+                anchorInitialized = true;
+                return;
+            }
+            float dx = rawPos.x - anchorPos.x;
+            float dy = rawPos.y - anchorPos.y;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (dist <= 1f) return;
+            if (dist <= 260f) {
+                anchorPos.x += dx * 0.42f;
+                anchorPos.y += dy * 0.42f;
+            } else {
+                float step = Math.min(dist, Math.max(165f, dist * 0.28f));
+                anchorPos.x += (dx / dist) * step;
+                anchorPos.y += (dy / dist) * step;
+            }
+        }
     }
 
     /**
@@ -387,7 +825,6 @@ public class DivisionModel {
         public final PersonAPI person;
         public final String commanderName;
         public final String personalityId;
-        public final int level;
 
         public float aggressionBias;      // 0.3 (timid) .. 1.6 (reckless)
         public float stationKeepingStrictness;  // higher = tighter spacing & stricter pursuit leash
@@ -414,7 +851,6 @@ public class DivisionModel {
             if (person != null && person.getStats() != null) {
                 lvl = Math.max(1, person.getStats().getLevel());
             }
-            this.level = lvl;
 
             float skillBonus = Math.min(0.25f, (lvl - 1) * 0.035f);
             switch (pId) {
@@ -489,17 +925,44 @@ public class DivisionModel {
     }
 
     /**
+     * Intra-division 3-band TSFC Engagement Zone Regime (`STRIKE` / `ENGAGE` / `REAR`), governing both
+     * formation geometry (planar `LINE_ABREAST` gun-trading vs concave `REVERSE_SEMICIRCLE` strike envelopment
+     * vs `FORWARD_WEDGE` spearhead vs defensive dome/relief) and standoff vs strike station depth.
+     */
+    public enum DivisionZoneRegime {
+        ENGAGE_LINE("Engage Line"),
+        STRIKE_ENVELOP("Strike Envelop"),
+        STRIKE_SPEARHEAD("Strike Spearhead"),
+        REAR_RELIEF("Rear Relief"),
+        DEFENSIVE_SCREEN("Defensive Screen");
+
+        public final String displayName;
+
+        DivisionZoneRegime(String displayName) {
+            this.displayName = displayName;
+        }
+    }
+
+    /**
      * runtime state of a single division on either side.
      */
     public static class DivisionState {
         public final String id;
         public final int side; // 0 = player, 1 = enemy
+        public boolean isAlliedDivision = false; // true when belonging to side-0 allied AI battlegroup
         public final int divisionNumber;
         public DivisionArchetype archetype;
-        public final String displayName;
+        float nextContactDiagnosticTime = -100f;
+        public String displayName;
         public CommanderProfile commander;
         public DivisionNomenclature.NomenclatureCategory nomenclatureCategory =
                 DivisionNomenclature.NomenclatureCategory.HUMAN_NAVAL;
+        /** Spec 01 C2-INV-10: Active corrupted/functional Threat callsign frame (`0..5`), or `-1` before init. */
+        public int threatNameFrame = -1;
+        /** Spec 01 C2-INV-10: Remaining unpaused simulation seconds until the next Threat name change (`5.0..30.0s` in `0.1s` steps). */
+        public float threatNameRemainingSeconds = -1f;
+        /** Last unpaused `engine.getTotalElapsedTime(false)` reading used to advance {@link #threatNameRemainingSeconds}. */
+        public float lastThreatNameClockSeconds = Float.NaN;
 
         public final List<ShipAPI> members = new ArrayList<>();
         public final List<ShipCapabilityProfile> profiles = new ArrayList<>();
@@ -512,17 +975,113 @@ public class DivisionModel {
         public boolean hasCarrierCapability;
         public boolean isScreenCapable;
         public boolean isFastFlanker;
-        public float totalFpStrength;
         public float avgMaxSpeed = 100f;
         public float avgEngageRange = 800f;
         public float medianMainBatteryRange = 0f;
+        /** Spec 01 C2-INV-11: division median of each ship's main-battery bearing range (70% of gun OP bears). */
+        public float medianMainBatteryBearingRange = 0f;
         public float minMainBatteryRange = 0f;
         public boolean hasExplicitCustomStandoff = false;
+        public boolean hasExplicitCustomStrikeRange = false;
+        public float carrierStandoffRange = 3200f;
+        public boolean carrierStandoffMatchFighterRange = true;
+        public boolean hasExplicitCustomCarrierStandoff = false;
+
+        // Spec 01 C2-INV-31: Division-level concentrated fire target lock & decisive flux-advantage kill-press state
+        public ShipAPI designatedFocusShip = null;
+        public float focusTargetLockedSince = -100f;
+        public int focusTargetBearingShips = 0;
+        public float focusTargetKillPress = 0f;
+
+        // Spec 01 C2-INV-38: Granular 10 Hz TSFC Kill-Window Calculus, Angular Outmaneuver & Superior-Force Harassment
+        public ShipAPI killWindowTarget = null;
+        public boolean killWindowActive = false;
+        public boolean killWindowRequiresSystems = false;
+        public float killWindowDurationSec = 0f;
+        public float killWindowTtkBaseSec = 999f;
+        public float killWindowTtkSysSec = 999f;
+        public float killWindowExposureRisk = 0f;
+        public float killWindowDetectedAt = -100f;
+        public float killWindowExpiresAt = -100f;
+        public float killWindowLastEvalTime = -100f;
+        public float killWindowPreferredBearingDeg = 0f;
+        public float angularOutmaneuverRatio = 0f;
+        public float harassmentTimeAdvantage = 0f;
+
+        // Spec 01 C2-INV-32: Division-Leader-owned 3-band Engagement Envelope, whole-division commitment sensor,
+        // synchronized short-range AMB/Strike pack-wave cycle, and peer-negotiated firing-lane sector claim
+        public boolean engagementEnvelopeValid = false;
+        public final Vector2f zoneTargetAnchor = new Vector2f();
+        public float zoneTargetHullDepth = 180f;
+        public float zoneStrikeInnerRadius = 240f;
+        public float zoneStrikeOuterRadius = 520f;
+        public float zoneEngageInnerRadius = 520f;
+        public float zoneEngageOuterRadius = 1050f;
+        public float zoneRearSanctuaryRadius = 1450f;
+        public int zoneAbleMemberCount = 0;
+        public int zoneBearingMemberCount = 0;
+        public int zoneClearLofBearingCount = 0;
+        public float zoneEngagedMemberFraction = 0f;
+        public boolean strikePackWaveActive = false;
+        public float strikePackWaveStateSince = -100f;
+        public boolean hasClaimedFiringSector = false;
+        public final Vector2f claimedSectorTargetPos = new Vector2f();
+        public float claimedSectorBearingDeg = 0f;
+        public float claimedSectorHalfSpanDeg = 18f;
+        public float claimedSectorInnerRadius = 400f;
+        public float claimedSectorOuterRadius = 1100f;
+
+        // Spec 01 C2-INV-35: Division-Leader Frontage Negotiation (extend the line around a shared target, never stack
+        // in depth on one bearing; a division with no frontage left seeks work elsewhere)
+        public final Vector2f claimedSectorStationPoint = new Vector2f();
+        public boolean frontageSlotActive = false;
+        /** Side of the friendly front bearing the frontage slot extends to: -1 port, +1 starboard, 0 none. */
+        public int frontageSlotSide = 0;
+        public String frontageSlotTargetId = null;
+        public float frontageSlotBearingDeg = 0f;
+        public float frontageSlotClaimTime = -100f; // last time a frontage slot was held
+        public float frontageWrapDeg = 0f;
+        public float frontageSaturatedSince = -100f;
+        public String frontageSaturationCandidateId = null;
+        public String frontageSaturatedTargetId = null;
+        public float frontageSaturatedUntil = -100f;
+        public int frontageExtensionCount = 0;
+        /** Held frontage bearing/radius in the target's frame: changed only deliberately (deadband, persistence, rate limit). */
+        public String frontageHeldTargetId = null;
+        public float frontageHeldBearingDeg = 0f;
+        public float frontageHeldRadius = 0f;
+        public float frontageHeldTime = -100f;
+        public float frontageDriftSince = -1f;
+        /** Spec 01 C2-INV-37: Minimum side-switch dwell, arc-walk direction persistence, and flicker tolerance. */
+        public float frontageLastSideSwitchTime = -100f;
+        public int frontageWalkDirSign = 0;
+        public float frontageLastContestedTime = -100f;
+        /** Spec 01 C2-INV-37: Preferred Convergence bearing hint published by BFE into frontage negotiation. */
+        public String preferredConvergenceBearingTargetId = null;
+        public float preferredConvergenceBearingDeg = 0f;
+        public float preferredConvergenceBearingTime = -100f;
+        // Spec 01 C2-INV-36: TSFC marginal exchange. On an enemy division (as seen by its opponents): friendly TSF in
+        // contact with it, cached per evaluation tick.
+        public float fixTsfEvalTime = -100f;
+        public float fixTsfTotal = 0f;
+        public Object fixTsfGroupRef = null;
+        // On a striking division: the current run's exchange, its quiet-side approach bearing and contact clock.
+        public float strikeRunExchange = 0f;
+        public String strikeQuietSideTargetId = null;
+        public float strikeQuietSideBearingDeg = 0f;
+        public float strikeQuietSideTime = -100f;
+        public float strikeRunContactSince = -1f;
+        /** Marginal exchange X x catch probability p against the division's resolved target (1 = parity). */
+        public float lastTargetExchange = 1f;
+        /** True while a peer or friendly obstacle shares this division's target (frontage is actually negotiated). */
+        public boolean frontageContested = false;
 
         // Customizable Fleet Doctrine & Division-specific settings (in-game units; Paragon length = 364u)
         public float stationSpacing = 450f;
         public float divisionInterval = 950f;
         public float standoffRange = 850f;
+        /** Close-in Strike engagement band range (torpedo / short-horizon alpha burst envelope, <= standoffRange). */
+        public float strikeRange = 560f;
         public float stationKeepingMult = 1.0f;
         public PermanentDivisionManager.DivisionMovementStickiness doctrinalMovementStickiness =
                 PermanentDivisionManager.DivisionMovementStickiness.BALANCED;
@@ -561,6 +1120,20 @@ public class DivisionModel {
         }
         public PermanentDivisionManager.LineStation lineStation =
                 PermanentDivisionManager.LineStation.CENTER;
+        public PermanentDivisionManager.LineStation observedEchelonBand =
+                PermanentDivisionManager.LineStation.CENTER;
+        public OtcBattleZoneType assignedBattleZone = OtcBattleZoneType.CENTER_ANVIL;
+        public OtcBattleZoneType observedBattleZone = OtcBattleZoneType.CENTER_ANVIL;
+        /** Active 1..K Engagement Zone index [0..OtcEngagementZone.MAX_ZONES-1] this division is fighting in or closing on (-1 if out of contact). */
+        public int activeEngagementZoneIndex = -1;
+        /** Physical Time-to-Action (seconds) to bring this division's main battery to bear on its activeEngagementZoneIndex (0s if already in range). */
+        public float activeEngagementZoneTtaSec = 99f;
+        public FleetRelativeDivisionRole fleetRelativeRole = FleetRelativeDivisionRole.HEAVY_LINE_ANVIL;
+        public float unengagedFlankDwellSec = 0f;
+        public float lastFlankDwellUpdateTime = -100f;
+        public String lastFlankDwellTargetId = null;
+        public float echelonLateralOffset = 0f;
+        public boolean echelonLaneInitialized = false;
         public PermanentDivisionManager.DivisionFormation doctrinalFormation =
                 PermanentDivisionManager.DivisionFormation.LINE_ABREAST;
         public PermanentDivisionManager.DivisionFormation activeFormation =
@@ -583,6 +1156,9 @@ public class DivisionModel {
         public final Vector2f setpiecePassTarget = new Vector2f();
         public final Vector2f fleetFormationOffset = new Vector2f();
         public boolean hasFleetFormationOffset = false;
+        // C2-INV-41: shared by all captains of this combat division, never persisted to doctrine.
+        float formationSupport = 0f;
+        float formationSupportTime = -100f;
         public int fleetFormationRank = 0;
         public int fleetFormationWingSide = 0; // -1 = port wing, 0 = center/apex spearhead, +1 = starboard wing
         public int fleetFormationSlotIndex = -1;
@@ -598,8 +1174,8 @@ public class DivisionModel {
 
         // OTC Force-Distribution Overkill & Combat Threat Weight telemetry
         public float combatThreatWeight = 1.0f; // [0.25..1.0] discounts stray freighters/auxiliaries relative to warships
-        public float committedFriendlyFpAgainst = 0f;
-        public float overkillCapFp = 0f;
+        public float committedFriendlyTsfAgainst = 0f;
+        public float overkillCapTsf = 0f;
         public boolean isOverkilled = false;
 
         // Dynamic telemetry updated every evaluation tick
@@ -610,14 +1186,17 @@ public class DivisionModel {
         public float stationKeepingRadius;
         public float stationKeepingRatio; // spreadRadius / stationKeepingRadius (measured on the core cluster)
         public final Set<String> detachedStragglerIds = new HashSet<>();
+        public final Set<String> isolatedShipIds = new HashSet<>();
         public int coreMemberCount;
-        public float coreFpRatio = 1.0f;
+        public float coreTsfRatio = 1.0f;
         public float avgFluxLevel;
         public float maxMemberFluxLevel;
         public float avgHullLevel;
         public float totalEffectiveHp;
         public float maxEffectiveHp;
         public float effectiveHpRatio = 1.0f;
+        public float anvilDurability;
+        public float maxAnvilDurability;
         public float localFriendlyStrength;
         public float localEnemyStrength;
         public float localForceRatio; // TSF-synthesized local combat power ratio (Time x Space x Firepower)
@@ -641,11 +1220,17 @@ public class DivisionModel {
         public float smoothedDangerScore;
         public boolean hasShipNeedingHelp;
         public ShipAPI shipNeedingHelp;
+        public boolean hasAdriftMember;
+        public ShipAPI adriftMember;
+        public boolean hasRearBlinkOrFlankInfiltration;
+        public ShipAPI rearInfiltratorEnemyShip;
+        public ShipAPI rearThreatProtectedMember;
         public int usableStrikeAmmoCount;
         // Explicit violent contact / engagement telemetry (0.0 = out of contact, 1.0 = full weapon/flux exchange)
         public float activeWeaponFiringRatio = 0f;
         public float violentContactIntensity = 0f;
-        public float engagedFpMass = 0f;
+        public float effectiveEngagementLevel = 0f;    // Combined C2 engagement reading: max(violentContactIntensity, firepowerInRangeUptime * 0.92f) * cohesion
+        public float engagedTsfMass = 0f;
         // Live weapon firepower & effective-firepower-in-range uptime (Items A, B, C)
         public float liveFirepowerScore = 0f;         // Current ready weapon firepower (discounts reloading/disabled/empty mounts; phase ships keep latent threat)
         public float maxFirepowerScore = 0f;          // Unreloaded / uninjured peak firepower capacity
@@ -654,6 +1239,9 @@ public class DivisionModel {
         public float firepowerInRangeUptime = 0f;     // Smoothed ratio of live firepower currently bearing in range (0..1)
         public float incomingInRangeFirepower = 0f;   // Hostile weapon firepower currently in range & arc of this division
         public float firepowerExchangeRatio = 1.0f;   // (inRangeFirepowerScore + 15) / (incomingInRangeFirepower + 15)
+        // Spec 01 C2-INV-24: Live friendly hull line-of-fire occlusion telemetry (0..1 share of ready gunnery shadowed by friendlies)
+        public float friendlyLofOccludedFraction = 0f;
+        public float friendlyLofUnmaskSign = 0f;      // -1 = unmask starboard/CW, +1 = unmask port/CCW around target bearing
 
         // Time Layer (Mobility horizon & Directional Engagement Level / Fixing)
         public static final int TIME_DIRECTIONS = 24;
@@ -696,8 +1284,12 @@ public class DivisionModel {
         public Boolean forceConvergenceOverride = null;
         public float convergenceScore = 0f;
         public final Vector2f convergenceFocalPoint = new Vector2f();
+        public float convergenceEnvelopeRadius = 0f;
+        public float convergenceMinCardinalRadius = 0f;
+        public final float[] directionalConvergenceRadii = new float[TIME_DIRECTIONS];
+        public boolean directionalConvergenceInitialized = false;
 
-        // 0.10s TSFC Keyframe Interpolation State (keyframes older than 2.0s are binned/discarded)
+        // 0.10s TSFC Keyframe Interpolation State (for smooth 60+ FPS Warroom animations; keyframes > 2.0s old are binned)
         public float prevTsfcKeyframeTime = -100f;
         public float currTsfcKeyframeTime = -100f;
         public boolean tsfcKeyframesInitialized = false;
@@ -711,11 +1303,14 @@ public class DivisionModel {
         public float prevCrossfireCordonIndex = 0f;
         public float prevConvergenceScore = 0f;
         public final Vector2f prevConvergenceFocalPoint = new Vector2f();
+        public float prevConvergenceEnvelopeRadius = 0f;
+        public float prevConvergenceMinCardinalRadius = 0f;
         public final float[] prevDirectionalTimeRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpaceInnerRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpaceDominatedRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalSpacePotentialRadii = new float[TIME_DIRECTIONS];
         public final float[] prevDirectionalFirepowerRadii = new float[TIME_DIRECTIONS];
+        public final float[] prevDirectionalConvergenceRadii = new float[TIME_DIRECTIONS];
 
         // Current C2 orders, station endpoint, and out-of-contact wide-arc route waypoint
         public DivisionIntentType currentIntent = DivisionIntentType.CLOSE_UP;
@@ -738,7 +1333,7 @@ public class DivisionModel {
         public String culminatedVoidstrikeTargetKey = null;
 
         public AssignmentTargetAPI activeWaypoint;
-        public AssignmentInfo activeAssignment;
+        public float lastIntentEvaluatedTime = -100f;
         public float lastIntentChangeTime = -100f;
         public float lastLogAnnouncementTime = -100f;
         public String lastLoggedSignature = "";
@@ -755,10 +1350,34 @@ public class DivisionModel {
         public String designatedCapperShipId = null;
         /** True while the division is executing a player Command Window spatial waypoint / rally / recon order. */
         public boolean underDirectWaypointOrder = false;
+        /** True while the division's hulls are executing a player Command Window enemy-ship order (`ENGAGE`, `INTERCEPT`, `HARASS`, `STRIKE`). */
+        public boolean underDirectEnemyOrder = false;
+        public CombatAssignmentType directEnemyOrderType = null;
+        public ShipAPI directTargetEnemyShip = null;
+        /** True while the division's air wings are executing a player Command Window `STRIKE` ("Fighter Strike") order. */
+        public boolean underDirectStrikeCraftOrder = false;
+        public ShipAPI directStrikeCraftTargetShip = null;
+        /** True while the division is executing a player Command Window friendly-ship escort/defend order (`DEFEND`, `*_ESCORT`). */
+        public boolean underDirectEscortOrder = false;
+        public CombatAssignmentType directEscortOrderType = null;
+        public ShipAPI directEscortTargetShip = null;
+        public boolean lastCommittedIntentFromPlayerOrder = false;
+        public IntentSource lastIntentSource = IntentSource.DOCTRINE;
         public boolean isDesignatedMainEffort = false;
 
         public boolean isAssaultObjectiveOrder() {
             return underDirectObjectiveOrder && directObjectiveOrderType == CombatAssignmentType.ASSAULT;
+        }
+
+        public boolean isEliminateEnemyOrder() {
+            return underDirectEnemyOrder && directEnemyOrderType == CombatAssignmentType.INTERCEPT;
+        }
+
+        public boolean isUnderAnyPlayerCommandOrder() {
+            return (underDirectObjectiveOrder && targetObjective != null)
+                    || (underDirectWaypointOrder && activeWaypoint != null)
+                    || (underDirectEnemyOrder && directTargetEnemyShip != null)
+                    || (underDirectEscortOrder && directEscortTargetShip != null);
         }
 
         // Battle Group orchestration & intent commitment
@@ -766,6 +1385,15 @@ public class DivisionModel {
         public int appliedOtcOrderVersion = -1;
         public float intentCommitUntil = -100f;
         public final Set<String> fighterPullbackShipIds = new HashSet<>();
+
+        // Spec 01 C2-INV-20: Per-division C2 Spatial Primitive & Operational Geometry state (zero per-frame allocation)
+        public int wolfpackCellIndex = -1;
+        public boolean wolfpackLureRole = false;
+        public boolean isCrushedWingStrike = false;
+        public boolean isRefusedWingScreen = false;
+        public String activeNegationVetoTag = null;
+        public final Vector2f negationVetoTarget = new Vector2f();
+        public float fireSectorDeconflictDeg = 0f;
 
         // Carrier & Wing Voidstrike Doctrine & Staging (Items C, D, E, D2, F, G, H)
         public PermanentDivisionManager.VoidstrikeTargetingBias voidstrikeTargetingBias =
@@ -851,14 +1479,29 @@ public class DivisionModel {
         public final Map<String, ShipRankState> shipRankStateByShipId = new HashMap<>();
         public final Map<String, TacticalZoneType> shipZoneTypeByShipId = new HashMap<>();
         public final Map<String, Integer> assignedReliefSlotByShipId = new HashMap<>();
+        /** Last combat timestamp when the once-per-division formation heading / slot / relief pre-pass ran. */
+        public float lastSlotPrePassTickTime = -999f;
+        /** Last combat timestamp when division-level TSFC EMAs / cantabrianPhase were stepped (for dt-normalized decay). */
+        public float lastTsfcEmaEvalTime = -999f;
+        /** Throttled per-division ram-target assignment cache (refreshed at ~2-4 Hz instead of 60 Hz). */
+        public final Map<String, ShipAPI> cachedRamTargetsByShipId = new HashMap<>();
+        public float lastRamTargetsEvalTime = -999f;
         /** True when this division has compressed its frontage and added a rear relief rank (defensive or offensive depth). */
         public boolean inDoubleLineRelief = false;
+        public int strikeZoneShipCount = 0;
         public int engagementZoneShipCount = 0;
         public int safeZoneShipCount = 0;
-        public float engagementZoneFp = 0f;
+        public float engagementZoneTsf = 0f;
         public float reliefRankDepth = 460f;
         public final Vector2f safeZonePoint = new Vector2f(0f, 0f);
         public TacticalZoneType currentDivisionZone = TacticalZoneType.SAFE_ZONE;
+        public DivisionZoneRegime activeZoneRegime = DivisionZoneRegime.ENGAGE_LINE;
+        /** Fractional firepower gain unlocked by closing from Engage (`standoffRange`) into Strike (`strikeRange`). */
+        public float strikeFirepowerGainRatio = 0f;
+        /** Net TSFC Time-for-Firepower score [-1..+1]: >0 when Strike firepower + target vulnerability beats Time escape cost. */
+        public float strikeTimeAdvantageScore = 0f;
+        /** TSFC band deformation curvature [-1..+1]: + = concave forward-wrapping crescent, 0 = planar line, - = convex dome/wedge. */
+        public float zoneCurvature = 0f;
         /** +1 = offensive depth column (spearhead through a narrow gap), -1 = defensive rank relief (venting), 0 = none. */
         public int depthFormationMode = 0;
         /** Cantabrian Circle (offensive / defensive) on CIRCLE / PROTECTIVE_CIRCLE formations. */
@@ -887,6 +1530,52 @@ public class DivisionModel {
             this.archetype = archetype;
             this.displayName = displayName;
             this.commander = commander;
+        }
+
+        /**
+         * Machine-readable hidden telemetry tag for starsector.log disambiguation (never shown on HUD).
+         * Format: <player|ally|enemy>_<hullCode>_div_<N>, e.g. "player_bb_div_1", "ally_dd_div_1", "enemy_ff_div_1".
+         */
+        /**
+         * Live TSFC combat power (F x S x T) of this division — never uses Fleet Points or Deployment Points.
+         */
+        public float getLiveTsfPower() {
+            if (tsfCombatPower > 0.5f) {
+                return tsfCombatPower;
+            }
+            float ableSum = 0f;
+            float aliveSum = 0f;
+            int ableCnt = 0;
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI s = members.get(i);
+                if (s == null || !s.isAlive() || s.isHulk() || s.isExpired()) continue;
+                float p = BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(s);
+                aliveSum += p;
+                if (!isShipUnable(s)) {
+                    ableSum += p;
+                    ableCnt++;
+                }
+            }
+            float resolved = (ableCnt > 0) ? ableSum : (aliveSum * 0.25f);
+            if (resolved > 0.5f) {
+                tsfCombatPower = resolved;
+                return resolved;
+            }
+            return Math.max(0f, tsfCombatPower);
+        }
+
+        public String getTelemetryTag() {
+            boolean allied = isAlliedDivision
+                    || (side == 0 && flagship != null && flagship.isAlly());
+            if (!allied && side == 0 && !members.isEmpty()) {
+                ShipAPI m0 = members.get(0);
+                if (m0 != null && m0.isAlly()) {
+                    allied = true;
+                }
+            }
+            String sidePrefix = (side == 0) ? (allied ? "ally" : "player") : "enemy";
+            String hullCode = (archetype != null) ? archetype.getTelemetryHullCode() : "tf";
+            return sidePrefix + "_" + hullCode + "_div_" + Math.max(1, divisionNumber);
         }
 
         public static boolean isShipUnable(ShipAPI s) {
@@ -944,6 +1633,17 @@ public class DivisionModel {
             return false;
         }
 
+        public int countAliveMembers() {
+            int count = 0;
+            for (int i = 0, n = members.size(); i < n; i++) {
+                ShipAPI s = members.get(i);
+                if (s != null && s.isAlive() && !s.isHulk() && !s.isExpired()) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
         public List<ShipAPI> getAliveMembers() {
             List<ShipAPI> alive = new ArrayList<>(members.size());
             for (ShipAPI s : members) {
@@ -983,6 +1683,36 @@ public class DivisionModel {
             }
             return false;
         }
+
+        /**
+         * Returns true only when this division possesses real frontline damage-soaking physics
+         * (armor DR + sustainable shield/hull pool) rather than relying on coarse hull-size or DP tags.
+         * Excludes carriers, missile boats, phase ships, civilian auxiliaries, and fragile glass battlecruisers.
+         */
+        public boolean isDurableLineAnvil() {
+            if (archetype == null
+                    || (archetype.isCarrierArchetype() && !archetype.isBattlecarrierArchetype())
+                    || archetype.isMissileArchetype()
+                    || archetype.isPhaseArchetype()
+                    || archetype.isFrigateArchetype()
+                    || archetype.isDestroyerArchetype()
+                    || archetype == DivisionArchetype.SERVICE_GROUP) {
+                return false;
+            }
+            int activeShips = Math.max(1, ableMemberCount > 0 ? ableMemberCount : coreMemberCount);
+            if (maxAnvilDurability <= 1f) {
+                return archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                        || archetype == DivisionArchetype.BATTLECARRIER_DIVISION
+                        || archetype == DivisionArchetype.CRUISER_DIVISION;
+            }
+            float avgMaxAnvil = maxAnvilDurability / activeShips;
+            if (archetype.isFastStrikeArchetype()) {
+                // Fast Battlecruisers / Strike Cruisers qualify as durable anvils ONLY if built like actual armored dreadnoughts
+                return maxAnvilDurability >= 165000f && avgMaxAnvil >= 82000f;
+            }
+            return (maxAnvilDurability >= 68000f && avgMaxAnvil >= 38000f)
+                    || (activeShips >= 3 && maxAnvilDurability >= 115000f && avgMaxAnvil >= 34000f);
+        }
     }
 
     /**
@@ -1014,15 +1744,16 @@ public class DivisionModel {
         public float forceRatio = 1.0f;
         // Enemy North/South-Center Reinforcement Corridor Awareness (populated from enemy CombatFleetManager reserves)
         public int enemyUndeployedReserveCount = 0;
-        public float enemyUndeployedReserveFp = 0f;
+        public float enemyUndeployedReserveTsf = 0f;
         public float enemyReinforcementHazard = 0f; // 0.0 when enemy reserves exhausted, up to 1.0 while heavy waves remain
         public final Vector2f enemySpawnGateCenter = new Vector2f(0f, 0f);
         public float enemySpawnCorridorHalfWidth = 2250f;
         public float enemySpawnCorridorDepth = 3100f;
 
         // Explicit Fleet-Wide Engagement / Violent Contact Telemetry (mass-weighted across all divisions)
-        public float engagedFpMass = 0f;
+        public float engagedTsfMass = 0f;
         public float engagedMassFraction = 0f;
+        public float otcEngagedMassFraction = 0f;      // OTC-commanded combat mass ratio currently engaged (0..1)
         public float fleetEngagementLevel = 0f;
         public float smoothedEngagementLevel = 0f;
         public int engagedDivisionCount = 0;
@@ -1032,14 +1763,25 @@ public class DivisionModel {
         public float fleetFirepowerUptime = 0f;
         // SDD Runtime Spec-Compliance Audit Counters (emitted in BATTLE SUMMARY)
         public int specOtcOrderVetoes = 0;
-        public int specRapidIntentFlips = 0;
+        // Spec 01 C2-INV-35: frontage telemetry (BATTLE SUMMARY frontage=[L:D, ext, sat])
+        public int frontageExtensions = 0;
+        public int frontageSaturations = 0;
+        public float frontageLdSum = 0f;
+        // Spec 01 C2-INV-36: marginal-exchange telemetry (BATTLE SUMMARY exchange=[...])
+        public int exchangePickSamples = 0;
+        public int exchangeBadPickSamples = 0;
+        public int strikeRunsLaunched = 0;
+        public int strikeRunsByExchange = 0;
+        public int bearingHolds = 0;
+        public int frontageLdSamples = 0;
+        public float frontageLastSampleTime = -100f;
 
         // Item D: Awareness of Friendly Independent Ships (disposition, centroid, velocity, FP, and org ratio)
         public final List<ShipAPI> friendlyIndependentShips = new ArrayList<>();
         public final Vector2f independentCentroid = new Vector2f(0f, 0f);
         public final Vector2f independentVelocity = new Vector2f(0f, 0f);
         public final Vector2f independentProjectedCentroid = new Vector2f(0f, 0f);
-        public float friendlyIndependentFp = 0f;
+        public float friendlyIndependentTsf = 0f;
         public float friendlyIndependentLiveFirepower = 0f;
         public float friendlyIndependentEhp = 0f;
         public float organizationRatio = 1.0f;
@@ -1068,6 +1810,15 @@ public class DivisionModel {
         public DivisionState mainEffortDivision;
         public DivisionState reserveDivision;
         public DivisionState primaryThreatEnemyDivision;
+        /** Player Warroom `IGNORE` and `AVOID` constraints & `INTERCEPT`/`ENGAGE` OTC priority focus (C2-INV-08). */
+        public final Set<ShipAPI> playerIgnoredEnemyShips =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        public final List<AssignmentTargetAPI> playerAvoidedTargets = new ArrayList<>();
+        public ShipAPI playerPriorityEliminateShip = null;
+        public DivisionState playerPriorityEnemyDivision = null;
+        /** OTC Fleet-Wide Priority Focus Ship (concentrated fire distribution target across in-range divisions & wings). */
+        public ShipAPI fleetPriorityFocusShip = null;
+        public float fleetPriorityFocusSince = -100f;
         public float otcCommandedStrength = 0f;
         public float otcTheaterFriendlyStrength = 0f;
         public float otcTheaterForceRatio = 1.0f;
@@ -1090,6 +1841,8 @@ public class DivisionModel {
         public float lastOtcReassignmentTime = -100f;
         /** True once an Alpha Core assumes OTC during battle (deliberate swap, Convergence takeover, or deployed start). */
         public boolean alphaCoreOtcLockedInBattle = false;
+        /** The last deployed Convergence OTC withdrew; allow a new pick without cancelling prior disruption. */
+        public boolean playerOtcReleasedByRetreat = false;
         /** True when the player's OTC ship is destroyed and the game pauses to show the OTC selection screen. */
         public boolean emergencyOtcSelectionPending = false;
         /** Successor flagship chosen by the OTC/Flagship loss succession hierarchy. */
@@ -1132,7 +1885,83 @@ public class DivisionModel {
         public int consentedDivisionCount = 0;
         public final Vector2f enemyCenterOfGravity = new Vector2f();
         public boolean hasEnemyCenterOfGravity = false;
+        // 2D Oriented Fleet Echelon Frame (VAN / CENTER / REAR spatial bands orthogonal to OTC threat axis)
+        public final Vector2f echelonAnchor = new Vector2f(0f, 0f);
+        public float echelonAxisX = 0f;
+        public float echelonAxisY = 1f;
+        public boolean echelonFrameInitialized = false;
+        public float echelonLastUpdateTime = -100f;
+        public float echelonRearBackS = -1800f;
+        public float echelonCenterRearS = -520f;
+        public float echelonCenterFrontS = 520f;
+        public float echelonVanFrontS = 1650f;
+        public float echelonHalfWidth = 1800f;
+        public int echelonLaneSignature = 0;
+        // Spec 01 C2-INV-21: Battle-line anchor front-side clamp (keeps the anchor on our side of the enemy main body
+        // when the line wraps around it) and the slew-limited post-contact Battle Zone frame axis.
+        public final Vector2f echelonEnemyCog = new Vector2f();
+        public float echelonEnemyCogTime = -999f;
+        public float echelonFrontGap = 0f;
+        public float echelonFrontClampOffset = 0f;
+        public float echelonFrontClampTime = -999f;
+        public float battleZoneAxisX = 0f;
+        public float battleZoneAxisY = 1f;
+        public boolean battleZoneAxisInitialized = false;
+        public float battleZoneAxisLastTime = -999f;
+        // Spec 01 C2-INV-18..22: Pre-allocated 3-Way TSFC Field-Intersection Sectors + 1..K Two-Horizon Contested Engagement Zones
+        public final OtcBattleZone[] battleZones = new OtcBattleZone[OtcBattleZoneType.values().length];
+        public final OtcTsfcBattleZoneField battleZoneField = new OtcTsfcBattleZoneField();
+        public final OtcEngagementZone[] engagementZones = new OtcEngagementZone[OtcEngagementZone.MAX_ZONES];
+        public int activeEngagementZoneCount = 0;
+
+        /** Only this OTC's visible contacts belong to its port-to-starboard zone numbering. */
+        public OtcEngagementZone engagementForContact(DivisionState contact) {
+            if (contact == null) return null;
+            for (int i = 0; i < activeEngagementZoneCount; i++) {
+                OtcEngagementZone zone = engagementZones[i];
+                if (!zone.active) continue;
+                for (int k = 0; k < zone.contactCount; k++) {
+                    if (zone.contacts[k] == contact) return zone;
+                }
+            }
+            return null;
+        }
+
+        public int nextEngagementZonePersistentId = 1;
+        public BattleGroupState coBelligerentAlliedGroup = null;
+        public boolean mainBodyContactDeveloped = false;
+        public float unspottedEnemyReserveDemandTsf = 0f;
+        public float fleetGuideCruiseSpeed = 0f;
+        // Spec 01 C2-INV-29: Locked initial advance lateral origin so lateral bumps never ratchet the Fleet Guide sideways
+        public boolean fleetAdvanceOriginInitialized = false;
+        public float fleetAdvanceOriginX = 0f;
+
+        // Spec 01 C2-INV-20: Active C2 Spatial Primitive & Operational Geometry state (symmetric across all OTCs)
+        public OtcSpatialPrimitive activeSpatialPrimitive = OtcSpatialPrimitive.OPERATIONAL_ZONES;
+        public OtcOperationalGeometry activeOperationalGeometry = OtcOperationalGeometry.DRESSED_BATTLELINE;
+        public int crushedWingSide = 0;
+        public int wolfpackCellCount = 0;
+        public final Vector2f[] wolfpackCellCentroids = new Vector2f[]{
+                new Vector2f(), new Vector2f(), new Vector2f()
+        };
+        public final Vector2f[] wolfpackCellTargetPoints = new Vector2f[]{
+                new Vector2f(), new Vector2f(), new Vector2f()
+        };
+        public final boolean[] wolfpackCellLure = new boolean[3];
+        public final float[] wolfpackCellTsfSupply = new float[3];
+        public final float[] wolfpackCellEnemyDemand = new float[3];
+        public final float[] wolfpackCellAvgFlux = new float[3];
+        public final int[] wolfpackCellDivCount = new int[3];
+        public boolean carrierGuideOrbitActive = false;
+        public final Vector2f carrierGuideOrbitTarget = new Vector2f();
+        public final Vector2f carrierBreakwaterCenter = new Vector2f();
+        public float carrierBreakwaterRadius = 0f;
+        public float carrierBreakwaterHeadingDeg = 90f;
         public final Set<String> formationSpawnHijackedShipIds = new HashSet<>();
+        /** Dedicated OTC flagship loss / retreat tracking (kept separate from formationSpawnHijackedShipIds). */
+        public boolean overallCommanderLost = false;
+        public final Set<String> recordedOtcLossShipIds = new HashSet<>();
+        public final Set<String> recordedRetreatingShipIds = new HashSet<>();
         public final Set<PermanentDivisionManager.OtcPlay> plays =
                 EnumSet.of(
                         PermanentDivisionManager.OtcPlay.LINE_AND_FIRE_DISTRIBUTION,
@@ -1153,6 +1982,7 @@ public class DivisionModel {
         public final Map<String, PermanentDivisionManager.DivisionFormation> battleDivisionFormationOverrides =
                 new HashMap<>();
         public boolean battleDivisionFormationsHarmonized = false;
+        public transient EncounterOrders deploymentOrders = new EncounterOrders();
         public boolean hasCustomFightingStyleSnapshot = false;
         public PermanentDivisionManager.OperationalAnchor customAnchorSnapshot = null;
         public PermanentDivisionManager.ObjectiveCapturePolicy customObjectivePolicySnapshot = null;
@@ -1248,6 +2078,13 @@ public class DivisionModel {
         public BattleGroupState(int side, CommanderProfile otc) {
             this.side = side;
             this.otc = otc;
+            OtcBattleZoneType[] zTypes = OtcBattleZoneType.values();
+            for (int i = 0; i < zTypes.length; i++) {
+                this.battleZones[i] = new OtcBattleZone(zTypes[i]);
+            }
+            for (int i = 0; i < OtcEngagementZone.MAX_ZONES; i++) {
+                this.engagementZones[i] = new OtcEngagementZone();
+            }
         }
     }
 }

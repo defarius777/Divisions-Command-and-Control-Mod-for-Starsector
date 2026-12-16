@@ -657,17 +657,18 @@ public final class FactionFleetDoctrines {
                 return true;
             }
         }
+        float fleetMass = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         PersonAPI cmdr = fleet.getCommander();
         if (cmdr != null && !cmdr.isDefault()) {
             PersonImportance imp = cmdr.getImportance();
             if (imp == PersonImportance.VERY_HIGH || imp == PersonImportance.HIGH) {
                 return true;
             }
-            if (cmdr.getStats() != null && cmdr.getStats().getLevel() >= 7 && fleet.getFleetPoints() >= 150) {
+            if (cmdr.getStats() != null && cmdr.getStats().getLevel() >= 7 && fleetMass >= 150f) {
                 return true;
             }
         }
-        if (fleet.getFleetPoints() >= 160) {
+        if (fleetMass >= 160f) {
             String fName = fleet.getName();
             if (fName != null && !fName.isEmpty()
                     && (containsIgnoreCase(fName, "armada")
@@ -708,7 +709,7 @@ public final class FactionFleetDoctrines {
      */
     public static float computeFleetPriorityScore(CampaignFleetAPI fleet) {
         if (fleet == null || fleet.isPlayerFleet()) return -1f;
-        float score = fleet.getFleetPoints();
+        float score = ShipCapabilityProfile.computeCampaignFleetPhysicalMass(fleet);
         if (isStoryOrSpecialFleet(fleet)) {
             score += 100000f;
         }
@@ -745,6 +746,9 @@ public final class FactionFleetDoctrines {
         }
         if (nomCat == NomenclatureCategory.THREAT_SWARM) {
             return getDoctrineForFactionId("threat", fleet.getFaction());
+        }
+        if (nomCat == NomenclatureCategory.DERELICT_EXPLORARIUM) {
+            return getDoctrineForFactionId("derelict", fleet.getFaction());
         }
         if (nomCat == NomenclatureCategory.POST_AI_WAR) {
             String fId = fleet.getFaction() != null ? fleet.getFaction().getId() : "remnant";
@@ -905,7 +909,28 @@ public final class FactionFleetDoctrines {
                 }
                 if (JsonReflectBridge.has(dtJson, "standoffRange")) {
                     int rawSt = JsonReflectBridge.optInt(dtJson, "standoffRange", dt.defaultStandoffRangeUnits);
-                    cfg.setStandoffRange(dt, PermanentDivisionManager.scaleVanillaStandoffRange(dt, rawSt));
+                    cfg.setStandoffRangeBaselinePreservingMode(dt, PermanentDivisionManager.scaleVanillaStandoffRange(dt, rawSt));
+                }
+                if (JsonReflectBridge.has(dtJson, "standoffMatchGuns")) {
+                    cfg.setStandoffMatchGuns(dt, JsonReflectBridge.optBoolean(dtJson, "standoffMatchGuns", true));
+                }
+                if (JsonReflectBridge.has(dtJson, "strikeRange")) {
+                    int rawSr = JsonReflectBridge.optInt(
+                            dtJson, "strikeRange", PermanentDivisionManager.getDefaultVanillaStrikeRangeUnits(dt));
+                    cfg.setStrikeRangeBaselinePreservingMode(dt, PermanentDivisionManager.scaleVanillaStrikeRange(dt, rawSr));
+                }
+                if (JsonReflectBridge.has(dtJson, "strikeMatchWeapons")) {
+                    cfg.setStrikeMatchWeapons(dt, JsonReflectBridge.optBoolean(dtJson, "strikeMatchWeapons", true));
+                }
+                if (JsonReflectBridge.has(dtJson, "carrierStandoffRange")) {
+                    int rawCvSt = JsonReflectBridge.optInt(
+                            dtJson, "carrierStandoffRange", PermanentDivisionManager.DEFAULT_CARRIER_STANDOFF_RANGE_UNITS);
+                    cfg.setCarrierStandoffRangeBaselinePreservingMode(
+                            dt, PermanentDivisionManager.scaleVanillaCarrierStandoffRange(rawCvSt));
+                }
+                if (JsonReflectBridge.has(dtJson, "carrierStandoffMatchFighterRange")) {
+                    cfg.setCarrierStandoffMatchFighterRange(
+                            dt, JsonReflectBridge.optBoolean(dtJson, "carrierStandoffMatchFighterRange", true));
                 }
                 if (JsonReflectBridge.has(dtJson, "stationKeepingMult")) {
                     cfg.setStationKeepingMult(dt, JsonReflectBridge.optFloat(dtJson, "stationKeepingMult", cfg.getStationKeepingMult(dt)));
@@ -1131,18 +1156,26 @@ public final class FactionFleetDoctrines {
         String currentSig = sigBuilder.toString();
         MemoryAPI mem = fleet.getMemoryWithoutUpdate();
         List<PermanentDivisionSpec> existingDivs = readNpcDivisionsFromMemory(mem);
+        NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
+        // Cached rosters can bypass generation indefinitely, including during a live battle.
+        if (!existingDivs.isEmpty()) refreshDomainCombatNumbers(fleet, nomCat, existingDivs, mem);
         if (fleet.getBattle() != null && (!existingDivs.isEmpty() || (mem != null && mem.contains(MEM_NPC_SIGNATURE_KEY)))) {
+            if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+                normalizePostAiWarFleetDivisionNames(existingDivs, mem);
+            }
             return existingDivs;
         }
         if (mem != null) {
             Object cachedSig = mem.get(MEM_NPC_SIGNATURE_KEY);
             if (cachedSig != null && currentSig.equals(cachedSig)) {
+                if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+                    normalizePostAiWarFleetDivisionNames(existingDivs, mem);
+                }
                 return existingDivs;
             }
         }
 
         FleetDoctrineConfig doctrine = getDoctrineForFleet(fleet);
-        NomenclatureCategory nomCat = DivisionNomenclature.resolveCategoryForCampaignFleet(fleet);
         String factionId = fleet.getFaction() != null ? fleet.getFaction().getId() : "independent";
 
         List<PermanentDivisionSpec> sorted;
@@ -1184,12 +1217,79 @@ public final class FactionFleetDoctrines {
             sorted = sortMembersByDoctrine(fleet, organizedSubset, doctrine, factionId, nomCat);
         }
 
+        if (nomCat == NomenclatureCategory.POST_AI_WAR) {
+            normalizePostAiWarFleetDivisionNames(sorted, null);
+        }
         if (mem != null) {
             mem.set(MEM_NPC_SIGNATURE_KEY, currentSig);
             writeNpcDivisionsToMemory(mem, sorted);
             mem.set(MEM_NPC_INDEPENDENT_IDS_KEY, new ArrayList<>(knownIndependentIds));
         }
         return sorted;
+    }
+
+    /** C2-INV-42: update recognizable old generated callsigns without rebuilding the roster. */
+    private static void refreshDomainCombatNumbers(CampaignFleetAPI fleet, NomenclatureCategory category,
+            List<PermanentDivisionSpec> divisions, MemoryAPI memory) {
+        String id = fleet.getFaction() != null ? fleet.getFaction().getId() : null;
+        if (category == NomenclatureCategory.DERELICT_EXPLORARIUM) id = "derelict";
+        if (id == null || Factions.PLAYER.equals(id)) return;
+        FactionLibrary.FactionAttributes attrs = FactionLibrary.getAttributesForFaction(id);
+        if (attrs.defaultNumbering != DivisionNomenclature.NumberingStyle.ROMAN || attrs.serviceNumbering == null) return;
+        boolean changed = false;
+        for (PermanentDivisionSpec spec : divisions) {
+            if (spec == null || spec.name == null || spec.archetype == DivisionArchetype.SERVICE_GROUP) continue;
+            int space = spec.name.lastIndexOf(' ');
+            if (space < 1 || space + 1 >= spec.name.length() || !Character.isDigit(spec.name.charAt(space + 1))) continue;
+            int sequence;
+            try { sequence = Integer.parseInt(spec.name.substring(space + 1)); }
+            catch (NumberFormatException ignored) { continue; }
+            if (sequence < 1 || sequence > 3999) continue;
+            String prefix = spec.name.substring(0, space);
+            for (FactionLibrary.FleetRoleCategory role : FactionLibrary.FleetRoleCategory.values()) {
+                if (!prefix.equals(attrs.resolvePrefixFor(spec.archetype, role))) continue;
+                String name = DivisionNomenclature.formatFactionDivisionName(id, category, spec.archetype, sequence, null, 0L, role);
+                if (!name.equals(spec.name)) {
+                    spec.name = name;
+                    FactionDivisionRecord rec = RECORD_BY_ID.get(spec.id);
+                    if (rec != null) {
+                        rec.divisionName = name;
+                        factionTablesDirty = true;
+                    }
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed && memory != null) writeNpcDivisionsToMemory(memory, divisions);
+    }
+
+    private static void normalizePostAiWarFleetDivisionNames(
+            List<PermanentDivisionSpec> specs,
+            MemoryAPI optionalMemToPersist) {
+        if (specs == null || specs.isEmpty()) return;
+        Map<String, Integer> seqByTypeCode = new HashMap<>();
+        boolean changed = false;
+        for (int i = 0; i < specs.size(); i++) {
+            PermanentDivisionSpec spec = specs.get(i);
+            if (spec == null) continue;
+            String code = DivisionNomenclature.getPostAiWarOpForTypeCode(spec.archetype);
+            Integer prev = seqByTypeCode.get(code);
+            int seq = (prev != null ? prev : 0) + 1;
+            seqByTypeCode.put(code, seq);
+            String desired = DivisionNomenclature.formatPostAiWarOpForDivisionName(spec.archetype, seq);
+            if (!desired.equals(spec.name)) {
+                spec.name = desired;
+                changed = true;
+            }
+            FactionDivisionRecord rec = RECORD_BY_ID.get(spec.id);
+            if (rec != null && !desired.equals(rec.divisionName)) {
+                rec.divisionName = desired;
+            }
+        }
+        if (changed && optionalMemToPersist != null) {
+            writeNpcDivisionsToMemory(optionalMemToPersist, specs);
+        }
     }
 
     /**
@@ -1337,13 +1437,13 @@ public final class FactionFleetDoctrines {
     private static void recalculateNpcDivisionStandoffFast(
             PermanentDivisionSpec spec,
             Map<String, FleetMemberAPI> eligibleById) {
-        if (spec == null || eligibleById == null || spec.memberIds.isEmpty()) return;
-        List<FleetMemberAPI> resolved = new ArrayList<>(spec.memberIds.size());
-        for (int i = 0, n = spec.memberIds.size(); i < n; i++) {
-            FleetMemberAPI m = eligibleById.get(spec.memberIds.get(i));
-            if (m != null) resolved.add(m);
+        if (spec == null) return;
+        // C2-INV-11 / C2-INV-12: Keep NPC campaign divisions on clean Inherit (null) so FleetDoctrineConfig
+        // Match Guns dynamically resolves live P70 main-battery gun standoffs in both campaign and combat.
+        if (!spec.customStandoffManual) {
+            spec.customStandoffRange = null;
+            spec.customStandoffMatchGuns = false;
         }
-        PermanentDivisionManager.recalculateDivisionStandoffRangeFromMembers(spec, resolved);
     }
 
     private static List<PermanentDivisionSpec> updateStickyNpcFleetDivisions(
@@ -1514,12 +1614,45 @@ public final class FactionFleetDoctrines {
             for (int i = remainingNew.size() - 1; i >= 0; i--) {
                 FleetMemberAPI m = remainingNew.get(i);
                 DivisionArchetype arch = classifyNpcFleetMemberArchetype(m, factionId, nomCat, doctrine);
-                int maxCap = getMaxForArchetype(doctrine, arch);
+                String fam = PermanentDivisionManager.resolveCanonicalHullFamilyKey(m);
                 PermanentDivisionSpec bestUnderStrength = null;
+                int bestScore = Integer.MIN_VALUE;
                 for (PermanentDivisionSpec s : retained) {
-                    if (s.archetype == arch && s.memberIds.size() < maxCap) {
+                    if (s == null || s.archetype == null) continue;
+                    int divMaxCap = getMaxForArchetype(doctrine, s.archetype);
+                    int curSz = s.memberIds.size();
+                    if (curSz >= divMaxCap) continue;
+                    boolean exactArch = (s.archetype == arch);
+                    boolean compatWeight = !exactArch && curSz < 3 && areArchetypesSameHullWeight(s.archetype, arch);
+                    boolean reinforceBattleWithCruiser = !exactArch && curSz < 3
+                            && s.archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                            && (arch == DivisionArchetype.CRUISER_DIVISION
+                            || arch == DivisionArchetype.STRIKE_CRUISER_DIVISION
+                            || arch == DivisionArchetype.MISSILE_CRUISER_DIVISION);
+                    if (!exactArch && !compatWeight && !reinforceBattleWithCruiser) continue;
+
+                    long divSeed = computeNpcDivisionSizingSeed(fleet, factionId, s.archetype, s.id);
+                    int targetCap = PermanentDivisionManager.rollRandomizedDivisionTargetCap(
+                            Math.min(3, divMaxCap), divMaxCap, divSeed);
+                    boolean sharesFamily = false;
+                    for (String existingId : s.memberIds) {
+                        FleetMemberAPI ex = eligibleById.get(existingId);
+                        if (ex != null && fam.equals(PermanentDivisionManager.resolveCanonicalHullFamilyKey(ex))) {
+                            sharesFamily = true;
+                            break;
+                        }
+                    }
+                    // Allow topping up under-strength (< 3) or same-family divisions up to divMaxCap,
+                    // and other same-archetype divisions up to their randomized [3..divMaxCap] target.
+                    if (curSz >= targetCap && curSz >= 3 && !sharesFamily) continue;
+
+                    int score = (exactArch ? 10000 : (compatWeight ? 4000 : 2500))
+                            + (curSz < 3 ? 3000 - curSz * 400 : 0)
+                            + (sharesFamily ? 1200 : 0)
+                            + (targetCap - curSz) * 80;
+                    if (score > bestScore) {
+                        bestScore = score;
                         bestUnderStrength = s;
-                        break;
                     }
                 }
                 if (bestUnderStrength != null) {
@@ -1548,8 +1681,9 @@ public final class FactionFleetDoctrines {
 
         // 4. Post-Attrition Division Recombination:
         //  (a) Same-archetype / same-hull-family consolidation: if two divisions of the same archetype (or compatible
-        //      hull class) have been depleted by attrition so that their combined ships fit within maxCap, the senior
-        //      (lower-numbered / earlier) division absorbs the junior division's survivors and deactivates the junior record.
+        //      hull class when either is under-strength <= 2 hulls) have been depleted by attrition so that their
+        //      combined ships fit within maxCap (3-6 Domain standard), the senior division absorbs the junior division's
+        //      survivors and deactivates the junior record.
         for (int i = 0; i < retained.size(); i++) {
             PermanentDivisionSpec senior = retained.get(i);
             if (senior == null || senior.memberIds.isEmpty()) continue;
@@ -1557,13 +1691,21 @@ public final class FactionFleetDoctrines {
             for (int j = retained.size() - 1; j > i; j--) {
                 PermanentDivisionSpec junior = retained.get(j);
                 if (junior == null || junior.memberIds.isEmpty()) continue;
-                boolean sameOrCompatible = (senior.archetype == junior.archetype)
+                int combined = senior.memberIds.size() + junior.memberIds.size();
+                if (combined > maxCap) continue;
+                boolean underStrengthPair = (senior.memberIds.size() <= 2 || junior.memberIds.size() <= 2);
+                boolean sameOrCompatible = (senior.archetype == junior.archetype && (underStrengthPair || combined <= Math.min(6, maxCap)))
                         || (senior.archetype != null && junior.archetype != null
                         && senior.archetype.isCarrierArchetype() && junior.archetype.isCarrierArchetype()
-                        && senior.memberIds.size() + junior.memberIds.size() <= 3)
-                        || ((senior.memberIds.size() == 1 || junior.memberIds.size() == 1)
-                        && areArchetypesSameHullWeight(senior.archetype, junior.archetype));
-                if (sameOrCompatible && (senior.memberIds.size() + junior.memberIds.size()) <= maxCap) {
+                        && underStrengthPair)
+                        || (underStrengthPair && areArchetypesSameHullWeight(senior.archetype, junior.archetype))
+                        || (senior.archetype == DivisionArchetype.BATTLESHIP_DIVISION
+                        && senior.memberIds.size() <= 2
+                        && junior.memberIds.size() <= 2
+                        && (junior.archetype == DivisionArchetype.CRUISER_DIVISION
+                        || junior.archetype == DivisionArchetype.STRIKE_CRUISER_DIVISION
+                        || junior.archetype == DivisionArchetype.MISSILE_CRUISER_DIVISION));
+                if (sameOrCompatible) {
                     for (String mId : junior.memberIds) {
                         if (!senior.memberIds.contains(mId)) {
                             senior.memberIds.add(mId);
@@ -1691,12 +1833,12 @@ public final class FactionFleetDoctrines {
                 || b == DivisionArchetype.MISSILE_FRIGATE_DIVISION;
         if (aFri && bFri) return true;
         boolean aPh = a == DivisionArchetype.PHASE_DIVISION || a == DivisionArchetype.MISSILE_PHASE_DIVISION;
-        boolean bPh = a == DivisionArchetype.PHASE_DIVISION || b == DivisionArchetype.MISSILE_PHASE_DIVISION;
+        boolean bPh = b == DivisionArchetype.PHASE_DIVISION || b == DivisionArchetype.MISSILE_PHASE_DIVISION;
         return aPh && bPh;
     }
 
-    private static int getMaxForArchetype(FleetDoctrineConfig doctrine, DivisionArchetype arch) {
-        if (doctrine == null || arch == null) return 4;
+    public static int getMaxForArchetype(FleetDoctrineConfig doctrine, DivisionArchetype arch) {
+        if (doctrine == null || arch == null) return 6;
         switch (arch) {
             case BATTLESHIP_DIVISION:
             case BATTLECRUISER_DIVISION:
@@ -1707,12 +1849,12 @@ public final class FactionFleetDoctrines {
             case LIGHT_CARRIER_DIVISION:
             case MEDIUM_BATTLECARRIER_DIVISION:
             case PHASE_CRUISER_DIVISION:
-                return Math.min(3, Math.max(1, doctrine.getMax(DoctrineHullCategory.CRUISER)));
+                return Math.max(1, doctrine.getMax(DoctrineHullCategory.CRUISER));
             case ESCORT_CARRIER_DIVISION:
             case LIGHT_BATTLECARRIER_DIVISION:
-                return Math.min(4, Math.max(1, doctrine.getMax(DoctrineHullCategory.DESTROYER)));
+                return Math.max(1, doctrine.getMax(DoctrineHullCategory.DESTROYER));
             case CARRIER_GROUP:
-                return 3;
+                return Math.max(3, Math.max(doctrine.getMax(DoctrineHullCategory.CAPITAL), doctrine.getMax(DoctrineHullCategory.CRUISER)));
             case CRUISER_DIVISION:
             case MISSILE_CRUISER_DIVISION:
             case STRIKE_CRUISER_DIVISION:
@@ -1723,7 +1865,7 @@ public final class FactionFleetDoctrines {
                 return Math.max(1, doctrine.getMax(DoctrineHullCategory.DESTROYER));
             case PHASE_DIVISION:
             case MISSILE_PHASE_DIVISION:
-                return Math.min(4, Math.max(1, doctrine.getMax(DoctrineHullCategory.FRIGATE)));
+                return Math.max(1, doctrine.getMax(DoctrineHullCategory.FRIGATE));
             case SERVICE_GROUP:
                 return Math.max(4, doctrine.getMax(DoctrineHullCategory.FREIGHTER));
             case FORCE_DIVISION:
@@ -1733,6 +1875,52 @@ public final class FactionFleetDoctrines {
             case MISSILE_FRIGATE_DIVISION:
             default:
                 return Math.max(1, doctrine.getMax(DoctrineHullCategory.FRIGATE));
+        }
+    }
+
+    private static long computeNpcDivisionSizingSeed(
+            CampaignFleetAPI fleet,
+            String factionId,
+            DivisionArchetype archetype,
+            String extraSalt) {
+        long h = 0x517CC1B727220A95L;
+        if (fleet != null && fleet.getId() != null) {
+            h = h * 31L + fleet.getId().hashCode();
+        } else if (fleet != null && fleet.getName() != null) {
+            h = h * 31L + fleet.getName().hashCode();
+        }
+        if (factionId != null) {
+            h = h * 31L + factionId.hashCode();
+        }
+        if (archetype != null) {
+            h = h * 31L + archetype.ordinal() * 1315423911L;
+        }
+        if (extraSalt != null) {
+            h = h * 31L + extraSalt.hashCode();
+        }
+        return h;
+    }
+
+    private static void reinforceUnderStrengthCapitalsWithCruisers(
+            List<FleetMemberAPI> capitals,
+            List<FleetMemberAPI> cruiserPool,
+            int minTarget,
+            int targetCap) {
+        if (capitals == null || cruiserPool == null || capitals.isEmpty() || cruiserPool.isEmpty()) return;
+        if (capitals.size() >= minTarget) return;
+        int combined = capitals.size() + cruiserPool.size();
+        if (combined <= targetCap) {
+            // Absorb the whole cruiser pool into a cohesive 3-6 ship Battle Division
+            capitals.addAll(cruiserPool);
+            cruiserPool.clear();
+            return;
+        }
+        // Only detach heaviest cruisers if the remaining cruiser pool still forms a valid >= minTarget division
+        int desiredTotal = Math.min(targetCap, Math.max(minTarget, capitals.size() + 2));
+        int canSpare = cruiserPool.size() - minTarget;
+        int pullCount = Math.min(desiredTotal - capitals.size(), canSpare);
+        for (int k = 0; k < pullCount; k++) {
+            capitals.add(cruiserPool.remove(0));
         }
     }
 
@@ -1766,7 +1954,9 @@ public final class FactionFleetDoctrines {
         Collections.sort(sortedEligible, new Comparator<FleetMemberAPI>() {
             @Override
             public int compare(FleetMemberAPI a, FleetMemberAPI b) {
-                return Float.compare(b.getDeploymentPointsCost(), a.getDeploymentPointsCost());
+                return Float.compare(
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(b),
+                        ShipCapabilityProfile.computeFleetMemberPhysicalStrength(a));
             }
         });
 
@@ -1809,46 +1999,60 @@ public final class FactionFleetDoctrines {
         int desMax = Math.max(1, doctrine.getMax(DoctrineHullCategory.DESTROYER));
         int friMax = Math.max(1, doctrine.getMax(DoctrineHullCategory.FRIGATE));
         int auxMax = Math.max(4, doctrine.getMax(DoctrineHullCategory.FREIGHTER));
+        int capMinTarget = Math.min(3, capMax);
+        int cruMinTarget = Math.min(3, cruMax);
+        int desMinTarget = Math.min(3, desMax);
+        int friMinTarget = Math.min(3, friMax);
 
         List<PermanentDivisionSpec> specs = new ArrayList<>();
         Map<DivisionArchetype, Integer> seqByArch = new LinkedHashMap<>();
 
-        // 1. Capital Divisions (Battlecarrier, Battlecruiser, Missile Battleship, Battleship)
+        // 1. Capital Divisions (Battlecarrier, Battlecruiser, Missile Battleship, Battleship):
+        //    Respect explicit faction AutoAssignScheme separation (e.g., UAF/Mayasura Battlecarrier Divisions);
+        //    for under-strength 1-2 capital Battle Divisions, reinforce with compatible heavy line cruisers
+        //    into a cohesive 3-6 ship Battle Division when the remaining cruiser pool stays intact (0 or >= 3).
+        if (!capitals.isEmpty() && capitals.size() < capMinTarget) {
+            long battleDivSeed = computeNpcDivisionSizingSeed(fleet, factionId, DivisionArchetype.BATTLESHIP_DIVISION, "bb_reinf");
+            int battleTarget = PermanentDivisionManager.rollRandomizedDivisionTargetCap(capMinTarget, capMax, battleDivSeed);
+            reinforceUnderStrengthCapitalsWithCruisers(capitals, lineCruisers, capMinTarget, battleTarget);
+        }
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.BATTLECARRIER_DIVISION, battlecarriers, capMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.BATTLECRUISER_DIVISION, battlecruisers, capMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_BATTLESHIP_DIVISION, missileCapitals, capMax, factionId, nomCat);
-        if (!capitals.isEmpty()) {
-            if (capitals.size() == 1 && lineCruisers.size() == 1 && strikeCruisers.isEmpty() && missileCruisers.isEmpty()) {
-                capitals.add(lineCruisers.remove(0));
-            }
-            chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.BATTLESHIP_DIVISION, capitals, capMax, factionId, nomCat);
-        }
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.BATTLESHIP_DIVISION, capitals, capMax, factionId, nomCat);
 
-        // 2. Carrier Divisions (merge lone light/escort carriers into a Carrier Group if small)
-        if (fleetCarriers.size() + lightCarriers.size() + escortCarriers.size() > 0) {
-            if (fleetCarriers.size() + lightCarriers.size() + escortCarriers.size() <= 3
-                    && ((fleetCarriers.isEmpty() ? 0 : 1) + (lightCarriers.isEmpty() ? 0 : 1) + (escortCarriers.isEmpty() ? 0 : 1)) >= 2) {
-                List<FleetMemberAPI> combinedCarriers = new ArrayList<>();
+        // 2. Carrier Divisions (merge small/mixed carrier buckets into a cohesive 3-6 ship Carrier Group when individual buckets < 3)
+        int totalCarriers = fleetCarriers.size() + lightCarriers.size() + escortCarriers.size();
+        if (totalCarriers > 0) {
+            int nonEmptyCvBuckets = (fleetCarriers.isEmpty() ? 0 : 1)
+                    + (lightCarriers.isEmpty() ? 0 : 1)
+                    + (escortCarriers.isEmpty() ? 0 : 1);
+            boolean anySmallCvBucket = (!fleetCarriers.isEmpty() && fleetCarriers.size() < 3)
+                    || (!lightCarriers.isEmpty() && lightCarriers.size() < 3)
+                    || (!escortCarriers.isEmpty() && escortCarriers.size() < 3);
+            int carrierGrpMax = Math.max(3, Math.max(capMax, cruMax));
+            if (nonEmptyCvBuckets >= 2 && (totalCarriers <= carrierGrpMax || anySmallCvBucket)) {
+                List<FleetMemberAPI> combinedCarriers = new ArrayList<>(totalCarriers);
                 combinedCarriers.addAll(fleetCarriers);
                 combinedCarriers.addAll(lightCarriers);
                 combinedCarriers.addAll(escortCarriers);
-                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.CARRIER_GROUP, combinedCarriers, 3, factionId, nomCat);
+                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.CARRIER_GROUP, combinedCarriers, carrierGrpMax, factionId, nomCat);
             } else {
                 chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.FLEET_CARRIER_DIVISION, fleetCarriers, capMax, factionId, nomCat);
-                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.LIGHT_CARRIER_DIVISION, lightCarriers, Math.min(3, cruMax), factionId, nomCat);
-                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.ESCORT_CARRIER_DIVISION, escortCarriers, Math.min(4, desMax), factionId, nomCat);
+                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.LIGHT_CARRIER_DIVISION, lightCarriers, cruMax, factionId, nomCat);
+                chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.ESCORT_CARRIER_DIVISION, escortCarriers, desMax, factionId, nomCat);
             }
         }
 
-        // 3. Cruiser Divisions
+        // 3. Cruiser Divisions (fold lone 1-ship strike cruiser splinters into Line Cruisers; size all buckets 3-6 randomized)
         if (strikeCruisers.size() == 1 && !lineCruisers.isEmpty()) {
             lineCruisers.add(strikeCruisers.remove(0));
         }
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.CRUISER_DIVISION, lineCruisers, cruMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_CRUISER_DIVISION, missileCruisers, cruMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.STRIKE_CRUISER_DIVISION, strikeCruisers, cruMax, factionId, nomCat);
-        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION, mediumBattlecarriers, Math.min(3, cruMax), factionId, nomCat);
-        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.PHASE_CRUISER_DIVISION, phaseCruisers, Math.min(3, cruMax), factionId, nomCat);
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MEDIUM_BATTLECARRIER_DIVISION, mediumBattlecarriers, cruMax, factionId, nomCat);
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.PHASE_CRUISER_DIVISION, phaseCruisers, cruMax, factionId, nomCat);
 
         // 4. Destroyer Divisions
         if (strikeDestroyers.size() == 1 && !destroyers.isEmpty()) {
@@ -1856,7 +2060,7 @@ public final class FactionFleetDoctrines {
         }
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_DESTROYER_DIVISION, missileDestroyers, desMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.STRIKE_DESTROYER_DIVISION, strikeDestroyers, desMax, factionId, nomCat);
-        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION, lightBattlecarriers, Math.min(4, desMax), factionId, nomCat);
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.LIGHT_BATTLECARRIER_DIVISION, lightBattlecarriers, desMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.DESTROYER_DIVISION, destroyers, desMax, factionId, nomCat);
 
         // 5. Frigate & Phase Divisions
@@ -1866,8 +2070,8 @@ public final class FactionFleetDoctrines {
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_FRIGATE_DIVISION, missileFrigates, friMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.STRIKE_FRIGATE_DIVISION, strikeFrigates, friMax, factionId, nomCat);
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.FRIGATE_DIVISION, frigates, friMax, factionId, nomCat);
-        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_PHASE_DIVISION, missilePhaseShips, Math.min(4, friMax), factionId, nomCat);
-        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.PHASE_DIVISION, phaseShips, Math.min(4, friMax), factionId, nomCat);
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.MISSILE_PHASE_DIVISION, missilePhaseShips, friMax, factionId, nomCat);
+        chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.PHASE_DIVISION, phaseShips, friMax, factionId, nomCat);
 
         // 6. Auxiliary / Service Groups & Generic Force Divisions
         chunkIntoNpcDivisions(specs, seqByArch, fleet, DivisionArchetype.SERVICE_GROUP, auxiliaries, auxMax, factionId, nomCat);
@@ -1919,7 +2123,14 @@ public final class FactionFleetDoctrines {
             NomenclatureCategory nomCat) {
         if (pool == null || pool.isEmpty()) return;
 
-        List<List<FleetMemberAPI>> chunks = PermanentDivisionManager.distributePoolWithCommandersFirst(pool, maxPerDiv);
+        int minTarget = Math.min(3, Math.max(1, maxPerDiv));
+        long seed = computeNpcDivisionSizingSeed(
+                fleet,
+                factionId,
+                archetype,
+                pool.get(0) != null ? pool.get(0).getId() : null);
+        List<List<FleetMemberAPI>> chunks = PermanentDivisionManager.distributePoolWithCommandersFirstRandomized(
+                pool, minTarget, maxPerDiv, seed);
         boolean preferCarrier = archetype != null && archetype.isCarrierArchetype();
 
         for (List<FleetMemberAPI> sub : chunks) {
@@ -1956,7 +2167,9 @@ public final class FactionFleetDoctrines {
             PermanentDivisionSpec spec = new PermanentDivisionSpec(record.recordId, record.divisionName, archetype);
             spec.memberIds.addAll(memberIdList);
             spec.flagshipMemberId = bestFlagship.getId();
-            PermanentDivisionManager.recalculateDivisionStandoffRangeFromMembers(spec, sub);
+            spec.customStandoffRange = null;
+            spec.customStandoffManual = false;
+            spec.customStandoffMatchGuns = false;
             out.add(spec);
         }
     }
@@ -2779,7 +2992,7 @@ public final class FactionFleetDoctrines {
                 }
             }
 
-            if (existingCombatDiv != null && existingCombatDiv.members.size() < PermanentDivisionManager.MAX_DIVISION_SIZE) {
+            if (existingCombatDiv != null && existingCombatDiv.getAliveMembers().size() < PermanentDivisionManager.MAX_DIVISION_SIZE) {
                 existingCombatDiv.members.add(prof.ship);
                 existingCombatDiv.profiles.add(prof);
                 battleGroup.shipIdToDivision.put(prof.ship.getId(), existingCombatDiv);
@@ -2844,39 +3057,48 @@ public final class FactionFleetDoctrines {
             CampaignFleetAPI sourceFleet,
             int fallbackSeq,
             String suffix) {
-        String initial = (spec.name != null ? spec.name : "Division") + suffix;
-        if (battleGroup == null) return initial;
-        boolean collides = false;
-        for (DivisionState existing : battleGroup.divisions) {
-            if (existing != null && initial.equalsIgnoreCase(existing.displayName)) {
-                collides = true;
-                break;
+        NomenclatureCategory nomCat = (sourceFleet != null)
+                ? DivisionNomenclature.resolveCategoryForCampaignFleet(sourceFleet)
+                : (battleGroup != null && battleGroup.nomenclatureCategory != null
+                ? battleGroup.nomenclatureCategory
+                : NomenclatureCategory.HUMAN_NAVAL);
+        boolean legacyOrBlankPostAiWar = nomCat == NomenclatureCategory.POST_AI_WAR
+                && DivisionNomenclature.isLegacyPostAiWarUndesignatedName(spec.name);
+        String initial = (!legacyOrBlankPostAiWar && spec.name != null ? spec.name : "Division") + suffix;
+        if (battleGroup == null && !legacyOrBlankPostAiWar) return initial;
+        boolean collides = legacyOrBlankPostAiWar;
+        if (!collides && battleGroup != null) {
+            for (DivisionState existing : battleGroup.divisions) {
+                if (existing != null && initial.equalsIgnoreCase(existing.displayName)) {
+                    collides = true;
+                    break;
+                }
             }
         }
         if (!collides) return initial;
 
         String factionId = (sourceFleet != null && sourceFleet.getFaction() != null)
                 ? sourceFleet.getFaction().getId()
-                : battleGroup.factionId;
-        NomenclatureCategory nomCat = (sourceFleet != null)
-                ? DivisionNomenclature.resolveCategoryForCampaignFleet(sourceFleet)
-                : (battleGroup.nomenclatureCategory != null ? battleGroup.nomenclatureCategory : NomenclatureCategory.HUMAN_NAVAL);
+                : (battleGroup != null ? battleGroup.factionId : "remnant");
         PersonAPI cmdr = (members != null && !members.isEmpty() && members.get(0).ship != null)
                 ? members.get(0).ship.getCaptain()
                 : null;
-        int seq = Math.max(1, fallbackSeq);
-        while (seq < fallbackSeq + 128) {
+        int seq = (nomCat == NomenclatureCategory.POST_AI_WAR) ? 1 : Math.max(1, fallbackSeq);
+        int maxSeq = seq + 128;
+        while (seq < maxSeq) {
             long seed = (spec.id != null ? spec.id.hashCode() * 6364136223846793005L : 0L) + seq * 1442695040888963407L;
             String candidate = DivisionNomenclature.formatFactionDivisionName(
                     factionId, nomCat, spec.archetype, seq, cmdr, seed) + suffix;
             boolean taken = false;
-            for (DivisionState existing : battleGroup.divisions) {
-                if (existing != null && candidate.equalsIgnoreCase(existing.displayName)) {
-                    taken = true;
-                    break;
+            if (battleGroup != null) {
+                for (DivisionState existing : battleGroup.divisions) {
+                    if (existing != null && candidate.equalsIgnoreCase(existing.displayName)) {
+                        taken = true;
+                        break;
+                    }
                 }
             }
-            if (!taken) {
+            if (!taken || nomCat == NomenclatureCategory.ABYSSAL_ERROR) {
                 return candidate;
             }
             seq++;
@@ -2890,6 +3112,7 @@ public final class FactionFleetDoctrines {
         dst.customDivisionInterval = src.customDivisionInterval;
         dst.customStandoffRange = src.customStandoffRange;
         dst.customStandoffManual = src.customStandoffManual;
+        dst.customStandoffMatchGuns = src.customStandoffMatchGuns;
         dst.customOpeningMission = src.customOpeningMission;
         dst.customMainMission = src.customMainMission;
         dst.customStrikeCraftOpeningMission = src.customStrikeCraftOpeningMission;
