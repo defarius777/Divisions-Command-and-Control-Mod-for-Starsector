@@ -1268,6 +1268,9 @@ public final class DivisionUiWidgets {
                         "Collapse All Hull Groups",
                         "Collapse all hull-class groups in Division Defaults into a compact overview."
                 };
+            case "DIVISION_ORDERS":
+                return new String[]{"Division Orders",
+                    "Edit orders before the first ship deploys. Orders carry over into the next engagement with this force. Breaking off restores campaign orders."};
             case "OTC_CHANGE":
                 return new String[]{
                         "Change Tactical Commander (OTC)",

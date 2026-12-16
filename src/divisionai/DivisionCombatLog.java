@@ -39,6 +39,17 @@ public class DivisionCombatLog {
         }
     }
 
+    // Throttled diagnostics only: no HUD/radio orders or automatic fleet chatter.
+    static void logContactRecovery(CombatEngineAPI engine, DivisionState d, DivisionState contact, String reason) {
+        if (!DivisionAISettings.isDebugLoggingEnabled() || engine == null) return;
+        float now = engine.getTotalElapsedTime(false);
+        if (now < d.nextContactDiagnosticTime) return;
+        d.nextContactDiagnosticTime = now + 15f;
+        emitLogLine(now, "[C2] [" + d.id + "] Contact continuity: " + reason + " [" + contact.id
+                + "] speed=" + contact.weightedTimeSpeed + " freedom=" + contact.timeFreedomFactor
+                + " engagement=" + contact.engagementLevel);
+    }
+
     public static void logVerboseAiDebug(float now, String text) {
         if (DivisionAISettings.isVerboseAiDebugLoggingEnabled()) {
             LOG.info(text);

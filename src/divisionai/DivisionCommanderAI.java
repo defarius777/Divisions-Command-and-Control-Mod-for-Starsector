@@ -1123,6 +1123,25 @@ public class DivisionCommanderAI {
                 || !OtcAI.isDivisionVisibleToSide(engine, div.side, div.targetEnemyDivision))) {
             return true;
         }
+        // C2-INV-44: an unassigned line wing can already have lost its target when
+        // command changes hands. Re-run normal selection, not a forced chase or helm order.
+        if (div.targetEnemyDivision == null && div.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE
+                && div.lastIntentSource == IntentSource.DOCTRINE && div.archetype != null
+                && div.archetype.isHeavyLineArchetype() && div.targetFriendlyDivision == null
+                && div.targetObjective == null && div.activeWaypoint == null && !div.isDesignatedReserve
+                && myGroup.reserveDivision != div && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT
+                && (myGroup.mainBodyContactDeveloped || myGroup.currentPhase == BattlePhase.GENERAL_CHASE)
+                && !OtcAI.isPursuitBattle(engine, myGroup) && !OtcAI.isOrchestratedAdvanceActive(engine, myGroup, enemyGroup)
+                && resolveActiveMission(div, now) == DivisionMissionType.CLOSE_ACTION) {
+            boolean ordered = div.otcOrder.isActive(now);
+            DivisionState known = ordered ? div.otcOrder.targetEnemy : myGroup.primaryThreatEnemyDivision;
+            if ((!ordered || div.otcOrder.type == OtcOrderType.ENGAGE_ASSIGNED)
+                    && known != null && OtcAI.isDivisionVisibleToSide(engine, div.side, known)
+                    && eligibleContactRecovery(engine, myGroup, div, known)) {
+                DivisionCombatLog.logContactRecovery(engine, div, known, "rechecking targetless line near");
+                return true;
+            }
+        }
         if (hasDivisionStrikeCraftCapability(div)
                 && !div.voidstrikeEgressActive
                 && div.voidstrikeStage == 0
@@ -4686,6 +4705,16 @@ public class DivisionCommanderAI {
         return adj;
     }
 
+    // C2-INV-44. Called only for an unrankable contact in the existing visible-candidate
+    // loops. Never turn a failed estimate into a chase, a reserve release or an override.
+    static boolean eligibleContactRecovery(CombatEngineAPI engine, BattleGroupState g, DivisionState d, DivisionState e) {
+        if (g == null || d.archetype == null || d.archetype.isCarrierArchetype()
+                || d.archetype == DivisionArchetype.SERVICE_GROUP || !d.isAbleCombatEffective()
+                || OtcAI.isDivisionUnderPlayerOverride(d) || !e.isAbleCombatEffective()
+                || e.retreatingFraction >= 0.5f || e.archetype == DivisionArchetype.SERVICE_GROUP) return false;
+        return d.side != 0 || g.isAlliedAi || !DivisionPlayerOrderBridge.isEnemyDivisionAllIgnoredOrAvoided(engine, g, e);
+    }
+
     public static DivisionState findBestEnemyDivisionFor(
             CombatEngineAPI engine,
             DivisionState myDiv,
@@ -4695,6 +4724,8 @@ public class DivisionCommanderAI {
             DivisionState previousTarget) {
 
         DivisionState best = null;
+        DivisionState recovery = null;
+        float recoveryDist = Float.MAX_VALUE;
         float bestScore = -Float.MAX_VALUE;
         List<DivisionState> enemyDivs = OtcAI.getEffectiveEnemyDivisions(engine, enemyGroup);
         boolean anyAbleVisibleEnemy = false;
@@ -5150,12 +5181,19 @@ public class DivisionCommanderAI {
                 score -= 340f * BattlefieldFirepowerEvaluator.clampVal((1f - exP) / 0.6f, 0f, 1f);
             }
 
-            if (score > bestScore) {
+            if (!Float.isFinite(score)) {
+                if (best == null && dist < recoveryDist && eligibleContactRecovery(engine, myGroup, myDiv, eDiv)) {
+                    recoveryDist = dist;
+                    recovery = eDiv;
+                }
+            } else if (best == null || score > bestScore) {
                 bestScore = score;
                 best = eDiv;
             }
         }
-        return best;
+        if (best != null || recovery == null) return best;
+        DivisionCombatLog.logContactRecovery(engine, myDiv, recovery, "division: recovered visible contact");
+        return recovery;
     }
 
     /**

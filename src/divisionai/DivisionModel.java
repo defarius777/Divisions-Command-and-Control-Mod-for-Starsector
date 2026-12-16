@@ -531,10 +531,38 @@ public class DivisionModel {
             return engagedFriendlyTsfNow / enemyNow;
         }
 
+        // C2-INV-43: preserve physical reach for contact detection. Not every reachable
+        // formation can deliver its fire at this front; subtract only from inbound TSF.
+        float deferredFriendly, deferredHostile;
+
+        public float deliverableFriendly() { return Math.max(0f, inboundFriendlyTsf15s - deferredFriendly); }
+        public float deliverableHostile() { return Math.max(0f, inboundHostileTsf15s - deferredHostile); }
+
+        // Marginal arrivals alone are poor evidence that an established lead disappears.
+        // Keep matched arrivals on both sides. Phase in the challenger's net surplus
+        // over 75..125% of the gap. No prior to protect at first contact or parity.
+        private float uncertainSurplus(float leader, float challenger, float net) {
+            if (net <= 0f || engagedFriendlyTsfNow < 2f || engagedHostileTsfNow < 6f
+                    || leader <= challenger || leader < 1.25f * challenger
+                    || (leader == engagedHostileTsfNow && challenger >= 0.80f * leader)) return 0f;
+            float confidence = Math.max(0f, Math.min(1f, 2f * (net / (leader - challenger) - 0.75f)));
+            return net * (1f - confidence);
+        }
+
+        public float projectedFriendlyTsf() {
+            float arrival = deliverableFriendly();
+            return engagedFriendlyTsfNow + arrival - uncertainSurplus(engagedHostileTsfNow,
+                    engagedFriendlyTsfNow, arrival - deliverableHostile());
+        }
+
+        public float projectedHostileTsf() {
+            float arrival = deliverableHostile();
+            return engagedHostileTsfNow + arrival - uncertainSurplus(engagedFriendlyTsfNow,
+                    engagedHostileTsfNow, arrival - deliverableFriendly());
+        }
+
         public float getHorizon15sForceRatio() {
-            float friend15 = engagedFriendlyTsfNow + inboundFriendlyTsf15s;
-            float enemy15 = Math.max(4f, engagedHostileTsfNow + inboundHostileTsf15s);
-            return friend15 / enemy15;
+            return projectedFriendlyTsf() / Math.max(4f, projectedHostileTsf());
         }
 
         public void reset() {
@@ -547,6 +575,7 @@ public class DivisionModel {
             inboundFriendlyTsf15s = 0f;
             engagedHostileTsfNow = 0f;
             inboundHostileTsf15s = 0f;
+            deferredFriendly = deferredHostile = 0f;
             mainBodyArrivalEtaSec = -1f;
             inboundMainBodyDivision = null;
             leadFriendlyDivision = null;
@@ -923,6 +952,7 @@ public class DivisionModel {
         public boolean isAlliedDivision = false; // true when belonging to side-0 allied AI battlegroup
         public final int divisionNumber;
         public DivisionArchetype archetype;
+        float nextContactDiagnosticTime = -100f;
         public String displayName;
         public CommanderProfile commander;
         public DivisionNomenclature.NomenclatureCategory nomenclatureCategory =
@@ -1950,6 +1980,7 @@ public class DivisionModel {
         public final Map<String, PermanentDivisionManager.DivisionFormation> battleDivisionFormationOverrides =
                 new HashMap<>();
         public boolean battleDivisionFormationsHarmonized = false;
+        public transient EncounterOrders deploymentOrders = new EncounterOrders();
         public boolean hasCustomFightingStyleSnapshot = false;
         public PermanentDivisionManager.OperationalAnchor customAnchorSnapshot = null;
         public PermanentDivisionManager.ObjectiveCapturePolicy customObjectivePolicySnapshot = null;

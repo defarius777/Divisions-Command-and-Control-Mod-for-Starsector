@@ -264,8 +264,8 @@ public class OtcBattlePlanner {
                             && cand.activeEngagementZoneIndex < myGroup.activeEngagementZoneCount) {
                         DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[cand.activeEngagementZoneIndex];
                         if (ez != null && ez.active && ez.engagedHostileTsfNow >= 18f) {
-                            zSup = ez.engagedFriendlyTsfNow + ez.inboundFriendlyTsf15s;
-                            zDem = ez.engagedHostileTsfNow + ez.inboundHostileTsf15s;
+                            zSup = ez.projectedFriendlyTsf();
+                            zDem = ez.projectedHostileTsf();
                         }
                     }
                     if (zSup < 0f) {
@@ -2965,6 +2965,8 @@ public class OtcBattlePlanner {
         }
 
         DivisionState best = null;
+        DivisionState recovery = null;
+        float recoveryDist = Float.MAX_VALUE;
         float bestScore = -Float.MAX_VALUE;
         for (DivisionState e : visibleEnemies) {
             Vector2f ePos = OtcAI.getVisibleCentroidForSide(engine, myGroup.side, e);
@@ -3137,12 +3139,19 @@ public class OtcBattlePlanner {
                 float overAllocPenalty = (visibleEnemies.size() >= 3) ? 160f : 320f;
                 score -= overAllocPenalty * (have / need - 1f);
             }
-            if (score > bestScore) {
+            if (!Float.isFinite(score)) {
+                if (best == null && dist < recoveryDist && DivisionCommanderAI.eligibleContactRecovery(engine, myGroup, d, e)) {
+                    recoveryDist = dist;
+                    recovery = e;
+                }
+            } else if (best == null || score > bestScore) {
                 bestScore = score;
                 best = e;
             }
         }
-        return best;
+        if (best != null || recovery == null) return best;
+        DivisionCombatLog.logContactRecovery(engine, d, recovery, "OTC: recovered visible contact");
+        return recovery;
     }
 
     private static void applySupportingDivisionStationOverrides(

@@ -2818,6 +2818,13 @@ public class OtcAI {
 
     // Pre-allocated scratch buffers for 1..K Engagement Zone clustering (zero per-tick heap allocations)
     private static final int MAX_EZ_ENEMY = DivisionModel.OtcEngagementZone.MAX_CONTACTS;
+    private static final float[] SCRATCH_EZ_EVX_SUM = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_EVY_SUM = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_FVX_SUM = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final float[] SCRATCH_EZ_FVY_SUM = new float[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final int[] SCRATCH_EZ_CROSS_SLOT = new int[MAX_EZ_ENEMY];
+    private static final float[] SCRATCH_EZ_CROSS_ETA = new float[MAX_EZ_ENEMY];
+
     private static final DivisionState[] SCRATCH_EZ_EDIV = new DivisionState[MAX_EZ_ENEMY];
     private static final float[] SCRATCH_EZ_EX = new float[MAX_EZ_ENEMY];
     private static final float[] SCRATCH_EZ_EY = new float[MAX_EZ_ENEMY];
@@ -2899,6 +2906,67 @@ public class OtcAI {
             maneuverSpd += velDelta;
         }
         return gap / Math.max(22f, maneuverSpd);
+    }
+
+    // C2-INV-43. Travel, recovery and turning overlap. Use the slowest constraint,
+    // not their sum. Keep the old TTA discount as the upper bound on delivery.
+    private static float arrivalReadiness(float eta, float recovery, float turn, float flux) {
+        float ready = Math.max(eta, Math.max(recovery, turn));
+        if (ready > 15f) return 0f;
+        float pressure = Math.max(0f, flux - 0.7f);
+        return computeHorizon15sInboundDiscount(ready) * (1f - pressure);
+    }
+
+    private static float turnToFire(ShipAPI ship, float dx, float dy) {
+        var rose = BattlefieldFirepowerEvaluator.getRoseForShip(ship);
+        if (rose == null || !rose.initialized || rose.peakSectorShortDot <= 1f) return 0f;
+        float rate = ship.getMaxTurnRate();
+        if (rate >= 180f / 3.5f) return 0f;
+        // Nearest productive arc, not necessarily the bow (broadside ships).
+        float bearing = CombatPhysicsProfile.fastAtan2Deg(dy, dx) - rose.smoothedFacingDeg;
+        float best = 360f;
+        for (int i = 0; i < rose.shortDot.length; i++) {
+            if (rose.shortDot[i] < rose.peakSectorShortDot * 0.5f) continue;
+            float angle = Math.abs((bearing - i * BattlefieldFirepowerEvaluator.SECTOR_DEG) % 360f);
+            best = Math.min(best, Math.min(angle, 360f - angle));
+            if (best <= 7.5f) return 0f;
+        }
+        return best > 180f ? 0f : (best - 7.5f) / Math.max(1f, rate);
+    }
+
+    private static float deferredArrival(CombatEngineAPI engine, int observer, DivisionState d,
+            float x, float y, float speed, Vector2f front, float vx, float vy, float eta, float power) {
+        if (d.archetype != null && d.archetype.isCarrierArchetype()) return 0f; // wing delivery, not hull bearing
+        float dx = front.x - x, dy = front.y - y;
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
+        // Trust current target motion for at most five seconds. Own momentum is in TTA already.
+        float receding = (dx * vx + dy * vy) / Math.max(1f, dist);
+        float pursuit = eta + Math.min(eta, 5f) * Math.max(0f, receding) / Math.max(35f, speed);
+        float raw = power * computeHorizon15sInboundDiscount(eta);
+        if (pursuit > 15f) return raw;
+        float sum = 0f, ready = 0f;
+        for (int i = 0; i < d.members.size(); i++) {
+            ShipAPI ship = d.members.get(i);
+            if (ship == null || !ship.isAlive() || ship.isHulk() || ship.isExpired()) continue;
+            if (observer >= 0 && !isShipVisibleToSide(engine, observer, ship)) continue;
+            float weight = Math.max(1f, BattlefieldFirepowerEvaluator.computeEffectiveShipCombatPower(ship));
+            sum += weight;
+            var ft = ship.getFluxTracker();
+            float recovery = 0f;
+            if (ft != null && ft.isOverloaded()) recovery = ft.getOverloadTimeRemaining();
+            else if (ft != null && ft.isVenting()) recovery = ft.getTimeToVent();
+            float flux = (ft != null && ft.isVenting() && recovery < 15f) ? 0f : ship.getFluxLevel();
+            ready += weight * arrivalReadiness(pursuit, recovery, turnToFire(ship, dx, dy), flux);
+        }
+        return sum > 0f ? Math.max(0f, raw - power * ready / sum) : raw;
+    }
+
+    private static float deferredHostileArrival(CombatEngineAPI engine, int side, int i, int s,
+            Vector2f front, float eta) {
+        float fw = Math.max(1f, SCRATCH_EZ_SUM_FW[s]);
+        return deferredArrival(engine, side, SCRATCH_EZ_EDIV[i], SCRATCH_EZ_EX[i], SCRATCH_EZ_EY[i],
+                SCRATCH_EZ_ESPD[i], front, SCRATCH_EZ_FVX_SUM[s] / fw, SCRATCH_EZ_FVY_SUM[s] / fw,
+                eta, SCRATCH_EZ_ETSF[i]);
     }
 
     private static float computeHorizon15sInboundDiscount(float ttaSec) {
@@ -3256,6 +3324,8 @@ public class OtcAI {
                     || (visUnavailCnt * 2 >= visCnt);
             SCRATCH_EZ_ETSF[eCnt] = eTsf;
             SCRATCH_EZ_EGUN[eCnt] = Math.max(700f * rScale, visRange + visSpread * 0.5f);
+            SCRATCH_EZ_CROSS_SLOT[eCnt] = -1;
+            SCRATCH_EZ_CROSS_ETA[eCnt] = Float.MAX_VALUE;
             SCRATCH_EZ_PARENT[eCnt] = eCnt;
             SCRATCH_EZ_ROOT_TO_SLOT[eCnt] = -1;
             eCnt++;
@@ -3304,6 +3374,8 @@ public class OtcAI {
             SCRATCH_EZ_SUM_EX[i] = 0f;
             SCRATCH_EZ_SUM_EY[i] = 0f;
             SCRATCH_EZ_SUM_EW[i] = 0f;
+            SCRATCH_EZ_EVX_SUM[i] = SCRATCH_EZ_EVY_SUM[i] = 0f;
+            SCRATCH_EZ_FVX_SUM[i] = SCRATCH_EZ_FVY_SUM[i] = 0f;
             SCRATCH_EZ_SUM_FX[i] = 0f;
             SCRATCH_EZ_SUM_FY[i] = 0f;
             SCRATCH_EZ_SUM_FW[i] = 0f;
@@ -3340,6 +3412,8 @@ public class OtcAI {
             SCRATCH_EZ_SUM_EX[slot] += SCRATCH_EZ_EX[i] * w;
             SCRATCH_EZ_SUM_EY[slot] += SCRATCH_EZ_EY[i] * w;
             SCRATCH_EZ_SUM_EW[slot] += w;
+            SCRATCH_EZ_EVX_SUM[slot] += SCRATCH_EZ_EVX[i] * w;
+            SCRATCH_EZ_EVY_SUM[slot] += SCRATCH_EZ_EVY[i] * w;
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[slot];
             ez.addContact(SCRATCH_EZ_EDIV[i]);
             if (w > SCRATCH_EZ_BEST_ETSF[slot]) {
@@ -3439,6 +3513,8 @@ public class OtcAI {
                         SCRATCH_EZ_SUM_FX[bestSlot] += d.centroid.x * eff;
                         SCRATCH_EZ_SUM_FY[bestSlot] += d.centroid.y * eff;
                         SCRATCH_EZ_SUM_FW[bestSlot] += eff;
+                        SCRATCH_EZ_FVX_SUM[bestSlot] += d.velocity.x * eff;
+                        SCRATCH_EZ_FVY_SUM[bestSlot] += d.velocity.y * eff;
                         if (isOwn && rawTsf > SCRATCH_EZ_BEST_FTSF[bestSlot]) {
                             SCRATCH_EZ_BEST_FTSF[bestSlot] = rawTsf;
                             bestEz.leadFriendlyDivision = d;
@@ -3446,7 +3522,17 @@ public class OtcAI {
                     }
                 } else if (!isDivisionHeldOrUnavailableForImmediateArrival(grp, d, bestEz.enemyCog, rScale, now)) {
                     if (trueTta <= 15.0f) {
-                        bestEz.inboundFriendlyTsf15s += tsf * computeHorizon15sInboundDiscount(trueTta);
+                        float arrival = tsf * computeHorizon15sInboundDiscount(trueTta);
+                        bestEz.inboundFriendlyTsf15s += arrival;
+                        float ew = Math.max(1f, SCRATCH_EZ_SUM_EW[bestSlot]);
+                        boolean diverted = targetClusterSlot >= 0 && targetClusterSlot != bestSlot
+                                && d.effectiveEngagementLevel >= 0.25f;
+                        boolean blocked = targetClusterSlot == bestSlot && d.frontageSaturatedUntil > now
+                                && d.frontageSaturatedTargetId != null && d.frontageSaturatedTargetId.equals(d.targetEnemyDivision.id);
+                        bestEz.deferredFriendly += diverted || blocked ? arrival : deferredArrival(engine, -1, d,
+                                d.centroid.x, d.centroid.y, d.weightedTimeSpeed > 15f ? d.weightedTimeSpeed : d.avgMaxSpeed,
+                                bestEz.enemyCog, SCRATCH_EZ_EVX_SUM[bestSlot] / ew, SCRATCH_EZ_EVY_SUM[bestSlot] / ew,
+                                trueTta, tsf);
                     }
                     if (isOwn && isHeavyMain && trueTta <= 90.0f
                             && (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec)) {
@@ -3516,6 +3602,7 @@ public class OtcAI {
 
             int closestSameClusterIdx = -1;
             float closestSameClusterTta = Float.MAX_VALUE;
+            float deferredLead = 0f;
             for (int i = 0; i < eCnt; i++) {
                 int slot = SCRATCH_EZ_ROOT_TO_SLOT[findEzRoot(i)];
                 DivisionState ed = SCRATCH_EZ_EDIV[i];
@@ -3539,6 +3626,9 @@ public class OtcAI {
                         ez.engagedEnemyDivCount++;
                     } else if (ttaE <= 15.0f) {
                         ez.inboundHostileTsf15s += w * computeHorizon15sInboundDiscount(ttaE);
+                        float deferred = deferredHostileArrival(engine, myGroup.side, i, s, frontAnchor, ttaE);
+                        ez.deferredHostile += deferred;
+                        if (closestSameClusterIdx == i) deferredLead = deferred;
                     }
                 } else {
                     if (ttaE <= 15.0f && !SCRATCH_EZ_EVIS_UNAVAIL[i]) {
@@ -3551,7 +3641,16 @@ public class OtcAI {
                         boolean pinnedElsewhere = engagedInOwnCluster
                                 && visDistToFront > Math.max(1750f * rScale, SCRATCH_EZ_ERANGE[i] * 1.35f);
                         if (!pinnedElsewhere) {
-                            ez.inboundHostileTsf15s += w * computeHorizon15sInboundDiscount(Math.max(3.8f, ttaE));
+                            float eta = Math.max(3.8f, ttaE);
+                            float arrival = w * computeHorizon15sInboundDiscount(eta);
+                            ez.inboundHostileTsf15s += arrival;
+                            ez.deferredHostile += arrival;
+                            if (hasEngagedFriendlies && !engagedInOwnCluster && slot >= 0 && slot < rawClusters
+                                    && myGroup.engagementZones[slot].inboundFriendlyTsf15s < 2.5f
+                                    && eta < SCRATCH_EZ_CROSS_ETA[i]) {
+                                SCRATCH_EZ_CROSS_ETA[i] = eta;
+                                SCRATCH_EZ_CROSS_SLOT[i] = s;
+                            }
                         }
                     }
                 }
@@ -3565,8 +3664,21 @@ public class OtcAI {
                 if (closestSameClusterTta > 3.5f && closestSameClusterTta <= 15.0f) {
                     ez.inboundHostileTsf15s = Math.max(0f,
                             ez.inboundHostileTsf15s - wLead * computeHorizon15sInboundDiscount(closestSameClusterTta));
+                    ez.deferredHostile = Math.max(0f, ez.deferredHostile - deferredLead);
                 }
             }
+        }
+
+        // Adjacent reach is a warning, not multiple copies of one reinforcement. Only a
+        // free contact can contribute to another front, and only at its best reachable one.
+        for (int i = 0; i < eCnt; i++) {
+            int s = SCRATCH_EZ_CROSS_SLOT[i];
+            if (s < 0) continue;
+            var ez = myGroup.engagementZones[s];
+            float eta = SCRATCH_EZ_CROSS_ETA[i];
+            float available = SCRATCH_EZ_ETSF[i] * computeHorizon15sInboundDiscount(eta)
+                    - deferredHostileArrival(engine, myGroup.side, i, s, ez.friendlyCog, eta);
+            ez.deferredHostile = Math.max(0f, ez.deferredHostile - available);
         }
 
         // 5. Filter to genuinely contested / closing clashes (with sticky-ID exit hysteresis), compute Clash Center,

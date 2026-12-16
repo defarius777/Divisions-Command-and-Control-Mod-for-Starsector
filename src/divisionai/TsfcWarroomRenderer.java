@@ -4690,8 +4690,7 @@ public class TsfcWarroomRenderer {
                     } else if (Math.abs(div.fireSectorDeconflictDeg) > 1f) {
                         float fx = div.stationPoint.x * scale + offsetX;
                         float fy = div.stationPoint.y * scale + offsetY;
-                        drawC2SituationCard(pfx + "farc" + i, "FIRING LANE - BLOCKED",
-                                "Fleet Command shifting our division for a clear line of fire",
+                drawC2SituationCard(pfx + "farc" + i, "LoF Blocked; Shifting.", null,
                                 fx, fy - 22f, fx, fy,
                                 ZONE_COL_CYAN, CARD_COL_SUBTEXT, fade * 0.92f);
                     }
@@ -6226,8 +6225,8 @@ public class TsfcWarroomRenderer {
                 String status = describeEngagementZoneForceStatus(ez);
                 String action = engagementAction(ez, ezIdx, group, now, status);
                 if (ez.inboundFriendlyTsf15s <= 0f && ez.inboundHostileTsf15s <= 0f) return action;
-                float friendly = ez.engagedFriendlyTsfNow + ez.inboundFriendlyTsf15s;
-                float hostile = ez.engagedHostileTsfNow + ez.inboundHostileTsf15s;
+                float friendly = ez.projectedFriendlyTsf();
+                float hostile = ez.projectedHostileTsf();
                 if (friendly < 2f || hostile < 6f) return action;
                 String forecast = classifyForceBalanceLabel(friendly, hostile);
                 if (forecast.equals(status)) return action;

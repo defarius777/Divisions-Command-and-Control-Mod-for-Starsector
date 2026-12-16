@@ -195,7 +195,8 @@ public final class DivisionCodexSetup {
             String tok = actionId.substring("OPEN_CODEX:".length()).trim();
             return tok.isEmpty() ? ENTRY_OVERVIEW : tok;
         }
-        if ("OPEN_FLEET_DOCTRINE".equals(actionId)
+        if ("DIVISION_ORDERS".equals(actionId)
+                || "OPEN_FLEET_DOCTRINE".equals(actionId)
                 || "TAB:OTC_COMMAND".equals(actionId)
                 || "TAB:ALL".equals(actionId)
                 || actionId.startsWith("SET_OTC_AUTH:")

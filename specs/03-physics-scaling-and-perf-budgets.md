@@ -42,3 +42,15 @@
 - **C2-INV-41:** Use friendly core centroids and existing, physics-scaled coverage. Cache each division's local formation support across captains, at most four samples per simulated second during contact. No per-ship fleet scan, per-frame allocation or new persistent campaign state.
 
 - **C2-INV-42:** Initialize C2 layout once per actual label pass. Reuse the existing bounded layout and label measurement caches for echelon badge exclusions. Do not allocate a temporary point per badge or read the campaign layer per frame.
+
+## C2-INV-43 — 15-second forecast budget
+Reuse the bounded cluster scratch arrays at the OTC evaluation cadence. Use cached firepower sectors only; no weapon-list rescans, per-frame simulations, fresh collections or allocation in forecast getters. Evaluate turn and recovery while approaching, not as serial travel delays. Keep current and horizon denominators independent.
+
+## C2-INV-44 — degraded target telemetry
+Keep target selection finite and local. No new per-frame global searches. Discard non-finite estimates before they contaminate fleet-wide coordination. Any recovery must reuse the existing visibility and combat checks, without allocating in the candidate loop.
+
+## C2-INV-45 — chase recovery
+Use the active battle's scale and visible focus. Reuse the existing route and contact data, gate expensive checks behind wrong-way motion and detachment, and avoid allocations in the captain frame loop. Keep finite engagement smoothing on its existing tick.
+
+### Deployment order budget (C2-INV-46)
+Track the encounter by identity, not faction or elapsed time. Do not retain game engines, fleets or panels in the encounter store. Scan deployment history at deployment events and order validation, not every render. Rebuild previews on committed changes only.

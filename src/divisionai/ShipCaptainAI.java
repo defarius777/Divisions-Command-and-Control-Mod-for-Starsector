@@ -784,6 +784,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // 1. Objective Capture, Waypoint Newtonian Braking & Pre-Contact Formation Strafe-and-Bearing Discipline
         boolean handledByObjectiveHelm = tryApplyObjectiveCaptureConn(engine, ship, div, flags);
         if (!handledByObjectiveHelm) {
+            arrestWrongWayRejoin(engine, ship, div, myGroupCtx, flags);
             boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(engine, ship, div, flags);
             if (!handledByFormationStrafe) {
                 applyStationSlotNewtonianBraking(engine, ship, div, flags, skillProf, ramMode);
@@ -1431,6 +1432,38 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
         float fwdY = (myGroup != null) ? OtcAI.getBattleGroupForwardDirY(myGroup) : ((div != null && div.side == 1) ? -1f : 1f);
         return (fwdY >= 0f) ? 90f : 270f;
+    }
+
+    // C2-INV-45. Chase deliberately yields formation steering to the ship AI. A detached
+    // ship can nevertheless keep reversing away from the very waypoint it is facing.
+    // Arrest only that component; never point it directly at an enemy or force a turn.
+    private static void arrestWrongWayRejoin(CombatEngineAPI engine, ShipAPI ship, DivisionState div,
+            BattleGroupState group, ShipwideAIFlags flags) {
+        if (div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE || flags == null
+                || !flags.hasFlag(AIFlags.RUN_QUICKLY) || !flags.hasFlag(AIFlags.DO_NOT_PURSUE)
+                || !div.detachedStragglerIds.contains(ship.getId()) || flags.hasFlag(AIFlags.BACK_OFF)
+                || ship.getHullLevel() < 0.55f || !DivisionShipFlagDispatcher.isShipFitToPressAttack(ship, div, 0.56f)
+                || DivisionState.isShipUnable(ship) || OtcAI.isDivisionUnderPlayerOverride(div)
+                || hasActiveNegationVeto(div) || isIsolatedCaptainRescueActive(ship) || isBearingHoldActive(ship)
+                || OtcAI.isPlayerManuallyPiloting(engine, ship) || div.synchronizedSkillManeuverActive) return;
+        Object goal = flags.getCustom(AIFlags.MOVEMENT_DEST);
+        if (!(goal instanceof Vector2f waypoint) || waypoint != flags.getCustom(AIFlags.CAMP_LOCATION)) return;
+        Vector2f pos = ship.getLocation(), vel = ship.getVelocity();
+        if (pos == null || vel == null) return;
+        float dx = waypoint.x - pos.x, dy = waypoint.y - pos.y;
+        float distanceSq = dx * dx + dy * dy;
+        float approach = vel.x * dx + vel.y * dy;
+        if (!(distanceSq > 1000000f && approach < 0f && approach * approach > 144f * distanceSq)) return;
+        float fx = CombatPhysicsProfile.fastCosDeg(ship.getFacing());
+        float fy = CombatPhysicsProfile.fastSinDeg(ship.getFacing());
+        float bow = dx * fx + dy * fy;
+        if (!(bow > 0f && bow * bow >= 0.64f * distanceSq && vel.x * fx + vel.y * fy < -12f)) return;
+        if (CombatPhysicsProfile.isInsideLiveEnemyGunEnvelope(engine, ship)
+                || CombatPhysicsProfile.evaluateInboundMissileSalvo(engine, ship, 2.75f, SALVO_SCRATCH)
+                || ShipSystemCoordinator.findImminentFriendlyInForwardPath(engine, ship, div.members, group,
+                        Math.max(540f, 2.5f * ship.getCollisionRadius())) != null) return;
+        ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
+        ship.giveCommand(ShipCommand.DECELERATE, null, 0);
     }
 
     // C2-INV-41. The OTC wing lock covers line divisions, not a carrier with just one

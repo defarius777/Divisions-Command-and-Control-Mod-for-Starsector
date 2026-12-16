@@ -47,6 +47,7 @@ public class DivisionAIModPlugin extends BaseModPlugin {
     public void onGameLoad(boolean newGame) {
         CombatPhysicsProfile.invalidateGlobalSpecCache();
         FactionFleetDoctrines.invalidateDoctrineCache();
+        EncounterOrders.clear();
         DivisionAISharedData.onGameLoad();
         DivisionAISettings.applyFleetAndBattleSizeOverrides();
         SectorAPI sector = Global.getSector();

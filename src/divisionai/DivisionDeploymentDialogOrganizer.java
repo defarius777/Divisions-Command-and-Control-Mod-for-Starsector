@@ -2970,6 +2970,7 @@ public class DivisionDeploymentDialogOrganizer {
             List<FleetMemberAPI> selectedMembers,
             List<PermanentDivisionSpec> nonEmptyDivisions) {
         StringBuilder sb = new StringBuilder(256);
+        if (playerGroup != null) sb.append("orders:").append(playerGroup.deploymentOrders.revision).append('|');
         sb.append(layout.dualMode ? 'D' : 'C')
                 .append('|').append(Math.round(layout.wingWidth))
                 .append('x').append(Math.round(layout.maxWingHeight))
@@ -2979,14 +2980,16 @@ public class DivisionDeploymentDialogOrganizer {
         if (playerGroup != null) {
             sb.append('|').append(playerGroup.authority)
                     .append('|').append(playerGroup.operationalAnchor)
-                    .append('|').append(playerGroup.decisiveArm)
+                    .append('|').append(playerGroup.objectiveCapturePolicy)
+                .append('|').append(playerGroup.decisiveArm)
                     .append('|').append(playerGroup.engagementDiscipline)
                     .append('|').append(playerGroup.fleetWideFormation)
                     .append('|').append(playerGroup.useConvergence ? '1' : '0');
         } else if (doc != null) {
             sb.append('|').append(doc.getOtcAuthority())
                     .append('|').append(doc.getOperationalAnchor())
-                    .append('|').append(doc.getDecisiveArm())
+                    .append('|').append(doc.getObjectiveCapturePolicy())
+                .append('|').append(doc.getDecisiveArm())
                     .append('|').append(doc.getEngagementDiscipline())
                     .append('|').append(doc.getFleetWideFormation());
         }
@@ -3102,6 +3105,8 @@ public class DivisionDeploymentDialogOrganizer {
             PermanentDivisionManager.PermanentDivisionSpec divSpec,
             PermanentDivisionManager.FleetDoctrineConfig docCfg) {
         if (divSpec == null) return null;
+        if (playerGroup != null && playerGroup.deploymentOrders.formation(divSpec.id) != null)
+            return playerGroup.deploymentOrders.formation(divSpec.id);
         if (playerGroup != null && playerGroup.battleDivisionFormationsHarmonized) {
             PermanentDivisionManager.DivisionFormation overrideFm =
                     playerGroup.battleDivisionFormationOverrides.get(divSpec.id);
@@ -3173,7 +3178,12 @@ public class DivisionDeploymentDialogOrganizer {
             final float fallbackWidth,
             final boolean preBattle,
             final Runnable onStyleChangedCallback) {
-        if (innerPanel == null || !preBattle) return;
+        if (preBattle) openDeploymentEditor(innerPanel, reservesGrid, fallbackWidth, onStyleChangedCallback, null);
+    }
+
+    void openDeploymentEditor(UIPanelAPI innerPanel, Object reservesGrid, float fallbackWidth,
+            Runnable onStyleChangedCallback, DeploymentOrdersDialog ordersDialog) {
+        if (innerPanel == null) return;
         boolean wasModalAlreadyHidingReserves = otcSelectorWindowOpen || fightingStyleWindowOpen;
         if (activeOtcSelectorPanel != null) {
             try {
@@ -3230,14 +3240,9 @@ public class DivisionDeploymentDialogOrganizer {
             } catch (Throwable ignored) {
             }
         }
-
-        CustomPanelAPI winPanel = FightingStyleModalDialog.createWindowPanel(
-                this,
-                innerPanel,
-                reservesGrid,
-                winW,
-                winH,
-                onStyleChangedCallback);
+        CustomPanelAPI winPanel = ordersDialog != null
+                ? ordersDialog.create(this, innerPanel, reservesGrid, winW, winH)
+                : FightingStyleModalDialog.createWindowPanel(this, innerPanel, reservesGrid, winW, winH, onStyleChangedCallback);
         activeFightingStylePanel = winPanel;
         fightingStyleWindowOpen = true;
         PositionAPI wp = innerPanel.addComponent(winPanel);
@@ -3733,9 +3738,10 @@ public class DivisionDeploymentDialogOrganizer {
         for (int i = 0; i < playerGroup.divisions.size(); i++) {
             DivisionState d = playerGroup.divisions.get(i);
             if (d == null) continue;
-            PermanentDivisionManager.DivisionFormation overrideFm = (d.id != null)
-                    ? playerGroup.battleDivisionFormationOverrides.get(d.id)
-                    : null;
+            String baseId = d.id != null && (d.id.endsWith("#L") || d.id.endsWith("#R"))
+                    ? d.id.substring(0, d.id.length()-2) : d.id;
+            PermanentDivisionManager.DivisionFormation overrideFm = playerGroup.deploymentOrders.formation(baseId);
+            if (overrideFm == null) overrideFm = playerGroup.battleDivisionFormationOverrides.get(baseId);
             if (overrideFm == null) {
                 overrideFm = computeHarmonizedDivisionFormationForSlot(fleetFm, i);
             }

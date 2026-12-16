@@ -97,6 +97,7 @@ public final class FleetCommandPanel {
         final ButtonAPI[] styleNextButtonRef = new ButtonAPI[1];
         final ButtonAPI[] styleCustomizeButtonRef = new ButtonAPI[1];
         final ButtonAPI[] changeOtcButtonRef = new ButtonAPI[1];
+        final ButtonAPI[] ordersButton = new ButtonAPI[1];
         final ButtonAPI[] compactLeftWingBtnRef = new ButtonAPI[1];
         final ButtonAPI[] compactRightWingBtnRef = new ButtonAPI[1];
         final float[] liveEngagementLevel = new float[]{0f};
@@ -645,6 +646,15 @@ public final class FleetCommandPanel {
             private void pollButtons() {
                 BattleGroupState playerGroup = activePlayerGroup();
                 organizer.runActiveOtcSelectorPollHook();
+                if (ordersButton[0] != null && ordersButton[0].isChecked()) {
+                    ordersButton[0].setChecked(false);
+                    if (playerGroup != null && !organizer.isAnyEmbeddedModalOpen()) {
+                        DivisionDeploymentDialogOrganizer.playDeploymentButtonSound();
+                        organizer.openDeploymentEditor(innerPanel, reservesGrid, width, null,
+                                new DeploymentOrdersDialog(engine, playerGroup, deployedMembers, reserveMembers));
+                    }
+                    return;
+                }
                 ButtonAPI wingLBtn = compactLeftWingBtnRef[0];
                 ButtonAPI wingRBtn = compactRightWingBtnRef[0];
                 if (wingLBtn != null && wingLBtn.isChecked()) {
@@ -1058,7 +1068,7 @@ public final class FleetCommandPanel {
 
         CustomPanelAPI panel = Global.getSettings().createCustom(width, height, fcPlugin);
         panelRef[0] = panel;
-        panel.addComponent((UIComponentAPI) headerBannerLabel).setSize(width - 20f, 16f).inTL(10f, 2f);
+        panel.addComponent((UIComponentAPI) headerBannerLabel).setSize(width - 342f, 16f).inTL(10f, 2f);
 
         float initTextLeftX = portraitX + portraitWRef[0] + 12f;
         float initMaxLeftW = Math.max(160f, leftSectionW - initTextLeftX - 6f);
@@ -1181,21 +1191,29 @@ public final class FleetCommandPanel {
         {
             float wingBtnW = 86f;
             float wingBtnH = 16f;
-            TooltipMakerAPI wingBar = panel.createUIElement(wingBtnW * 2f + 16f, topBarH, false);
-            compactLeftWingBtnRef[0] = wingBar.addButton("Battle Plan", "WING_TOGGLE_LEFT", base, dark,
+            Color blue = DeploymentBriefingWings.playerBlue();
+            Color navy = new Color(24,42,60);
+            float barW = wingBtnW * 2f + 148f;
+            TooltipMakerAPI wingBar = panel.createUIElement(barW, topBarH, false);
+            ordersButton[0] = wingBar.addButton("Division Orders", "DIVISION_ORDERS", blue, navy,
+                    Alignment.MID, CutStyle.ALL, 130f, wingBtnH, 0f);
+            ordersButton[0].getPosition().inTL((wingBtnW+6f)*2f, 2f);
+            DivisionUiWidgets.attachActionTooltip(wingBar, ordersButton[0], "DIVISION_ORDERS");
+            compactLeftWingBtnRef[0] = wingBar.addButton("Battle Plan", "WING_TOGGLE_LEFT", base, navy,
                     Alignment.MID, CutStyle.ALL, wingBtnW, wingBtnH, 0f);
             compactLeftWingBtnRef[0].getPosition().inTL(0f, 2f);
             compactRightWingBtnRef[0] = wingBar.addButton("Enemy Intel", "WING_TOGGLE_RIGHT",
-                    new Color(242, 118, 98), new Color(40, 22, 26),
+                    new Color(242, 118, 98), navy,
                     Alignment.MID, CutStyle.ALL, wingBtnW, wingBtnH, 0f);
             compactRightWingBtnRef[0].getPosition().inTL(wingBtnW + 6f, 2f);
             DivisionUiWidgets.addTooltip(wingBar, compactLeftWingBtnRef[0],
                     "Friendly Battle Plan Wing",
-                    "Open or close the left briefing wing showing your OTC Authority + Conduct of Battle posture and live projected division orders (one wing at a time on compact 720p displays).");
+                    "Review the battle plan for the ships selected for deployment.");
             DivisionUiWidgets.addTooltip(wingBar, compactRightWingBtnRef[0],
                     "Hostile Intelligence Wing",
-                    "Open or close the right intelligence wing showing enemy faction doctrine, force composition, and likely opening formation (one wing at a time on compact 720p displays).");
-            panel.addUIElement(wingBar).inTL(width - (wingBtnW * 2f + 12f), 0f);
+                    "Review identified contacts and estimated enemy doctrine.");
+            wingBar.setHeightSoFar(topBarH);
+            panel.addUIElement(wingBar).inTL(width - barW, 0f);
         }
         fcPlugin.advance(0f);
         return panel;

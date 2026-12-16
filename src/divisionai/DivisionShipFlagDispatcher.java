@@ -586,7 +586,7 @@ final class DivisionShipFlagDispatcher {
                 break;
 
             case GIVE_GENERAL_CHASE:
-                applyGiveGeneralChaseFlags(ship, flags, slotPos, focusEnemyShip, div, myGroup);
+                applyGiveGeneralChaseFlags(engine, ship, flags, slotPos, focusEnemyShip, div, myGroup);
                 break;
 
             case HARASSING_MISSILE_ATTACK:
@@ -1773,6 +1773,18 @@ final class DivisionShipFlagDispatcher {
         return true;
     }
 
+    private static boolean isInwardChase(CombatEngineAPI engine, ShipAPI ship, ShipAPI focus,
+            DivisionState div, BattleGroupState group, float leash) {
+        if (div == null || div.currentIntent != DivisionIntentType.GIVE_GENERAL_CHASE
+                || div.targetEnemyDivision == null || focus == null || focus.getLocation() == null
+                || focus.getOwner() != 1 - div.side || !div.targetEnemyDivision.members.contains(focus)
+                || !OtcAI.isShipVisibleToSide(engine, div.side, focus) || !isShipFitToPressAttack(ship, div, 0.56f)
+                || OtcAI.isDivisionUnderPlayerOverride(div) || DivisionState.isShipUnable(ship)) return false;
+        float dx = focus.getLocation().x - group.fleetCentroid.x;
+        float dy = focus.getLocation().y - group.fleetCentroid.y;
+        return dx * dx + dy * dy <= leash * leash;
+    }
+
     public static void applyGiveGeneralChaseFlags(
             ShipAPI ship,
             ShipwideAIFlags flags,
@@ -1780,13 +1792,20 @@ final class DivisionShipFlagDispatcher {
             ShipAPI focusEnemyShip,
             DivisionState div,
             BattleGroupState myGroup) {
-        boolean isPursuit = OtcAI.isPursuitBattle(null, myGroup) || (div != null && div.pursuitSpawnZone != 0);
+        applyGiveGeneralChaseFlags(com.fs.starfarer.api.Global.getCombatEngine(), ship, flags, slotPos, focusEnemyShip, div, myGroup);
+    }
+
+    private static void applyGiveGeneralChaseFlags(CombatEngineAPI engine, ShipAPI ship, ShipwideAIFlags flags,
+            Vector2f slotPos, ShipAPI focusEnemyShip, DivisionState div, BattleGroupState myGroup) {
+        boolean isPursuit = OtcAI.isPursuitBattle(engine, myGroup) || (div != null && div.pursuitSpawnZone != 0);
         if (!isPursuit && myGroup != null) {
             float dx = ship.getLocation().x - myGroup.fleetCentroid.x;
             float dy = ship.getLocation().y - myGroup.fleetCentroid.y;
             float fromFleet = (float) Math.sqrt(dx * dx + dy * dy);
-            float effChaseLeash = OtcBattlePlanner.getEffectiveChaseLeash(null);
-            if (fromFleet > effChaseLeash) {
+            float effChaseLeash = OtcBattlePlanner.getEffectiveChaseLeash(engine);
+            // C2-INV-45: an outlying wingman closing back onto the division's inboard
+            // contact is already returning. A radial recall here splits the line.
+            if (fromFleet > effChaseLeash && !isInwardChase(engine, ship, focusEnemyShip, div, myGroup, effChaseLeash)) {
                 float k = (effChaseLeash * 0.8f) / Math.max(1f, fromFleet);
                 flags.unsetFlag(AIFlags.DO_NOT_BACK_OFF);
                 flags.unsetFlag(AIFlags.HARASS_MOVE_IN);
@@ -1795,6 +1814,10 @@ final class DivisionShipFlagDispatcher {
                 flags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL,
                         new Vector2f(myGroup.fleetCentroid.x + dx * k, myGroup.fleetCentroid.y + dy * k));
                 return;
+            }
+            if (fromFleet > effChaseLeash && flags.hasFlag(AIFlags.DO_NOT_PURSUE)) {
+                // A recall point can otherwise survive into the next accepted inward chase.
+                flags.unsetFlag(AIFlags.CAMP_LOCATION);
             }
         }
         // Spec 01 C2-INV-09 / C2-INV-30: Healthy ships chase hard; damaged/high-hard-flux/breaking-off ships never

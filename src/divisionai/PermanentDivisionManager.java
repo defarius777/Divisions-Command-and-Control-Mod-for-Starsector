@@ -8164,7 +8164,8 @@ public class PermanentDivisionManager {
             List<DivisionState> newlyCreatedOut) {
 
         Map<String, PermanentDivisionSpec> memberToSpec = new HashMap<>();
-        for (PermanentDivisionSpec spec : permSpecs) {
+        for (PermanentDivisionSpec original : permSpecs) {
+            PermanentDivisionSpec spec = battleGroup.deploymentOrders.resolve(original);
             for (String mId : spec.memberIds) {
                 memberToSpec.put(mId, spec);
             }
@@ -8205,6 +8206,7 @@ public class PermanentDivisionManager {
                 continue;
             }
 
+            battleGroup.deploymentOrders.deployed(spec.id);
             int shipZone = pursuitBattle ? OtcAI.resolveShipPursuitSpawnZone(engine, prof.ship) : 0;
             Set<Integer> specZones = zonesPerSpecId.get(spec.id);
             boolean splitAcrossZones = pursuitBattle && specZones != null && specZones.size() > 1;
@@ -8272,12 +8274,12 @@ public class PermanentDivisionManager {
             DivisionState combatDiv,
             String baseSpecId,
             FleetDoctrineConfig doctrineCfg) {
-        if (battleGroup == null || combatDiv == null || !battleGroup.battleDivisionFormationsHarmonized) {
-            return;
+        if (battleGroup == null || combatDiv == null) return;
+        DivisionFormation overrideFm = battleGroup.deploymentOrders.formation(baseSpecId);
+        if (overrideFm == null) {
+            if (!battleGroup.battleDivisionFormationsHarmonized) return;
+            overrideFm = battleGroup.battleDivisionFormationOverrides.get(baseSpecId);
         }
-        DivisionFormation overrideFm = (baseSpecId != null)
-                ? battleGroup.battleDivisionFormationOverrides.get(baseSpecId)
-                : null;
         if (overrideFm != null) {
             combatDiv.doctrinalFormation = overrideFm;
         } else if (doctrineCfg != null) {

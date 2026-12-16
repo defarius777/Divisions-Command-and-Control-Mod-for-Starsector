@@ -63,6 +63,7 @@ public class DivisionFleetTabInjector implements EveryFrameScript {
     public void advance(float amount) {
         SectorAPI sector = Global.getSector();
         if (sector == null) return;
+        EncounterOrders.campaignTick(sector);
         CampaignUIAPI campaignUI = sector.getCampaignUI();
         if (campaignUI == null) return;
 

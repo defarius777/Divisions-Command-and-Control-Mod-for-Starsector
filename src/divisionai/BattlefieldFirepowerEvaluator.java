@@ -7352,7 +7352,12 @@ public class BattlefieldFirepowerEvaluator {
 
             // Mixed-speed weighting: 68% FP/flagship/wing-weighted mean + 32% slowest core member anchor
             float targetSpeed = 0.68f * fpWeightedSpeed + 0.32f * minCoreSpeed;
-            if (div.weightedTimeSpeed <= 1f) {
+            // C2-INV-44: an invalid sample must not poison the guide's EMA until battle end.
+            if (!Float.isFinite(targetSpeed)) {
+                targetSpeed = Float.isFinite(div.weightedTimeSpeed) && div.weightedTimeSpeed > 1f
+                        ? div.weightedTimeSpeed : (Float.isFinite(div.avgMaxSpeed) ? Math.max(18f, div.avgMaxSpeed) : 18f);
+            }
+            if (!Float.isFinite(div.weightedTimeSpeed) || div.weightedTimeSpeed <= 1f) {
                 div.weightedTimeSpeed = targetSpeed;
             } else {
                 float speedAlpha = scaleEmaWeightForDt(0.35f, emaDt);
@@ -7455,8 +7460,8 @@ public class BattlefieldFirepowerEvaluator {
             java.util.Arrays.fill(div.directionalTimeRadii, 0f);
             div.directionalTimeInitialized = true;
         } else {
-            if (div.effectiveTimeRadius <= 1f) {
-                div.timeFreedomFactor = 1.0f - clampVal(div.engagementLevel, 0f, 0.82f);
+            if (!Float.isFinite(div.effectiveTimeRadius) || div.effectiveTimeRadius <= 1f) {
+                div.timeFreedomFactor = 1.0f - clampVal(Float.isFinite(div.engagementLevel) ? div.engagementLevel : 0f, 0f, 0.82f);
                 div.effectiveTimeRadius = div.freeTimeRadius * div.timeFreedomFactor;
             }
             float fpScale = clampVal((float) Math.sqrt(liveDivTsf / 38f), 0.55f, 1.35f) * unableDiscount;
@@ -8047,9 +8052,17 @@ public class BattlefieldFirepowerEvaluator {
             float refStrength = Math.max(16f, divLiveTsf * 1.25f);
             float spaceEngagement = clampVal(enemySpaceOverlap / refStrength, 0f, 0.62f);
             float ehpDrainDenom = Math.max(160f, Math.max(divLiveTsf * 15f, div.totalEffectiveHp * 0.0085f));
+            // C2-INV-45: a bad channel must not erase valid pressure or poison all future ticks.
+            float intake = div.incomingShortDotThreat / ehpDrainDenom;
+            float cordon = div.crossfireCordonIndex;
+            if (!Float.isFinite(intake) || !Float.isFinite(cordon)) {
+                DivisionCombatLog.logContactRecovery(engine, div, div, !Float.isFinite(intake)
+                        ? "invalid incoming pressure for" : "invalid crossfire for");
+                if (!Float.isFinite(intake)) intake = 0f;
+                if (!Float.isFinite(cordon)) cordon = 0f;
+            }
             float firepowerEngagement = clampVal(
-                    (div.incomingShortDotThreat / ehpDrainDenom) * 0.45f
-                            + div.crossfireCordonIndex * 0.36f,
+                    intake * 0.45f + cordon * 0.36f,
                     0f,
                     0.62f);
             float fluxEngagement = clampVal(div.avgFluxLevel * 0.26f, 0f, 0.22f);
@@ -8065,7 +8078,11 @@ public class BattlefieldFirepowerEvaluator {
                     0f,
                     0.85f);
 
-            if (div.engagementLevel <= 0.001f) {
+            if (!Float.isFinite(rawEngagement)) {
+                DivisionCombatLog.logContactRecovery(engine, div, div, "invalid engagement sample for");
+                rawEngagement = Float.isFinite(div.engagementLevel) ? div.engagementLevel : firepowerEngagement;
+            }
+            if (!Float.isFinite(div.engagementLevel) || div.engagementLevel <= 0.001f) {
                 div.engagementLevel = rawEngagement;
             } else {
                 float engAlpha = scaleEmaWeightForDt(0.40f, emaDt);
@@ -10019,6 +10036,13 @@ public class BattlefieldFirepowerEvaluator {
                     float peerEffSpd = Math.max(45f, peer.weightedTimeSpeed * Math.max(0.25f, peer.timeFreedomFactor));
                     float peerReach = peer.avgEngageRange * 0.85f + (peer.hasCarrierCapability ? 550f : 0f);
                     float peerTau = Math.max(0f, peerDist - peerReach) / peerEffSpd;
+                    // A guide participates in every candidate's score. Missing timing means
+                    // no coordination bonus, not a veto on every visible target (C2-INV-44).
+                    if (!Float.isFinite(myTau) || !Float.isFinite(peerTau)) {
+                        DivisionCombatLog.logContactRecovery(engine, myDiv, Float.isFinite(myTau) ? peer : myDiv,
+                                "skipping invalid arrival estimate for");
+                        continue;
+                    }
                     float tauSkew = Math.abs(myTau - peerTau);
                     float arrivalSync = clampVal(1.22f - tauSkew * 0.065f, 0.55f, 1.22f);
 

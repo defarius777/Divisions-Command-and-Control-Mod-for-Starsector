@@ -1180,17 +1180,58 @@ public class StarsectorUISimulator {
                 }
             }
         }
-        if (preBattle && fcButtons.size() != 11) {
+        if (preBattle && fcButtons.size() != 12) {
             System.out.println("FAIL command style + fighting style + fleet formation + OTC change + wing toggle buttons: " + fcButtons.size());
             return false;
         }
         // Verify groupSizes=[4, 15, 5] in UITestHarness still matches, and in StarsectorUISimulator div3 is rendered in reservesGrid
         // while div3's officerless leader (sim_ship_12) is excluded from OTC Selection Window (still 1 Close + 4 officer cards = 5 buttons!)
-        if (!preBattle && (fcButtons.size() != 3 || !sawEngagement || !sawCohesion)) {
+        if (!preBattle && (fcButtons.size() != 4 || !sawEngagement || !sawCohesion)) {
             System.out.println("FAIL post-deployment live status: buttons=" + fcButtons.size()
                     + ", engagement=" + sawEngagement + ", cohesion=" + sawCohesion);
             return false;
         }
+        // Exercise the same native controls both at initial deployment and when calling reserves.
+        ButtonAPI orderBtn = fcButtons.stream().filter(b -> "Division Orders".equals(b.getText())).findFirst().orElse(null);
+        if (orderBtn == null) { System.out.println("FAIL missing Division Orders"); return false; }
+        for (int operation = 0; operation < 3; operation++) {
+            boolean save = operation != 0;
+            boolean restore = operation == 2;
+            orderBtn.setChecked(true);
+            fcPanel.advance(0.1f);
+            CustomPanelAPI editor = organizer.getActiveFightingStylePanel();
+            if (editor == null) { System.out.println("FAIL orders did not open"); return false; }
+            List<ButtonAPI> buttons = new ArrayList<>();
+            List<LabelAPI> texts = new ArrayList<>();
+            collectLabelsAndButtonsRecursive(editor, texts, buttons);
+            ButtonAPI mission = null, exit = null;
+            for (ButtonAPI btn : buttons) {
+                if (restore ? "Campaign Orders".equals(btn.getText())
+                        : "Next Main mission".equals(btn.getCustomData())) mission = btn;
+                if ((save ? "Apply Orders" : "Cancel").equals(btn.getText())) exit = btn;
+            }
+            if (mission == null || !mission.isEnabled() || exit == null) {
+                System.out.println("FAIL orders controls " + buttons.stream().map(b -> b.getText()+":"+b.getCustomData()).toList());
+                return false;
+            }
+            for (LabelAPI label : texts) if (label.getText()!=null && label.computeTextWidth(label.getText()) > label.getPosition().getWidth()+2f) {
+                System.out.println("FAIL orders label overflow " + label.getText()); return false;
+            }
+            mission.setChecked(true);
+            editor.advance(0.1f);
+            if (!exit.isEnabled()) { System.out.println("FAIL orders edit not staged"); return false; }
+            exit.setChecked(true);
+            fcPanel.advance(0.1f);
+            PermanentDivisionSpec selected = preBattle ? div1 : div2;
+            if (organizer.isAnyEmbeddedModalOpen() || selected.customMainMission != null
+                    || (playerGroup.deploymentOrders.resolve(selected).customMainMission != null) != (save && !restore)
+                    || playerGroup.deploymentOrders.editable(div1) != preBattle) {
+                System.out.println("FAIL order apply/cancel/lock: pre="+preBattle+" save="+save+" div="+selected.id);
+                return false;
+            }
+            for (FleetMember m : reserveMembers) if (reservesGrid.getIconForMember(m) == null) return false;
+        }
+        playerGroup.deploymentOrders = new divisionai.EncounterOrders();
         ButtonAPI changeOtcButton = null;
         for (ButtonAPI btn : fcButtons) {
             if ("Change".equals(btn.getText())) {

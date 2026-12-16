@@ -503,6 +503,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
 
         if (!initializedBattle) {
             initializeBattleGroups();
+        playerGroup.deploymentOrders = EncounterOrders.start(engine);
         }
 
         if (deploymentOrganizer == null) {
@@ -1347,6 +1348,7 @@ public class DivisionAICombatPlugin extends BaseEveryFrameCombatPlugin {
         if (hullFp == lastInterceptWaveHullFingerprint) {
             return;
         }
+        if (playerGroup != null) playerGroup.deploymentOrders.observe(engine);
         List<ShipAPI> newPlayerWave = null;
         List<ShipAPI> newAlliedWave = null;
         List<ShipAPI> newEnemyWave = null;

@@ -56,7 +56,7 @@ import java.util.Set;
  * <ul>
  *   <li><b>Left Wing (Friendly Battle Plan):</b> Player's commissioned (or Independent/custom) faction flag &amp; name,
  *       golden {@code [OTC Authority + Conduct of Battle]} posture title &amp; description, and live division-by-division
- *       projected command outcomes updated as ships/divisions are ticked in the deployment grid or controls are cycled.</li>
+ *       Battle Plan updated when players select ships or change deployment orders.</li>
  *   <li><b>Right Wing (Enemy Intelligence):</b> Opposing faction flag &amp; name, expected OTC Authority &amp; Conduct of Battle,
  *       force composition breakdown (capitals, cruisers, carriers, light screens, phase ships, stations), and predicted opening
  *       fleet formation derived from enemy doctrine &amp; opposing fleet rosters.</li>
@@ -79,6 +79,11 @@ public final class DeploymentBriefingWings {
     private static final Color MUTED_TEXT = new Color(152, 178, 198, 225);
     private static final Color OUTCOME_TEXT = new Color(224, 238, 248, 250);
     private static final Color HIGHLIGHT_TEAL = new Color(138, 230, 248);
+    private static final Color BLUE = new Color(100, 165, 220);
+    static Color playerBlue() {
+        try { return safeColor(Misc.getBasePlayerColor(), BLUE); }
+        catch (RuntimeException unavailable) { return BLUE; }
+    }
 
     private DeploymentBriefingWings() {
     }
@@ -437,7 +442,7 @@ public final class DeploymentBriefingWings {
     }
 
     // -------------------------------------------------------------------------
-    // Left Wing Model: Live Projected Command Outcomes from Selected Divisions
+    // Left Wing Model: Battle Plan for selected divisions
     // -------------------------------------------------------------------------
 
     private static final class SelectedDivEntry {
@@ -570,7 +575,7 @@ public final class DeploymentBriefingWings {
 
         List<SelectedDivEntry> entries = new ArrayList<>();
         for (Map.Entry<PermanentDivisionSpec, List<FleetMemberAPI>> e : activeByDiv.entrySet()) {
-            entries.add(new SelectedDivEntry(e.getKey(), e.getValue(), doc));
+            entries.add(new SelectedDivEntry(playerGroup == null ? e.getKey() : playerGroup.deploymentOrders.resolve(e.getKey()), e.getValue(), doc));
         }
 
         List<String> outcomeLines = new ArrayList<>();
@@ -586,10 +591,17 @@ public final class DeploymentBriefingWings {
         } else {
             // Identify Main Effort / primary fixing divisions (for BATTLE_LINE / CARRIER_SCREEN)
             List<SelectedDivEntry> nonCarrierCombat = new ArrayList<>();
+            int surfaceDivCount = 0;
             boolean hasCarrierDiv = false;
             for (SelectedDivEntry e : entries) {
-                if (e.carrier) hasCarrierDiv = true;
-                else if (!e.auxiliary && e.mainMission != DivisionMissionType.RESERVE) nonCarrierCombat.add(e);
+                if (e.carrier && e.mainMission != DivisionMissionType.RESERVE) {
+                    hasCarrierDiv = true;
+                }
+                if (e.carrier || e.auxiliary || e.mainMission == DivisionMissionType.RESERVE) continue;
+                // Screens and flankers count toward a flotilla, not the line's main effort.
+                surfaceDivCount++;
+                if (e.mainMission == DivisionMissionType.CLOSE_ACTION
+                        || e.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT) nonCarrierCombat.add(e);
             }
             Collections.sort(nonCarrierCombat, new Comparator<SelectedDivEntry>() {
                 @Override
@@ -608,11 +620,7 @@ public final class DeploymentBriefingWings {
                     // Include supporting heavy-line battle/cruiser divisions that fight alongside Main Effort
                     for (int i = 1; i < nonCarrierCombat.size(); i++) {
                         SelectedDivEntry cand = nonCarrierCombat.get(i);
-                        if (cand.heavyLine
-                                && cand.mainEffortScore >= top.mainEffortScore * 0.35f
-                                && (cand.mainMission == DivisionMissionType.CLOSE_ACTION
-                                        || cand.mainMission == DivisionMissionType.STANDOFF_ENGAGEMENT
-                                        || cand.mainMission == DivisionMissionType.MARTYRDOM)) {
+                        if (cand.heavyLine && cand.mainEffortScore >= top.mainEffortScore * 0.35f) {
                             mainEffortSet.add(cand.spec);
                         }
                     }
@@ -628,7 +636,7 @@ public final class DeploymentBriefingWings {
 
             for (SelectedDivEntry e : entries) {
                 String[] proj = projectDivisionRolePhrase(
-                        e, auth, effectiveAnc, fw, mainEffortSet.contains(e.spec), hasCarrierDiv, nonCarrierCombat.size());
+                        e, auth, effectiveAnc, fw, mainEffortSet.contains(e.spec), hasCarrierDiv, surfaceDivCount);
                 String phrase = proj[0];
                 String hl = proj[1];
                 List<String> names = phraseToDivNames.get(phrase);
@@ -808,7 +816,7 @@ public final class DeploymentBriefingWings {
             OtcAuthority auth,
             OperationalAnchor effectiveAnc) {
         String targetDesc = formatCarrierTargetPhrase(e.vsBias, e.vsFocusCarriers, effectiveAnc);
-        StrikeCraftMissionType sc = (e.scMainMission != null) ? e.scMainMission : StrikeCraftMissionType.ALPHA_STRIKE;
+        StrikeCraftMissionType sc = (e.scMainMission != null) ? e.scMainMission : StrikeCraftMissionType.MATCH_DIVISION;
         switch (sc) {
             case COMBAT_SPACE_PATROL:
                 return new String[]{"will fly defensive combat space patrol to shield friendly divisions from hostile strike craft.", "combat space patrol"};
@@ -824,8 +832,9 @@ public final class DeploymentBriefingWings {
                 return new String[]{"will launch synchronized deckload strikes together against " + targetDesc + ".", "deckload strikes"};
             case CYCLIC_STRIKES:
                 return new String[]{"will launch steady cyclic voidstrikes to wear down " + targetDesc + ".", "cyclic voidstrikes"};
-            case ALPHA_STRIKE:
             case MATCH_DIVISION:
+                return new String[]{"will assign strike craft to support the division.", "support the division"};
+            case ALPHA_STRIKE:
             default:
                 if (auth == OtcAuthority.FIRE_DISTRIBUTION_ONLY) {
                     return new String[]{"will launch alpha strikes against the OTC-designated targets among " + targetDesc + ".", "alpha strikes"};
@@ -1021,9 +1030,7 @@ public final class DeploymentBriefingWings {
         OperationalTemplate likelyConduct = (enemyGroup != null && enemyGroup.operationalAnchor != null)
                 ? enemyGroup.resolveMatchingOperationalTemplate()
                 : (enemyDoc != null ? enemyDoc.resolveMatchingOperationalTemplate() : OperationalTemplate.LINEAR_WARFARE);
-        if (likelyConduct == null) {
-            likelyConduct = OperationalTemplate.LINEAR_WARFARE;
-        }
+        String conduct = likelyConduct != null ? likelyConduct.displayName : "Custom Conduct";
 
         int battleships = 0;
         int battlecarriers = 0;
@@ -1097,9 +1104,9 @@ public final class DeploymentBriefingWings {
             hasAiCoreCommander = true;
         }
 
-        String doctrineLine = "The enemy fleet will likely operate under "
-                + likelyAuth.dropdownLabel + " with " + likelyConduct.displayName + ".";
-        String[] doctrineHighlights = new String[]{likelyAuth.dropdownLabel, likelyConduct.displayName};
+        String doctrineLine = combatTotal == 0 ? "Enemy doctrine unknown."
+                : "The enemy fleet will likely operate under " + likelyAuth.dropdownLabel + " with " + conduct + ".";
+        String[] doctrineHighlights = combatTotal == 0 ? new String[0] : new String[]{likelyAuth.dropdownLabel, conduct};
 
         List<String> intelLines = new ArrayList<>();
         List<String> intelHighlights = new ArrayList<>();
@@ -1151,8 +1158,9 @@ public final class DeploymentBriefingWings {
 
         int lightTotal = destroyers + frigates;
         if (lightTotal >= 8 || (combatTotal >= 6 && lightTotal >= combatTotal * 0.55f)) {
-            intelLines.add("The enemy has a large force of destroyers and other light warships (" + lightTotal + " hulls) that will contest objectives and probe our flanks.");
-            intelHighlights.add("destroyers and other light warships");
+            String light = destroyers == 0 ? "frigates" : frigates == 0 ? "destroyers" : "destroyers and other light warships";
+            intelLines.add("The enemy has a large force of " + light + " (" + lightTotal + " hulls) that will contest objectives and probe our flanks.");
+            intelHighlights.add(light);
         } else if (lightTotal >= 3) {
             if (destroyers > 0 && frigates > 0) {
                 intelLines.add("The enemy main body will be screened by " + destroyers
@@ -1165,7 +1173,7 @@ public final class DeploymentBriefingWings {
             }
             intelHighlights.add("");
         } else if (combatTotal == 0 && stations == 0) {
-            intelLines.add("The enemy order of battle is currently obscured by sensor interference, so exact hull counts remain unclear.");
+            intelLines.add("No combat ships identified. Strength unknown.");
             intelHighlights.add("");
         }
 
@@ -1185,10 +1193,10 @@ public final class DeploymentBriefingWings {
         float enemyForceRatio = (playerRoughPower > 1f && enemyRoughPower > 1f)
                 ? (enemyRoughPower / playerRoughPower)
                 : 1.0f;
-        FleetWideFormation likelyForm = resolveEnemyLikelyFormation(
+        FleetWideFormation likelyForm = combatTotal < 2 ? null : resolveEnemyLikelyFormation(
                 enemyDoc, enemyGroup, totalCapitals, cruisers, totalCarriers, lightTotal, hasAiCoreCommander, enemyForceRatio);
-        String formationLine = "The enemy fleet will likely deploy in " + likelyForm.displayName + " at the start of the engagement.";
-        String formationHighlight = likelyForm.displayName;
+        String formationLine = likelyForm != null ? "The enemy fleet will likely deploy in " + likelyForm.displayName + " at the start of the engagement." : "";
+        String formationHighlight = likelyForm != null ? likelyForm.displayName : "";
 
         return new EnemyWingModel(
                 faction,
@@ -1296,7 +1304,7 @@ public final class DeploymentBriefingWings {
 
         final CustomPanelAPI[] panelRef = new CustomPanelAPI[1];
         final ButtonAPI[] closeBtnRef = new ButtonAPI[1];
-        final Color accent = safeColor(model.faction.accentColor, GOLD_BRACKET);
+        final Color accent = playerBlue();
         final Color bright = safeColor(model.faction.brightColor, GOLD_BRACKET);
 
         BaseCustomUIPanelPlugin plugin = new BaseCustomUIPanelPlugin() {
@@ -1367,8 +1375,7 @@ public final class DeploymentBriefingWings {
         // Coupling description
         body.addPara(model.postureSummary.replace("%", "%%"), BODY_TEXT, 5f);
 
-        // Divider + projected command outcomes
-        body.addSectionHeading("Projected Command Outcomes", GOLD_BRACKET, new Color(22, 36, 52, 210), Alignment.LMID, 10f);
+        body.addSectionHeading("Battle Plan", GOLD_BRACKET, new Color(22, 36, 52, 210), Alignment.LMID, 10f);
 
         for (int i = 0; i < model.outcomeLines.size(); i++) {
             String line = model.outcomeLines.get(i);
@@ -1419,7 +1426,7 @@ public final class DeploymentBriefingWings {
 
         final CustomPanelAPI[] panelRef = new CustomPanelAPI[1];
         final ButtonAPI[] closeBtnRef = new ButtonAPI[1];
-        final Color accent = safeColor(model.faction.accentColor, ENEMY_ACCENT);
+        final Color accent = playerBlue();
         final Color bright = safeColor(model.faction.brightColor, ENEMY_ACCENT);
 
         BaseCustomUIPanelPlugin plugin = new BaseCustomUIPanelPlugin() {
@@ -1484,7 +1491,7 @@ public final class DeploymentBriefingWings {
                 body.addPara(model.doctrineLine.replace("%", "%%"), OUTCOME_TEXT, 2f);
             }
 
-            body.addSectionHeading("Opposing Force Assessment", ENEMY_ACCENT, new Color(46, 22, 26, 200), Alignment.LMID, 10f);
+            body.addSectionHeading("Opposing Force Assessment", ENEMY_ACCENT, new Color(22, 36, 52, 210), Alignment.LMID, 10f);
         }
 
         for (int i = 0; i < model.intelLines.size(); i++) {
@@ -1509,7 +1516,7 @@ public final class DeploymentBriefingWings {
                         GOLD_BRACKET,
                         model.formationHighlight);
             } else {
-                body.addPara(model.formationLine.replace("%", "%%"), OUTCOME_TEXT, 9f);
+                if (!model.formationLine.isEmpty()) body.addPara(model.formationLine.replace("%", "%%"), OUTCOME_TEXT, 9f);
             }
 
             if (model.traitNote != null && !model.traitNote.isEmpty()) {
@@ -1521,7 +1528,7 @@ public final class DeploymentBriefingWings {
 
         if (showCloseButton) {
             TooltipMakerAPI closeUi = panel.createUIElement(28f, headerH, false);
-            closeBtnRef[0] = closeUi.addButton("X", "CLOSE_RIGHT_WING", ENEMY_ACCENT, new Color(40, 22, 26),
+            closeBtnRef[0] = closeUi.addButton("X", "CLOSE_RIGHT_WING", ENEMY_ACCENT, new Color(26, 36, 48),
                     Alignment.MID, CutStyle.ALL, 20f, 16f, 0f);
             closeBtnRef[0].getPosition().inTL(2f, 3f);
             panel.addUIElement(closeUi).inTL(width - 26f, 0f);
@@ -1700,7 +1707,7 @@ public final class DeploymentBriefingWings {
         }
     }
 
-    private static int countMemberFighterBays(FleetMemberAPI m, ShipHullSpecAPI hull) {
+    static int countMemberFighterBays(FleetMemberAPI m, ShipHullSpecAPI hull) {
         int bays = (hull != null) ? hull.getFighterBays() : 0;
         try {
             ShipVariantAPI v = m.getVariant();
