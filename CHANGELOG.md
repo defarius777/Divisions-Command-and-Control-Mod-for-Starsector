@@ -4,6 +4,51 @@ All notable changes to **Divisions: Command and Control** are documented in this
 
 ---
 
+## [v1.3] — 2026-12-16 (Starsector `0.98.5a-RC10` & `0.98a-RC8`)
+
+### Added
+- **Pre-Battle Deployment Briefing Wings & Encounter-Scoped Division Orders (`DeploymentBriefingWings`, `DeploymentOrdersDialog`, `EncounterOrders`, `DivisionDeploymentDialogOrganizer`, `FleetMemberPreviewRenderer`):**
+  - Added left/right **Deployment Briefing Wings** displaying live **Battle Plan** selection forecasts and an **Enemy Intel** wing (dual side panels at 1080p+, single-wing toggle at 720p), preserving opening Enemy Intel across mid-battle waves, casualties, and OTC changes while restricting **Shrouded Dweller** intelligence to sensor reports only.
+  - Added **Encounter-Scoped Division Orders** so pre-battle per-division orders persist cleanly across reinforcement waves and partial deployments for that encounter without modifying saved Campaign Fleet Doctrine.
+  - Added an optimized `FleetMemberPreviewRenderer` for faster, cleaner fleet and deployment ship preview tiles.
+- **Full-Spectrum TSFC Battle Zones, `1..K` Contested Engagement Zones & 5-Button Warroom Command Strip (`OtcAI`, `OtcBattlePlanner`, `BattlefieldFirepowerEvaluator`, `DivisionTacticalMapOverlay`, `TsfcWarroomRenderer`):**
+  - Replaced rigid formation sectors with continuous **TSFC Battle Zones** and data-driven **`1..K` Contested Engagement Zones**: unified Van Recon Screen blanket (excluding heavy vanguard hulls), battle-line-anchored echelons with side-locked flank lobes, presence-gated rear guard, 1-to-1 objective zone titles, and two-horizon Time-to-Action (TTA) firepower forecasting that separates live local fire from the 15-second support outlook.
+  - Expanded the right-hand Warroom (`Tab`) toolbar to **5 active textless icon buttons** (**C2**, **4-State Division Overlay**, **Time**, **Space**, **Firepower**) with active-only `1.35s` ripple animation, hover tooltips, centered battle-line-aligned echelon badges, and live **Warroom C2 Situation Cards** with shared placement bounds across allied fleets.
+- **Granular 4-Second Kill-Window Calculus, Captain's Survival Horizon & 60 Hz Escape Helm (`BattlefieldFirepowerEvaluator`, `ShipSystemCoordinator`, `ShipCaptainAI`, `DivisionCommanderAI`):**
+  - Added a 10 Hz zero-allocation **Granular TSFC 4-Second Kill-Window Solver** (`T_kill_base` vs. `T_kill_sys`, exposure-risk veto, angular outmaneuver ratio, and superior-force harassment advantage) driving synchronized 60 Hz ship-system activation across linear drives, offensive amps, omni agility jets / Temporal Shell, blink displacers, and targeted debuffs.
+  - Added **Captain's Survival Horizon** break-off (4 Hz flux/hard-flux/armor-hull loss EMAs scaled by officer personality from Timid/Cautious through Reckless), active 60 Hz shield-first survival escape helm with anti-hijack guards, fresh-sister relief cycling, and first-principles anti-blink stern-engine defense.
+- **Externalized Submoddable Nomenclature Library, New Faction Profiles & Domain Roman Numbering (`division_faction_library.json`, `division_faction_doctrines.json`, `DivisionNomenclature`, `FactionLibrary`):**
+  - Externalized naming presets, **14 Convergence OTC origins**, cultural pools, and special nomenclatures into `mod/data/config/division_faction_library.json` with clean submod overlay support.
+  - Synchronized player-selectable nomenclatures **1:1** with live AI faction nomenclatures (14 core + 9 auto-unlocked modded presets), added native support for **Mess** (`Sub-Swarms`), **Remnant** (`OpFor Divisions`), **Derelict** (`Drone Divisions`), and **Dustkeepers** (`sotf_dustkeepers`), added pause-gated `5–30s` **Threat** status timers, and applied Roman combat numbering (`I`, `II`, `III`...) for Domain-descendant factions with one-time cached NPC name migration.
+- **Optional Battle Flight Recorder (`v3`), Replay Analyzer & Decision Tree Viewer (`BattleFlightRecorder`, `BattleReplayAnalyzer`, `analyze_replays.sh`, `build_viewer.sh`, `DivisionTuning`):**
+  - Added an optional **Record Battle Flight-Recorder Replays** LunaLib toggle (default `OFF`) recording zero-allocation 2D ship/division/fleet telemetry to `saves/common/division_ai_replays/`, paired with a 3-tier statistical analyzer, destroyed-ship loss audit, counterfactual snapshot re-evaluator, and standalone HTML replay viewer (`analyze_replays.sh`).
+  - Added an automated interactive **Decision Tree Viewer** (`build_viewer.sh` → `docs/division-ai-decision-tree-viewer.html`) and extracted behavior-preserving `DivisionTuning` haul-out tables (`Spec 05`).
+
+### Changed & Improved
+- **Pure Physical TSFC Combat C2 Overhaul (Replacing DP Heuristics) (`BattlefieldFirepowerEvaluator`, `OtcAI`, `DivisionCommanderAI`, `DivisionFrontageAndStationPipeline`, `DivisionShipFlagDispatcher`, `DivisionPlayerOrderBridge`):**
+  - Replaced DP/FP tactical decision metrics with continuous physical **Time–Space–Firepower–Convergence (TSFC)** metrics (flux-sustained & simultaneous-arc TSF, anvil durability, EHP, speed, and weapon physics) with strict **Side-1 symmetry** and **Fog-of-War honesty**.
+  - **Division-Leader Frontage Negotiation:** Divisions targeting the same enemy cluster negotiate non-overlapping angular firing wedges to extend the firing line instead of stacking behind one another, backed by inter-division line-passing corridors and tangential peer deconfliction.
+  - **TSFC Marginal Exchange & Kill Conversion:** Every division evaluates its own marginal exchange before committing (preventing suicidal lunges and honoring viable concentration), paired with `50%` less overkill aversion, a wounded-target finish floor so battered hulls stay prioritized until destroyed, Kill-Press Pursuit Overrides against pressured/overloaded/venting targets, arrival-gated Time-on-Target setpiece strikes, and opportunistic safe/LOS-blocked venting.
+  - **Doctrinal `"Match Guns"` Standoff Default:** Introduced 3-state standoff inheritance (`Inherit` / `Match Guns` / custom range) defaulting across division types to main-battery bearing range (OP-weighted P30) with automatic one-time save migration.
+  - **Modular C2 Pipeline Decomposition:** Split monolithic C2 paths into dedicated modules (`DivisionFrontageAndStationPipeline`, `DivisionPlayerOrderBridge`, `DivisionShipFlagDispatcher`).
+- **Voidstrike & Strike Craft Newtonian Physics Overhaul (`VoidstrikeCoordinator`, `DivisionFormationNavigator`, `ShipCaptainAI`):**
+  - Added carrier **`"Match Fighter Range"`** standoff (`80%` OP-weighted LPC max range), carrier-rear deployment clamping, discrete roster-locked Voidstrike sorties, 2-tier pure-Newtonian formation flight and terminal gunnery, full-burner inbound approach with zero mid-void braking, guided homing strike friendly-LOF bypass (`fBlk=0`), and TSFC PD/flak-rose skirting.
+- **Harmonized Player Warroom Commands & Adaptive Convergence Steering (`DivisionPlayerOrderBridge`, `DivisionCommanderAI`, `OtcAI`, `ShipCaptainAI`):**
+  - Harmonized player Warroom commands cleanly across all 4 OTC command authorities, adapted Convergence formation steering to local support (preserving carrier pairs, synchronized strikes, and shared lanes while yielding independent approaches to ship AI on contact), and fixed `BasicShipAI` cooperation across contact and guide handoffs.
+- **Consolidated Combat Music Mode (`DivisionAISettings`, `DynamicBattleMusicController`, `LunaSettings.csv`):**
+  - Consolidated dynamic battle music settings into a single **Combat Music Mode** radio (`Auto` / `Always Division AI` / `Vanilla or Music Mods`) that automatically yields to boss themes and external music mods (including **Music Switcher** pre-battle deployment handoff), with automatic migration of legacy `v1.26a` LunaSettings JSON.
+- **Starsector `0.98.5a-RC10` & `0.98a-RC8` Dual Compatibility (`mod_info.json`, `division_ai.version`, `ObfuscatedBytecodeBridge`):**
+  - Verified all **8 zero-reflection `MethodHandle` bridges** (including `FleetMemberPreviewRenderer`) inside `ScriptClassLoader` across Windows, macOS, and Linux **`0.98.5a-RC10`** and Windows **`0.98a-RC8`**, with full `0.98a-RC8` bytecode linkage verification.
+
+### Fixed
+- **Convergence OTC Handoff, Disruption Cooldowns & Blackout Strike Lapses (`DivisionOtcCommandManager`, `OtcBattlePlanner`, `DivisionDeploymentDialogOrganizer`):**
+  - Handed off Convergence command cleanly on retreat or flagship/hull loss while preserving order disruption across succession (`20s` flagship / `10s` non-flagship Convergence, `60s` regular flagship), keeping reserve selections locked and permitting human reassignment after the final Convergence ship withdraws.
+  - Retired pending/committed strike plans cleanly on their own clock during OTC disruption/blackout instead of freezing them.
+- **Deployment, Warroom & Tactical Reliability Fixes (`DivisionUiWidgets`, `FleetDoctrineDialog`, `OtcAI`, `ShipSystemCoordinator`, `BattleFlightRecorder`):**
+  - Fixed phantom clicks on scrolled OTC pennants, endgame mop-up cruiser bog-downs, Warroom situation card layout resets across modes/resizes, ship-system classification mismatches, unreachable battle-zone relief dispatches, supporting-line target continuity across guide handoffs, and Battle Flight Recorder saves across combat-to-campaign teardown.
+
+---
+
 ## [v1.26a] — 2026-11-30 (Starsector `0.98.5a-RC9` & `0.98a-RC8`)
 
 ### Fixed & Improved
