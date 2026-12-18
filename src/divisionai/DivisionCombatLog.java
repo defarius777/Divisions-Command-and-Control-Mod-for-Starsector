@@ -160,16 +160,13 @@ public class DivisionCombatLog {
             Color divColor = safeBrightPlayerColor();
             Color textColor = safeTextColor();
             Color hlColor = safeHighlightColor();
-            if (div.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) {
-                ui.addMessage(1, safeNegativeHighlightColor(), "ERROR");
-            } else {
-                ui.addMessage(
-                        1,
-                        divColor, "\"" + divName + "\"",
-                        textColor, " formed (",
-                        hlColor, alive.size() + " hulls: " + hullSummary,
-                        textColor, ", Cmdr " + div.commander.personalityId + ").");
-            }
+            if (div.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) return;
+            ui.addMessage(
+                    1,
+                    divColor, "\"" + divName + "\"",
+                    textColor, " formed (",
+                    hlColor, alive.size() + " hulls: " + hullSummary,
+                    textColor, ", Cmdr " + div.commander.personalityId + ").");
         }
     }
 
@@ -299,6 +296,29 @@ public class DivisionCombatLog {
                 div.displayName));
     }
 
+    /** A visible maneuver, not a translation of an alien command net. */
+    static void contactReport(CombatEngineAPI engine, BattleGroupState group, ShipAPI ship, float now, String message) {
+        if (group.isPassiveOpposingView || engine.getCombatUI() == null
+                || !DivisionAISettings.isOtcSignalsEnabled(group.side)) return;
+        var verbosity = DivisionAISettings.getChatterVerbosity();
+        if (verbosity == DivisionAISettings.ChatterVerbosity.OFF || verbosity == DivisionAISettings.ChatterVerbosity.MINIMAL) return;
+        float gap = message.equals(group.lastContactReport) ? 40f : 12f;
+        if (now - group.lastContactReportTime < gap) return;
+        if (group.side != 0 && engine.getFogOfWar(0) != null && !engine.getFogOfWar(0).isVisible(ship)) return;
+        group.lastContactReport = message;
+        group.lastContactReportTime = now;
+        String source = SpecialOtc.omega(ship) ? SpecialOtc.TRANSCENDENT : "Sensors";
+        String side = group.side == 1 ? "Enemy " : group.isAlliedAi ? "Allied " : "Friendly ";
+        String prefix = "Sensors".equals(source) ? "[Sensors] " : "[" + side + source + "] ";
+        engine.getCombatUI().addMessage(1, group.side == 0 ? safePositiveHighlightColor() : safeNegativeHighlightColor(),
+                prefix, safeTextColor(), message);
+    }
+
+    private static boolean specialReport(BattleGroupState g) {
+        return SpecialOtc.transcendent(g) || SpecialOtc.dweller(g)
+                || g.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR;
+    }
+
     private static String resolveOtcTag(BattleGroupState battleGroup) {
         if (battleGroup == null) return "[Fleet Command]";
         String title = DivisionNomenclature.resolveBattleGroupOtcTitle(battleGroup);
@@ -360,9 +380,8 @@ public class DivisionCombatLog {
                 Color prefixColor = (battleGroup.side == 0) ? safePositiveHighlightColor() : safeNegativeHighlightColor();
                 Color textColor = safeTextColor();
                 Color hlColor = safeHighlightColor();
-                if (battleGroup.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) {
-                    ui.addMessage(1, safeNegativeHighlightColor(), sideTag + " ERROR");
-                } else if (verbosity == DivisionAISettings.ChatterVerbosity.VERBOSE) {
+                if (specialReport(battleGroup)) return;
+                if (verbosity == DivisionAISettings.ChatterVerbosity.VERBOSE) {
                     ui.addMessage(
                             1,
                             prefixColor, sideTag + " ",
@@ -467,22 +486,19 @@ public class DivisionCombatLog {
                 battleGroup.lastOtcHudLogTime = now;
             }
             Color prefixColor = (battleGroup.side == 0) ? safePositiveHighlightColor() : safeNegativeHighlightColor();
-            if (battleGroup.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) {
-                ui.addMessage(1, safeNegativeHighlightColor(), sideTag + " ERROR");
+            if (specialReport(battleGroup)) return;
+            String hudOrderText;
+            if (verbosity == DivisionAISettings.ChatterVerbosity.VERBOSE) {
+                hudOrderText = orderText;
+            } else if (verbosity == DivisionAISettings.ChatterVerbosity.MINIMAL) {
+                hudOrderText = formatMinimalOtcOrder(orderText);
             } else {
-                String hudOrderText;
-                if (verbosity == DivisionAISettings.ChatterVerbosity.VERBOSE) {
-                    hudOrderText = orderText;
-                } else if (verbosity == DivisionAISettings.ChatterVerbosity.MINIMAL) {
-                    hudOrderText = formatMinimalOtcOrder(orderText);
-                } else {
-                    hudOrderText = formatMediumOtcOrder(orderText);
-                }
-                ui.addMessage(
-                        1,
-                        prefixColor, sideTag + " ",
-                        safeTextColor(), hudOrderText);
+                hudOrderText = formatMediumOtcOrder(orderText);
             }
+            ui.addMessage(
+                    1,
+                    prefixColor, sideTag + " ",
+                    safeTextColor(), hudOrderText);
         }
     }
 
@@ -619,10 +635,7 @@ public class DivisionCombatLog {
             div.lastHudAnnouncementTime = now;
             div.lastHudIntent = div.currentIntent;
 
-            if (div.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) {
-                ui.addMessage(1, safeNegativeHighlightColor(), "ERROR");
-                return;
-            }
+            if (div.nomenclatureCategory == DivisionNomenclature.NomenclatureCategory.ABYSSAL_ERROR) return;
             Color actorColor = (div.side == 0) ? safeBrightPlayerColor() : safeNegativeHighlightColor();
             Color targetColor = resolveTargetColor(div, cleanTarget);
             Color textColor = safeTextColor();
@@ -911,6 +924,7 @@ public class DivisionCombatLog {
         if (orderText.startsWith("Supporting divisions envelop")) {
             return firstQuoted.isEmpty() ? "Envelop Target" : ("Pincer -> " + firstQuoted);
         }
+        if (orderText.contains(SpecialOtc.TRANSCENDENT)) return "Transcendent OTC active";
         if (orderText.contains("assumes Battle Group command") || orderText.contains("assumes Convergence OTC")) {
             return "Convergence OTC active";
         }

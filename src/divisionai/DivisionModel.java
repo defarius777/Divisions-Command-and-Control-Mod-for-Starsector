@@ -1723,6 +1723,9 @@ public class DivisionModel {
         public boolean isAlliedAi = false;
         public boolean isPassiveOpposingView = false;
         transient OmegaOtc omegaOtc; // battle-local; only allocated for a deployed Omega core
+        transient SpecialOtc dwellerOtc;
+        transient float lastContactReportTime = -100f;
+        transient String lastContactReport;
         public CommanderProfile otc;
         public DivisionNomenclature.NomenclatureCategory nomenclatureCategory =
                 DivisionNomenclature.NomenclatureCategory.HUMAN_NAVAL;

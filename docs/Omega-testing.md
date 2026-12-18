@@ -10,4 +10,5 @@ This uses the vanilla Omega officer plugin, two distinct officers, `tesseract_At
 
 * In deployment, check that **Enemy Intel** reports two cruisers and **Command scheme and doctrine unknown.** No predicted formation or Convergence link should appear.
 * Against a modest deployment one Tesseract keeps normal pressure while its partner attempts a pass. Heavy coverage can delay the maneuver. The exact outcome depends on visibility and positioning.
-* Look for `[DivisionAI] Omega OTC:` in `starsector.log` to confirm independent helm activation. A released Tesseract or fragment can select a vulnerable ship, recover from high flux and try another approach. Regular command disruption, pursuit and direct orders take priority.
+* Below half hull, even the holding Tesseract can close to attack. High flux can still trigger recovery. To see short contact reports, enable Enemy OTC Signals with Standard or Verbose chatter. The deployment assessment remains unknown.
+* Look for `[DivisionAI] Transcendent OTC:` in `starsector.log` to confirm independent helm activation. A released Tesseract or fragment can select a vulnerable ship, recover from high flux and try another approach. Regular command disruption, pursuit and direct orders take priority.

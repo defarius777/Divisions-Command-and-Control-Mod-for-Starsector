@@ -1,6 +1,5 @@
 package divisionai;
 
-import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.combat.*;
 import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags;
 import divisionai.DivisionModel.BattleGroupState;
@@ -28,7 +27,7 @@ final class OmegaOtc {
         final Vector2f goal = new Vector2f();
         ShipAPI target;
         Mode mode = Mode.HOLD;
-        boolean committed, shell;
+        boolean committed, shell, pressing;
         float lane, gateX, gateY, shoulder, passUntil = -1f;
     }
 
@@ -36,7 +35,7 @@ final class OmegaOtc {
         return "tesseract".equals(id) || "facet".equals(id) || "shard_left".equals(id) || "shard_right".equals(id);
     }
 
-    private static String hull(ShipAPI ship) {
+    static String hull(ShipAPI ship) {
         var spec = ship.getHullSpec();
         if (spec == null) return null;
         String id = spec.getBaseHullId();
@@ -44,9 +43,7 @@ final class OmegaOtc {
     }
 
     private static boolean core(ShipAPI ship) {
-        PersonAPI p = ship.getCaptain();
-        if (p == null) p = ship.getOriginalCaptain();
-        return p != null && "omega_core".equals(p.getAICoreId()) && isOmegaHull(hull(ship));
+        return isOmegaHull(hull(ship)) && SpecialOtc.omega(ship);
     }
 
     private static boolean disabled(ShipAPI s) {
@@ -58,7 +55,7 @@ final class OmegaOtc {
     }
 
     static Order resolve(CombatEngineAPI engine, BattleGroupState group, DivisionState div, ShipAPI ship) {
-        if (engine == null || group == null || !group.useConvergence || group.isPassiveOpposingView
+        if (engine == null || group == null || group.isPassiveOpposingView
                 || div == null || div.isUnderAnyPlayerCommandOrder() || div.lastCommittedIntentFromPlayerOrder
                 || div.directOrderShipIds.contains(ship.getId())
                 || !core(ship) || !viable(ship) || disabled(ship) || engine.isPaused() || engine.isCombatOver()
@@ -76,7 +73,7 @@ final class OmegaOtc {
     // Fix the forward and lateral axes at contact so the route cannot rotate as the runner passes the line.
     private float forward(ShipAPI s) { return s.getLocation().x * fx + s.getLocation().y * fy; }
     private float lateral(ShipAPI s) { return -s.getLocation().x * fy + s.getLocation().y * fx; }
-    private static float distance(ShipAPI a, ShipAPI b) {
+    static float distance(ShipAPI a, ShipAPI b) {
         float x = a.getLocation().x - b.getLocation().x, y = a.getLocation().y - b.getLocation().y;
         return (float)Math.sqrt(x*x + y*y);
     }
@@ -130,24 +127,36 @@ final class OmegaOtc {
                 orders.put(s, o);
             }
             boolean parent = "tesseract".equals(hull(s));
-            if (parents > 1 && s == holder) { o.mode = Mode.HOLD; continue; }
+            boolean wounded = parent && s.getHullLevel() <= .50f;
+            if (parents > 1 && s == holder && !wounded) { o.mode = Mode.HOLD; continue; }
             if (disabled(s) || s.isPhased() || (s.getTravelDrive() != null && s.getTravelDrive().isActive())) {
                 o.target = null;
                 continue;
             }
-            if (parent && !o.committed && covered(s, o)) continue;
+            if (parent && !wounded && !o.committed && covered(s, o)) continue;
             o.committed = true;
             ShipAPI best = select(s, o);
             Mode prev = o.mode;
             o.target = best;
+            boolean pressed = o.pressing;
             plan(s, o, now, parent);
+            if (parent && o.pressing && !pressed && !dutyBlocked(group, s)) DivisionCombatLog.contactReport(engine, group, s, now,
+                    "Damaged Tesseract closing to attack.");
+            else if (parent && o.mode == Mode.PASS && prev != Mode.PASS && !dutyBlocked(group, s)) DivisionCombatLog.contactReport(engine, group, s, now,
+                    "Tesseract breaking around the flank.");
             float w = Math.max(0, engine.getMapWidth() * .5f - 260f);
             float h = Math.max(0, engine.getMapHeight() * .5f - 260f);
             if (w > 0) o.goal.x = Math.max(-w, Math.min(w, o.goal.x));
             if (h > 0) o.goal.y = Math.max(-h, Math.min(h, o.goal.y));
             if (prev == Mode.HOLD) org.apache.log4j.Logger.getLogger(OmegaOtc.class).info(
-                    "[DivisionAI] Omega OTC: " + s.getId() + " released: " + o.mode + " at " + now + "s");
+                    "[DivisionAI] Transcendent OTC: " + s.getId() + " released: " + o.mode + " at " + now + "s");
         }
+    }
+
+    private static boolean dutyBlocked(BattleGroupState group, ShipAPI s) {
+        DivisionState d = group.shipIdToDivision.get(s.getId());
+        return d == null || d.isUnderAnyPlayerCommandOrder() || d.lastCommittedIntentFromPlayerOrder
+                || d.directOrderShipIds.contains(s.getId());
     }
 
     private boolean covered(ShipAPI s, Order o) {
@@ -192,7 +201,14 @@ final class OmegaOtc {
         float d = distance(s,t)/scale;
         int nearby = 0;
         for (ShipAPI v : contacts) if (distance(s,v) < 1200*scale) nearby++;
-        if (flux >= (o.mode == Mode.RECOVER ? .46f : nearby >= 5 ? .67f : .82f)) {
+        // A wounded parent can split. Trade more of its remaining flux headroom for a close pass.
+        boolean wounded = parent && s.getHullLevel() <= .50f;
+        float aggression = wounded ? Math.max(0f, 1f - 2f*s.getHullLevel()) : 0f;
+        float trigger = nearby >= 5 ? .67f : .82f;
+        if (wounded) trigger = nearby >= 5 ? .74f + .08f*aggression : .86f + .04f*aggression;
+        float resume = wounded ? .58f + .08f*aggression : .46f;
+        o.pressing = false;
+        if (flux >= (o.mode == Mode.RECOVER ? resume : trigger)) {
             float ax = 0, ay = 0;
             for (ShipAPI v : contacts) {
                 float r = Math.max(120f, distance(s,v));
@@ -207,6 +223,8 @@ final class OmegaOtc {
             o.shell = parent && flux < .62f;
             return;
         }
+        o.pressing = wounded;
+        if (wounded) o.passUntil = 0f;
         if (parent && o.passUntil < 0 && d < 2900) {
             float edge = lateral(t), back = front;
             for (ShipAPI v : contacts) if (forward(v)-front < 1500*scale) {
@@ -233,7 +251,7 @@ final class OmegaOtc {
         if (Math.abs(delta)>2.85) delta = -o.lane*Math.abs(delta);
         double heading = bearing+Math.max(-1.14,Math.min(1.14,delta));
         boolean weak = disabled(t) || t.getHullLevel() <= .5f || t.getFluxLevel() >= .85f;
-        float radius = s.getCollisionRadius()+t.getCollisionRadius()+(weak?180:320)*scale;
+        float radius = s.getCollisionRadius()+t.getCollisionRadius()+(wounded ? 170f-90f*aggression : weak ? 180f : 320f)*scale;
         float lead = Math.min(1.2f,d/850);
         o.goal.set(t.getLocation().x+t.getVelocity().x*lead+(float)Math.cos(heading)*radius,
                 t.getLocation().y+t.getVelocity().y*lead+(float)Math.sin(heading)*radius);

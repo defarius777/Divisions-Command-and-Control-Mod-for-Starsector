@@ -1062,6 +1062,7 @@ public class SimArena {
         else reservesSide0.add(member);
     }
     public final List<String> combatLogs = new ArrayList<>();
+    public List<String> hudSink;
     public BattleGroupState playerGroup;
     public BattleGroupState enemyGroup;
     public final CombatEngineAPI engineProxy;
@@ -1254,6 +1255,12 @@ public class SimArena {
                         com.fs.starfarer.api.combat.CombatUIAPI.class.getClassLoader(),
                         new Class<?>[]{com.fs.starfarer.api.combat.CombatUIAPI.class},
                         (p, m, a) -> {
+                            if (hudSink != null && "addMessage".equals(m.getName()) && a != null) {
+                                StringBuilder msg = new StringBuilder();
+                                if (a.length > 1 && a[1] instanceof Object[] parts)
+                                    for (Object arg : parts) if (arg instanceof String str) msg.append(str);
+                                hudSink.add(msg.toString());
+                            }
                             Class<?> rt = m.getReturnType();
                             if (rt == boolean.class) return false;
                             if (rt == int.class) return 0;

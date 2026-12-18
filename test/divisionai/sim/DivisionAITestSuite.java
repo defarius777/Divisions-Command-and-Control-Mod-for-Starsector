@@ -99,6 +99,7 @@ public class DivisionAITestSuite {
         testShroudedIntel();
         testOmegaIntel();
         testOmegaOtc();
+        testExoticCommands();
         testDeploymentBriefingWingsLayoutAndProjections();
         testEncounterOrderReinforcements();
         testOtcBattleZonesReconBlanketAndEngagementZoneResolution();
@@ -5420,6 +5421,81 @@ public class DivisionAITestSuite {
         check(mismatches == 0 && preset && manual && "Frigate Div CIV".equals(big),
                 "Domain combat callsigns use Roman numbers without changing service groups or manual numbering",
                 "mismatches=" + mismatches + "/" + checked + ", preset=" + preset + ", manual=" + manual + ", 104=" + big);
+    }
+
+    private static void testExoticCommands() {
+        divisionai.ShipCaptainAI.resetForNewBattle();
+        var cmd = new CommanderProfile(null,"reckless");
+        var p = new BattleGroupState(0,cmd);
+        var g = new BattleGroupState(1,cmd);
+        g.useConvergence=true;
+        g.factionId="omega";
+        g.nomenclatureCategory=NomenclatureCategory.ABYSSAL_ERROR;
+        var a = new SimArena("elite", "Elite", p, g);
+        var saved = divisionai.DivisionAISettings.testVerbosityOverride;
+        divisionai.DivisionAISettings.testVerbosityOverride = divisionai.DivisionAISettings.ChatterVerbosity.VERBOSE;
+        a.hudSink = new ArrayList<>();
+        try {
+            var d = new DivisionState("elite",1,1,DivisionArchetype.CRUISER_DIVISION,"Elite",cmd);
+            var e = new DivisionState("p",0,1,DivisionArchetype.CRUISER_DIVISION,"P",cmd);
+            g.divisions.add(d); p.divisions.add(e);
+            var h=a.addShip(d,"holder","H","tesseract",HullSize.CRUISER,-300,800,100,900,0,0);
+            var r=a.addShip(d,"runner","R","tesseract",HullSize.CRUISER,350,800,100,900,0,0);
+            var foe=a.addShip(e,"target","T","eagle",HullSize.CRUISER,0,0,80,900,0,0);
+            var core=createMockAiCorePerson("omega_core","Omega","","omega",9);
+            var alpha=createMockAiCorePerson("alpha_core","Alpha","","remnant",8);
+            for(var s:List.of(h,r)) {s.captain=core;s.systemId="temporalshell";g.shipIdToDivision.put(s.id,d);}
+            g.activeFleetFlagship=h.proxy;
+            String title=DivisionNomenclature.resolveBattleGroupOtcTitle(g);
+            check("Transcendent OTC".equals(title),"Omega combat title",title);
+            var c=new divisionai.DivisionOtcCommandManager.OtcCandidate(null,h.proxy,"test",true,true);
+            check("Transcendent OTC".equals(c.personalityDisplay),"Omega command card",c.personalityDisplay);
+            h.captain=alpha;
+            var rem=new divisionai.DivisionOtcCommandManager.OtcCandidate(null,h.proxy,"test",true,true);
+            check("Convergence OTC".equals(rem.personalityDisplay),"Alpha title unchanged",rem.personalityDisplay);
+            h.captain=core;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(a.engineProxy,p,null,g);
+            a.elapsedTime=1;h.proxy.getShipAI().advance(.016f);
+            check(!h.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF),"Healthy holder keeps normal orders","healthy");
+            g.useConvergence=false; // The Omega command identity does not require an Alpha Core mode.
+            h.hullLevel=.3f; h.fluxLevel=.83f;h.aiFlags.setFlag(AIFlags.BACK_OFF,5f);a.elapsedTime=2;
+            h.proxy.getShipAI().advance(.016f);
+            check(h.shipTarget==foe.proxy && h.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF) && !h.aiFlags.hasFlag(AIFlags.BACK_OFF),
+                    "Damaged Tesseract presses instead of backing off", "hull=30%, flux=83%");
+            h.hullLevel=.04f; h.fluxLevel=.91f; a.elapsedTime=2.5f; h.proxy.getShipAI().advance(.016f);
+            check(!h.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF),"Critical damage never pushes past 90% flux", "hull=4%, flux=91%");
+            h.fluxLevel=.99f;a.elapsedTime=3;h.proxy.getShipAI().advance(.016f);
+            check(!h.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF),"Emergency flux recovery still permitted","flux=99%");
+            g.useConvergence=true;
+            divisionai.DivisionCombatLog.logOtcOrder(a.engineProxy, g, "Execute: generic line order");
+            check(a.hudSink.size()==1 && a.hudSink.get(0).contains("Transcendent OTC")
+                    && a.hudSink.get(0).contains("flank"), "Omega HUD: one visible maneuver, no ERROR spam",a.hudSink.toString());
+            a.hudSink.clear();
+            h.alive=false;
+            divisionai.DivisionOtcCommandManager.checkGroupFlagshipLoss(a.engineProxy,g,3,true);
+            check(g.activeFleetFlagship==r.proxy && a.hudSink.size()==1 && a.hudSink.get(0).contains("Transcendent OTC transferred")
+                    && a.hudSink.get(0).contains("seconds"),"Transcendent transfer squawk",a.hudSink.toString());
+            a.hudSink.clear();
+            r.alive=false;
+            divisionai.DivisionOtcCommandManager.checkGroupFlagshipLoss(a.engineProxy,g,5,true);
+            check(a.hudSink.size()==1 && a.hudSink.get(0).contains("Transcendent OTC lost"), "Last Omega squawk",a.hudSink.toString());
+            a.hudSink.clear();
+            g.factionId="dweller";g.activeFleetFlagship=null;g.otc=cmd;g.otcDisabledUntilTime=0;
+            var maw=a.addShip(d,"maw","M","shrouded_maw",HullSize.CAPITAL_SHIP,-300,800,80,900,0,0);
+            var eye=a.addShip(d,"eye","E","shrouded_eye",HullSize.CRUISER,300,800,80,900,0,0);
+            var human=a.addShip(d,"human","A","eagle",HullSize.CRUISER,300,1000,80,900,0,0);
+            for(var s:List.of(maw,eye,human)){s.hullLevel=.28f;g.shipIdToDivision.put(s.id,d);}
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(a.engineProxy,p,null,g);
+            a.elapsedTime=45;
+            for(var s:List.of(maw,eye,human))s.proxy.getShipAI().advance(.016f);
+            check(maw.shipTarget==foe.proxy && eye.shipTarget==foe.proxy && eye.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF)
+                    && !eye.aiFlags.hasFlag(AIFlags.MOVEMENT_DEST),"Wounded Dwellers share prey without stealing the helm","Maw + Eye");
+            check(!human.aiFlags.hasFlag(AIFlags.DO_NOT_BACK_OFF), "Non-Dweller ignored", "Eagle");
+            check(a.hudSink.size()==1 && a.hudSink.get(0).startsWith("[Sensors]"), "One Dweller report per group",a.hudSink.toString());
+        } finally {
+            divisionai.DivisionAISettings.testVerbosityOverride=saved;
+            divisionai.ShipCaptainAI.resetForNewBattle();
+        }
     }
 
     private static void testOmegaOtc() {

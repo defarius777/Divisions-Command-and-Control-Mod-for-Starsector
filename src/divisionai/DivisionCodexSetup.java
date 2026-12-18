@@ -500,6 +500,7 @@ public final class DivisionCodexSetup {
                 .p("Select an OTC at %s. Keeping that ship in reserve costs %s and %s. A Convergence OTC locks Change once battle begins, even in reserve.",
                         "deployment", "-75% Max Command Points", "-50% CP regeneration")
                 .p("If a deployed Convergence OTC retreats or is destroyed, another eligible warship in the same fleet takes command immediately. If none remains, retreat unlocks %s and destruction opens free emergency selection.", "Change")
+                .p("Omega Cores use a %s. Damaged Tesseracts close on vulnerable ships. The same command loss timers apply as for a Convergence OTC.", "Transcendent OTC")
                 .p("Destruction suspends new OTC orders even after a handoff. Fleet flagship / other ship: regular OTC %s; Convergence OTC %s. Retreat adds no delay.",
                         "60s / 30s", "20s / 10s"));
 

@@ -111,7 +111,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private float preAdvanceGovernedCap = -1f;
     private float lastConnFrameTime = -999f;
     private OmegaOtc.Order lastOmegaOrder;
-    private ShipAPI lastOmegaTarget;
+    private ShipAPI lastOmegaTarget, lastDwellerPrey;
     private boolean orderStateInitialized = false;
     private Object lastObservedOrderTarget = null;
     private com.fs.starfarer.api.combat.CombatAssignmentType lastObservedOrderType = null;
@@ -434,11 +434,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                     && div.directOrderShipIds != null
                     && div.directOrderShipIds.contains(ship.getId());
             cancelDelegateManeuverOnOrderTransition(engine, hasDirectShipOrder);
-            OmegaOtc.Order omega = dt > 0f && !hasDirectShipOrder && div != null
-                    ? OmegaOtc.resolve(engine, resolveFriendlyBattleGroup(ship), div, ship) : null;
+            BattleGroupState group = div != null ? resolveFriendlyBattleGroup(ship) : null;
+            boolean mayDirect = engine != null && dt > 0f && !hasDirectShipOrder && div != null;
+            OmegaOtc.Order omega = mayDirect ? OmegaOtc.resolve(engine, group, div, ship) : null;
+            ShipAPI prey = mayDirect && omega == null ? SpecialOtc.prey(engine, group, div, ship) : null;
+            ShipwideAIFlags specialFlags = null;
+            if (prey != null || omega != null || lastOmegaOrder != null || lastDwellerPrey != null) {
+                specialFlags = delegate.getAIFlags();
+                if (specialFlags == null) specialFlags = ship.getAIFlags();
+                SpecialOtc.press(specialFlags, prey != null || omega != null && omega.pressing);
+            }
+            if (lastDwellerPrey != null && prey == null && specialFlags != null
+                    && specialFlags.getCustom(AIFlags.MANEUVER_TARGET) == lastDwellerPrey)
+                specialFlags.unsetFlag(AIFlags.MANEUVER_TARGET);
+            lastDwellerPrey = prey;
             if (lastOmegaOrder != null && omega == null) {
-                ShipwideAIFlags flags = delegate.getAIFlags();
-                if (flags == null) flags = ship.getAIFlags();
+                ShipwideAIFlags flags = specialFlags;
                 if (flags != null && flags.getCustom(AIFlags.MOVEMENT_DEST) == lastOmegaOrder.goal) {
                     flags.unsetFlag(AIFlags.MOVEMENT_DEST);
                     if (flags.getCustom(AIFlags.MANEUVER_TARGET) == lastOmegaTarget) flags.unsetFlag(AIFlags.MANEUVER_TARGET);
@@ -450,6 +461,13 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 clearEngineTelegraphStats(ship);
                 clearBearingHold(ship);
                 OmegaOtc.prepare(ship, delegate.getAIFlags(), omega);
+            } else if (prey != null) {
+                clearEngineTelegraphStats(ship);
+                clearBearingHold(ship);
+                ship.setShipTarget(prey);
+                if (specialFlags != null) specialFlags.setFlag(AIFlags.MANEUVER_TARGET, .25f, prey);
+                DivisionCombatLog.contactReport(engine, group, ship, engine.getTotalElapsedTime(false),
+                        "Wounded Dweller pressing the attack.");
             } else if (div != null) {
                 preAdvanceGovernedCap = applyEngineTelegraphToShip(engine, ship, div);
                 applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div, hasDirectShipOrder);
@@ -508,7 +526,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 float now = engine.getTotalElapsedTime(false);
                 this.lastConnFrameTime = now;
                 if (omega != null) OmegaOtc.steer(ship, omega);
-                else applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
+                else if (prey == null) applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
             }
         } finally {
             inAdvance = false;

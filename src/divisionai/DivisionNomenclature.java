@@ -416,6 +416,7 @@ public final class DivisionNomenclature {
             FleetMemberAPI member,
             ShipAPI ship,
             DivisionModel.BattleGroupState group) {
+        if (SpecialOtc.omega(person) || SpecialOtc.omega(ship)) return new String[]{"TRANSCENDENT ", "OTC"};
         FactionLibrary.ensureLoaded();
         String facId = null;
         if (group != null && group.factionId != null && !group.factionId.trim().isEmpty()) {
@@ -1568,6 +1569,8 @@ public final class DivisionNomenclature {
      */
     public static String resolveBattleGroupOtcTitle(DivisionModel.BattleGroupState group) {
         if (group == null) return "Fleet Command";
+        if (SpecialOtc.transcendent(group)) return SpecialOtc.TRANSCENDENT;
+        if (SpecialOtc.dweller(group)) return "Shrouded contact";
         if (group.nomenclatureCategory == NomenclatureCategory.ABYSSAL_ERROR) {
             return getAbyssalOtcTitle();
         }

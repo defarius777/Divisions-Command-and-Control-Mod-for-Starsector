@@ -255,7 +255,7 @@ public final class FleetCommandPanel {
                         ? resolvedPerson.getNameString().trim()
                         : (playerGroup != null && playerGroup.otc != null && playerGroup.otc.commanderName != null
                         ? playerGroup.otc.commanderName
-                        : (alpha ? "Convergence OTC" : "Fleet Commander"));
+                        : (alpha ? SpecialOtc.coreTitle(resolvedPerson) : "Fleet Commander"));
                 String flagshipName = (fm != null && fm.getShipName() != null && !fm.getShipName().trim().isEmpty())
                         ? fm.getShipName().trim()
                         : (liveFlagShip != null && liveFlagShip.getName() != null && !liveFlagShip.getName().trim().isEmpty()
@@ -402,7 +402,7 @@ public final class FleetCommandPanel {
 
                 String personality;
                 if (alpha) {
-                    personality = "Convergence OTC";
+                    personality = SpecialOtc.coreTitle(resolvedPerson);
                 } else if (resolvedPerson != null && resolvedPerson.getPersonalityAPI() != null
                         && resolvedPerson.getPersonalityAPI().getDisplayName() != null
                         && !resolvedPerson.getPersonalityAPI().getDisplayName().trim().isEmpty()) {
@@ -423,7 +423,7 @@ public final class FleetCommandPanel {
                         && commanderName != null
                         && !commanderName.trim().isEmpty()
                         && !"Alpha Core".equalsIgnoreCase(commanderName.trim())
-                        && !"Convergence OTC".equalsIgnoreCase(commanderName.trim())
+                        && !personality.equalsIgnoreCase(commanderName.trim())
                         && !"Fleet Commander".equalsIgnoreCase(commanderName.trim());
                 String flagshipLine = alpha
                         ? (distinctAiCommanderName
