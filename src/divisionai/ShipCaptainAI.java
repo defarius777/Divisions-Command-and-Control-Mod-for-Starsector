@@ -110,6 +110,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private boolean targetOverrideDispatched = false;
     private float preAdvanceGovernedCap = -1f;
     private float lastConnFrameTime = -999f;
+    private OmegaOtc.Order lastOmegaOrder;
+    private ShipAPI lastOmegaTarget;
     private boolean orderStateInitialized = false;
     private Object lastObservedOrderTarget = null;
     private com.fs.starfarer.api.combat.CombatAssignmentType lastObservedOrderType = null;
@@ -432,7 +434,23 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                     && div.directOrderShipIds != null
                     && div.directOrderShipIds.contains(ship.getId());
             cancelDelegateManeuverOnOrderTransition(engine, hasDirectShipOrder);
-            if (div != null) {
+            OmegaOtc.Order omega = dt > 0f && !hasDirectShipOrder && div != null
+                    ? OmegaOtc.resolve(engine, resolveFriendlyBattleGroup(ship), div, ship) : null;
+            if (lastOmegaOrder != null && omega == null) {
+                ShipwideAIFlags flags = delegate.getAIFlags();
+                if (flags == null) flags = ship.getAIFlags();
+                if (flags != null && flags.getCustom(AIFlags.MOVEMENT_DEST) == lastOmegaOrder.goal) {
+                    flags.unsetFlag(AIFlags.MOVEMENT_DEST);
+                    if (flags.getCustom(AIFlags.MANEUVER_TARGET) == lastOmegaTarget) flags.unsetFlag(AIFlags.MANEUVER_TARGET);
+                }
+            }
+            lastOmegaOrder = omega;
+            lastOmegaTarget = omega == null ? null : omega.target;
+            if (omega != null) {
+                clearEngineTelegraphStats(ship);
+                clearBearingHold(ship);
+                OmegaOtc.prepare(ship, delegate.getAIFlags(), omega);
+            } else if (div != null) {
                 preAdvanceGovernedCap = applyEngineTelegraphToShip(engine, ship, div);
                 applyPreAdvanceCaptainConfig(ship, delegate.getConfig(), div, hasDirectShipOrder);
                 if (!hasDirectShipOrder) {
@@ -489,7 +507,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             if (engine != null && div != null && dt > 0f) {
                 float now = engine.getTotalElapsedTime(false);
                 this.lastConnFrameTime = now;
-                applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
+                if (omega != null) OmegaOtc.steer(ship, omega);
+                else applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
             }
         } finally {
             inAdvance = false;

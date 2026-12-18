@@ -97,6 +97,8 @@ public class DivisionAITestSuite {
         testDomainDivisionNumbers();
         testDomainCachedNames();
         testShroudedIntel();
+        testOmegaIntel();
+        testOmegaOtc();
         testDeploymentBriefingWingsLayoutAndProjections();
         testEncounterOrderReinforcements();
         testOtcBattleZonesReconBlanketAndEngagementZoneResolution();
@@ -5420,6 +5422,114 @@ public class DivisionAITestSuite {
                 "mismatches=" + mismatches + "/" + checked + ", preset=" + preset + ", manual=" + manual + ", 104=" + big);
     }
 
+    private static void testOmegaOtc() {
+        for (int side : new int[]{1, 0}) {
+            divisionai.ShipCaptainAI.resetForNewBattle();
+            var cmd = new CommanderProfile(null, "steady");
+            var pg = new BattleGroupState(0, cmd);
+            var eg = new BattleGroupState(1, cmd);
+            var own = side == 1 ? eg : pg;
+            own.useConvergence = true;
+            own.factionId = "omega";
+            var a = new SimArena("omega", "Omega", pg, eg);
+            var d = new DivisionState("omega", side, 1, DivisionArchetype.CRUISER_DIVISION, "pair", cmd);
+            var e = new DivisionState("other", 1-side, 1, DivisionArchetype.CRUISER_DIVISION, "opposing", cmd);
+            own.divisions.add(d);
+            (side == 1 ? pg : eg).divisions.add(e);
+            int sign = side == 1 ? 1 : -1;
+            var anchor = a.addShip(d, "anchor", "A", "tesseract", HullSize.CRUISER, -400, sign*1200, 100, 1100, 0, 0);
+            var runner = a.addShip(d, "runner", "B", "tesseract", HullSize.CRUISER, 400, sign*1200, 100, 1100, 0, 0);
+            var prey = a.addShip(e, "prey", "C", "eagle", HullSize.CRUISER, 300, 0, 90, 1000, 0, 0);
+            var omega = createMockAiCorePerson("omega_core", "Omega", "", "omega", 9);
+            for (var s : List.of(anchor, runner)) {
+                own.shipIdToDivision.put(s.proxy.getId(), d);
+                s.captain = omega;
+                s.facing = sign == 1 ? 270 : 90;
+                s.systemId = "temporalshell";
+            }
+            own.activeFleetFlagship = anchor.proxy;
+            a.uiAutopilotOn = true;
+            a.elapsedTime = 1f;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(a.engineProxy, pg, null, eg);
+            var ai = runner.proxy.getShipAI();
+            ai.advance(1f/60f);
+            Object goal = runner.proxy.getAIFlags().getCustom(AIFlags.MOVEMENT_DEST);
+            check(ai instanceof divisionai.ShipCaptainAI && goal instanceof org.lwjgl.util.vector.Vector2f v
+                    && v.y * sign < 0 && v.x > 300 && runner.shipTarget == prey.proxy && !runner.givenCommands.isEmpty(),
+                    "Omega runner drives around the screen with real captain helm, side " + side, "goal=" + goal + " commands=" + runner.givenCommands);
+            // A freshly issued order must take priority before the next commitment tick.
+            d.underDirectEscortOrder = true;
+            d.directEscortTargetShip = anchor.proxy;
+            ai.advance(1f/60f);
+            check(runner.proxy.getAIFlags().getCustom(AIFlags.MOVEMENT_DEST) != goal,
+                    "Omega yields a live pass to a new escort order", "side=" + side);
+            d.underDirectEscortOrder = false;
+            d.directEscortTargetShip = null;
+            d.directOrderShipIds.add("runner");
+            runner.proxy.getAIFlags().unsetFlag(AIFlags.MOVEMENT_DEST);
+            ai.advance(1f/60f);
+            check(!runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Omega respects direct orders", "side=" + side);
+            d.directOrderShipIds.clear();
+            own.otcDisabledUntilTime = 5f;
+            anchor.alive = false;
+            a.elapsedTime = 3f;
+            ai.advance(1f/60f);
+            check(!runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Omega respects OTC disruption", "side=" + side);
+            a.elapsedTime = 5f;
+            ai.advance(1f/60f);
+            check(runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Surviving Omega core resumes at deadline", "side=" + side);
+            own.recordedRetreatingShipIds.add("runner");
+            ai.advance(1f/60f);
+            check(!runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Omega relinquishes helm on retreat", "side=" + side);
+            own.recordedRetreatingShipIds.clear();
+            runner.captain = createMockAiCorePerson("alpha_core", "Alpha", "", "remnant", 7);
+            a.elapsedTime = 6f;
+            runner.proxy.getAIFlags().unsetFlag(AIFlags.MOVEMENT_DEST);
+            ai.advance(1f/60f);
+            check(!runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Alpha Core never receives Omega helm", "side=" + side);
+            runner.captain = omega;
+            for (int i = 0; i < 4; i++) a.addShip(e, "wall"+i, "Wall", "paragon", HullSize.CAPITAL_SHIP, 400+i*120, 0, 40, 1500, 0, 0);
+            // Fresh group, same hulls: no battle-local route may survive the change.
+            var fresh = new BattleGroupState(side, cmd);
+            fresh.useConvergence = true;
+            fresh.divisions.add(d);
+            fresh.shipIdToDivision.put("runner", d);
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(a.engineProxy, side==0?fresh:pg, null, side==1?fresh:eg);
+            a.elapsedTime = 7f;
+            ai.advance(1f/60f);
+            check(!runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Dense screen postpones Omega pass", "side=" + side);
+            for (var s : a.ships) if (s.id.startsWith("wall")) s.alive=false;
+            a.elapsedTime=8f;
+            ai.advance(1f/60f);
+            check(runner.proxy.getAIFlags().hasFlag(AIFlags.MOVEMENT_DEST), "Omega commits when the route opens", "side=" + side);
+            var fragment = a.addShip(d,"fragment","Shard","shard_left",HullSize.FRIGATE,500,sign*500,200,600,0,0);
+            fragment.captain=omega;
+            fresh.shipIdToDivision.put("fragment",d);
+            runner.alive=false;
+            a.elapsedTime=9f;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(a.engineProxy, side==0?fresh:pg, null, side==1?fresh:eg);
+            fragment.proxy.getShipAI().advance(1f/60f);
+            check(fragment.shipTarget==prey.proxy && !fragment.givenCommands.isEmpty(), "Omega Shard hunts without either parent", "side="+side);
+
+        }
+        divisionai.ShipCaptainAI.resetForNewBattle();
+    }
+
+    private static void testOmegaIntel() {
+        BattleGroupState enemy = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+        enemy.factionId = "unknown";
+        enemy.useConvergence = true;
+        var one = createDeployAuditMemberMock("omega_a", "tesseract", HullSize.CRUISER, false, false, false, false, false, 40f, 1f);
+        var two = createDeployAuditMemberMock("omega_b", "tesseract", HullSize.CRUISER, false, false, false, false, false, 40f, 1f);
+        var intel = divisionai.DeploymentBriefingWings.buildEnemyWingModel(null, enemy, List.of(one, two, one), null);
+        String lines = String.join(" ", intel.intelLines);
+        check(intel.totalEnemyShips == 2 && !intel.isSensorReportOnly() && intel.likelyAuthority == null
+                && intel.likelyConduct == null && intel.likelyFormation == null && intel.formationLine.isEmpty()
+                && intel.doctrineLine.equals("Command scheme and doctrine unknown.") && lines.contains("2 cruisers")
+                && !lines.contains("Convergence") && !lines.contains("likely") && intel.traitNote == null,
+                "Omega intel counts unique contacts without exposing command or doctrine", intel.doctrineLine + " / " + lines);
+    }
+
     private static void testShroudedIntel() {
         List<String> reports = java.util.List.of(
                 "Sensors have detected numerous anomalous energy signatures.",
@@ -5439,6 +5549,9 @@ public class DivisionAITestSuite {
                 if (!reports.equals(intel.intelLines) || !intel.doctrineLine.isEmpty() || !intel.formationLine.isEmpty()
                         || intel.likelyAuthority != null || intel.likelyConduct != null || intel.likelyFormation != null
                         || intel.totalEnemyShips != 0 || intel.traitNote != null || !intel.intelHighlights.isEmpty()) failedCases.add(id);
+            } else if ("omega".equals(id)) {
+                if (intel.totalEnemyShips != 1 || intel.likelyAuthority != null || intel.isSensorReportOnly()
+                        || !intel.doctrineLine.contains("unknown")) failedCases.add(id);
             } else if (intel.likelyAuthority == null || intel.doctrineLine.isEmpty() || !intel.formationLine.isEmpty()
                     || intel.likelyFormation != null || !intel.formationHighlight.isEmpty()
                     || !String.join(" ", intel.intelLines).contains("Convergence OTC")) failedCases.add(id);

@@ -1,4 +1,4 @@
-# Divisions: Command and Control (`division_ai` v1.3)
+# Divisions: Command and Control (`division_ai` v1.3.1)
 
 [![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2Fdefarius777%2FDivisions-Command-and-Control-Mod-for-Starsector%2Fmain%2Fmod%2Fdivision_ai.version%22%2C%22id%22%3A%22division_ai%22%7D)
 
@@ -207,6 +207,7 @@ bash test.sh
 | `src/divisionai/BattlefieldFirepowerEvaluator.java` | Evaluates 24-sector Polar Firepower Roses (`updateSingleShipRose`), L/U-cordon crossfire indices, Directional Time Envelopes (`computeDirectionalTimeEnvelope`), 3-tier Directional Space Zones of Control (`computeDirectionalSpaceEnvelope`), and Alpha Core Convergence scores. |
 | `src/divisionai/VoidstrikeCoordinator.java` | 3-stage carrier Voidstrike staging (Orbit Carrier -> Marshal Point -> Attack Run), squadron formations, multi-division Voidstrike clustering, and live `"Voidstrike #"` tracking. |
 | `src/divisionai/ShipSystemCoordinator.java` | Generic 7-archetype `ShipSystemSpecAPI` classifier (`LINEAR_RAM_DRIVE`, `LINEAR_THRUST_DRIVE`, `OMNI_AGILITY_JETS`, `BLINK_DISPLACER`, `OFFENSIVE_AMP`, `DEFENSIVE_BULWARK`, `TACTICAL_DEPLOYABLE`), opening scouting linear-burst discipline, Stage 1 (free vs. cautious) marshaling, Stage 2 synchronized division/OTC ignition, and standoff/post-impact toggle cutoffs. |
+| `src/divisionai/OmegaOtc.java` | Omega-only screened pair: one Tesseract maintains pressure while its partner waits for an open approach, passes the flank and hunts vulnerable targets. Facets and Shards hunt independently. |
 | `src/divisionai/DivisionOtcCommandManager.java` | OTC commander/flagship resolution, flagship-loss command disruption (flagship / other: regular `60s / 30s`, Convergence `20s / 10s`; immediate same-fleet Convergence succession, no delay on retreat), Alpha Core assumption-of-command comms modal, and mid-battle OTC reassignment. |
 | `src/divisionai/DivisionAutoFormer.java` | Auto-forms NPC/Allied combat divisions at battle start, syncs Player Permanent Divisions (`syncPlayerPermanentDivisionsOnly`), and absorbs reinforcement waves. |
 | `src/divisionai/DivisionCombatLog.java` | Logs C2 events to `starsector.log` and filters HUD chatter by `ChatterVerbosity`. |

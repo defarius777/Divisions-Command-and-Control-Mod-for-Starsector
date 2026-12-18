@@ -194,7 +194,8 @@ public final class DeploymentBriefingWings {
         public final int totalEnemyShips;
 
         public boolean isSensorReportOnly() {
-            return likelyAuthority == null && likelyConduct == null && likelyFormation == null;
+            return likelyAuthority == null && likelyConduct == null && likelyFormation == null
+                    && (doctrineLine == null || doctrineLine.isEmpty());
         }
 
         public EnemyWingModel(
@@ -954,6 +955,10 @@ public final class DeploymentBriefingWings {
     // -------------------------------------------------------------------------
 
     // Match the actual encounter, not the broad abyssal naming family shared by Omega and mod factions.
+    private static void addContactCount(List<String> counts, int number, String type) {
+        if (number > 0) counts.add(number + " " + type + (number == 1 ? "" : "s"));
+    }
+
     private static boolean isDwellerEncounter(FactionIdentity faction, BattleGroupState group, List<FleetMemberAPI> members) {
         if ("dweller".equalsIgnoreCase(faction.factionId)
                 || (group != null && "dweller".equalsIgnoreCase(group.factionId))) return true;
@@ -1061,6 +1066,7 @@ public final class DeploymentBriefingWings {
         int fighterBays = 0;
         int stations = 0;
         int combatTotal = 0;
+        int omegaHulls = 0;
         boolean hasAiCoreCommander = (enemyGroup != null && enemyGroup.useConvergence);
         float enemyRoughPower = 0f;
 
@@ -1076,6 +1082,9 @@ public final class DeploymentBriefingWings {
             if (m.isCivilian() && hull.getFighterBays() <= 0) continue;
 
             combatTotal++;
+            String base = hull.getBaseHullId();
+            if (base == null || base.isEmpty()) base = hull.getHullId();
+            if (OmegaOtc.isOmegaHull(base)) omegaHulls++;
             HullSize hs = hull.getHullSize();
             int bays = countMemberFighterBays(m, hull);
             fighterBays += bays;
@@ -1113,6 +1122,22 @@ public final class DeploymentBriefingWings {
                 enemyRoughPower += 4.5f;
                 frigates++;
             }
+        }
+
+        // Omega contacts resolve normally. Never predict command, formation or tactics from the hulls.
+        if ("omega".equalsIgnoreCase(faction.factionId) || (enemyGroup != null && "omega".equalsIgnoreCase(enemyGroup.factionId))
+                || (combatTotal > 0 && omegaHulls == combatTotal && stations == 0)) {
+            List<String> counts = new ArrayList<>();
+            addContactCount(counts, battleships + battlecarriers + fleetCarriers, "capital ship");
+            addContactCount(counts, cruisers, "cruiser");
+            addContactCount(counts, lightEscortCarriers, "light carrier");
+            addContactCount(counts, destroyers, "destroyer");
+            addContactCount(counts, frigates, "frigate");
+            addContactCount(counts, stations, "orbital station");
+            String count = String.join(", ", counts);
+            String contacts = count.isEmpty() ? "No combat ships identified." : "Sensors have identified " + count + ".";
+            return new EnemyWingModel(faction, null, null, null, "Command scheme and doctrine unknown.",
+                    new String[0], List.of(contacts), List.of(count), "", "", null, combatTotal + stations);
         }
 
         // Check faction AI-core / Convergence heritage even if commander isn't tagged on member
