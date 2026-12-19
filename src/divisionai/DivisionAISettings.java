@@ -74,17 +74,12 @@ public class DivisionAISettings {
     private static int baselineMaxShipsInAIFleet = 30;
     private static int baselineMaxOfficersInAIFleet = 15;
     private static int baselineBaseNumOfficers = 8;
-    private static boolean overridesCurrentlyApplied = false;
-    private static int lastAppliedMaxBattleSize = -1;
-    private static int lastAppliedMinBattleSize = -1;
-    private static int lastAppliedMaxShipsInFleet = -1;
-    private static int lastAppliedMaxShipsInAIFleet = -1;
-    private static int lastAppliedMaxOfficersInAIFleet = -1;
-    private static int lastAppliedBaseNumOfficers = -1;
-    private static MethodHandle setBattleSizeApiHandle = null;
-    private static MethodHandle setBattleSizeStaticHandle = null;
-    private static MethodHandle setMaxShipsInFleetStaticHandle = null;
-    private static boolean starfarerSettingsHandlesResolved = false;
+    // Even a partial application must be restored when the user disables the override.
+    private static boolean restorePending;
+    private static MethodHandle setBattleSizeApiHandle;
+    private static MethodHandle setBattleSizeStaticHandle;
+    private static MethodHandle setMaxShipsInFleetStaticHandle;
+    private static String lastOverrideWarning;
 
     public enum BattleMusicControlMode {
         AUTO("Auto"),
@@ -824,44 +819,49 @@ public class DivisionAISettings {
         }
     }
 
-    private static void resolveStarfarerSettingsHandles() {
-        if (starfarerSettingsHandlesResolved) return;
-        starfarerSettingsHandlesResolved = true;
-        ClassLoader cl = DivisionAISettings.class.getClassLoader();
+    private static MethodHandle resolveBattleSizeSetter(ClassLoader cl) throws ReflectiveOperationException {
+        Class<?> cls = Class.forName("com.fs.starfarer.settings.StarfarerSettings", false, cl);
+        String method = ObfuscatedBytecodeBridge.resolveStarfarerSetBattleSizeMethodName(cl);
+        return MethodHandles.publicLookup().findStatic(cls, method, MethodType.methodType(void.class, int.class));
+    }
+
+    private static MethodHandle resolveFleetLimitSetter(ClassLoader cl) throws ReflectiveOperationException {
+        Class<?> cls = Class.forName("com.fs.starfarer.settings.StarfarerSettings", false, cl);
+        String field = ObfuscatedBytecodeBridge.resolveStarfarerMaxShipsFieldName(cl);
+        MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(cls, MethodHandles.lookup());
         try {
-            setBattleSizeApiHandle = MethodHandles.publicLookup().findVirtual(
-                    com.fs.starfarer.api.SettingsAPI.class,
-                    "setBattleSize",
-                    MethodType.methodType(void.class, int.class));
-        } catch (Throwable ignored) {
-        }
-        try {
-            Class<?> cls = Class.forName("com.fs.starfarer.settings.StarfarerSettings", false, cl);
-            String setBsMethod = ObfuscatedBytecodeBridge.resolveStarfarerSetBattleSizeMethodName(cl);
-            try {
-                setBattleSizeStaticHandle = MethodHandles.publicLookup().findStatic(
-                        cls, setBsMethod, MethodType.methodType(void.class, int.class));
-            } catch (Throwable ignoredStatic) {
-            }
-            MethodHandles.Lookup priv = MethodHandles.privateLookupIn(cls, MethodHandles.lookup());
-            String maxShipsField = ObfuscatedBytecodeBridge.resolveStarfarerMaxShipsFieldName(cl);
-            setMaxShipsInFleetStaticHandle = priv.findStaticSetter(cls, maxShipsField, float.class);
-        } catch (Throwable ignored) {
+            return lookup.findStaticSetter(cls, field, float.class);
+        } catch (NoSuchFieldException | IllegalArgumentException missing) {
+            // Fast Rendering can repair dotted names at class definition time, while
+            // the class resource still contains the original name (e.g. Object.new).
+            if (field.indexOf('.') < 0) throw missing;
+            return lookup.findStaticSetter(cls, field.replace('.', '_'), float.class);
         }
     }
 
     public static boolean verifySettingsObfuscatedHandles(ClassLoader cl) {
+        if (cl == null) cl = DivisionAISettings.class.getClassLoader();
+        boolean ok = true;
         try {
-            if (cl == null) cl = DivisionAISettings.class.getClassLoader();
-            Class<?> cls = Class.forName("com.fs.starfarer.settings.StarfarerSettings", false, cl);
-            String setBsMethod = ObfuscatedBytecodeBridge.resolveStarfarerSetBattleSizeMethodName(cl);
-            MethodHandles.publicLookup().findStatic(cls, setBsMethod, MethodType.methodType(void.class, int.class));
-            MethodHandles.Lookup priv = MethodHandles.privateLookupIn(cls, MethodHandles.lookup());
-            String maxShipsField = ObfuscatedBytecodeBridge.resolveStarfarerMaxShipsFieldName(cl);
-            priv.findStaticSetter(cls, maxShipsField, float.class);
-            return true;
+            resolveBattleSizeSetter(cl);
         } catch (Throwable t) {
-            return false;
+            warnSettings("Battle size bridge unavailable: " + t);
+            ok = false;
+        }
+        try {
+            resolveFleetLimitSetter(cl);
+        } catch (Throwable t) {
+            warnSettings("Player fleet limit bridge unavailable: " + t);
+            ok = false;
+        }
+        return ok;
+    }
+
+    private static void warnSettings(String message) {
+        try {
+            Global.getLogger(DivisionAISettings.class).warn("[DivisionAI] " + message);
+        } catch (RuntimeException ignored) {
+            // Logging may not yet be initialized during the startup check.
         }
     }
 
@@ -984,96 +984,104 @@ public class DivisionAISettings {
         if (Global.getSettings() == null) return;
         captureBaselineFleetAndBattleSettings();
         boolean enabled = getBool(OVERRIDE_FLEET_BATTLE_SIZE_FIELD_ID, false);
-        if (!enabled) {
-            if (overridesCurrentlyApplied) {
-                overridesCurrentlyApplied = false;
-                applyRawFleetAndBattleValues(
-                        baselineBattleSize,
-                        baselineMaxBattleSize,
-                        baselineMinBattleSize,
-                        baselineMaxShipsInFleet,
-                        baselineMaxShipsInAIFleet,
-                        baselineMaxOfficersInAIFleet,
-                        baselineBaseNumOfficers);
-                lastAppliedMaxBattleSize = -1;
-                lastAppliedMinBattleSize = -1;
-                lastAppliedMaxShipsInFleet = -1;
-                lastAppliedMaxShipsInAIFleet = -1;
-                lastAppliedMaxOfficersInAIFleet = -1;
-                lastAppliedBaseNumOfficers = -1;
-            }
-            return;
-        }
-
-        int maxBs = getMaxBattleSizeOverride();
-        int minBs = Math.min(maxBs, getMinBattleSizeOverride());
-        int maxPlayerShips = getMaxShipsInPlayerFleetOverride();
-        int maxAiShips = getMaxShipsInAIFleetOverride();
-        int maxAiOfficers = getMaxOfficersInAIFleetOverride();
-        int baseOfficers = getBaseNumOfficersOverride();
-
-        if (overridesCurrentlyApplied
-                && maxBs == lastAppliedMaxBattleSize
-                && minBs == lastAppliedMinBattleSize
-                && maxPlayerShips == lastAppliedMaxShipsInFleet
-                && maxAiShips == lastAppliedMaxShipsInAIFleet
-                && maxAiOfficers == lastAppliedMaxOfficersInAIFleet
-                && baseOfficers == lastAppliedBaseNumOfficers) {
-            return;
-        }
-
-        overridesCurrentlyApplied = true;
-        lastAppliedMaxBattleSize = maxBs;
-        lastAppliedMinBattleSize = minBs;
-        lastAppliedMaxShipsInFleet = maxPlayerShips;
-        lastAppliedMaxShipsInAIFleet = maxAiShips;
-        lastAppliedMaxOfficersInAIFleet = maxAiOfficers;
-        lastAppliedBaseNumOfficers = baseOfficers;
-
-        applyRawFleetAndBattleValues(
-                maxBs,
-                maxBs,
-                minBs,
-                maxPlayerShips,
-                maxAiShips,
-                maxAiOfficers,
-                baseOfficers);
+        if (!enabled && !restorePending) return;
+        if (enabled) restorePending = true;
+        int maxBs = enabled ? getMaxBattleSizeOverride() : baselineMaxBattleSize;
+        int minBs = enabled ? Math.min(maxBs, getMinBattleSizeOverride()) : baselineMinBattleSize;
+        boolean applied = syncFleetAndBattleValues(
+                enabled ? maxBs : baselineBattleSize, maxBs, minBs,
+                enabled ? getMaxShipsInPlayerFleetOverride() : baselineMaxShipsInFleet,
+                enabled ? getMaxShipsInAIFleetOverride() : baselineMaxShipsInAIFleet,
+                enabled ? getMaxOfficersInAIFleetOverride() : baselineMaxOfficersInAIFleet,
+                enabled ? getBaseNumOfficersOverride() : baselineBaseNumOfficers);
+        if (!enabled && applied) restorePending = false;
     }
 
     public static void applyRawFleetAndBattleValues(
-            int activeBattleSize,
-            int maxBattleSize,
-            int minBattleSize,
-            int maxShipsInFleet,
-            int maxShipsInAIFleet,
-            int maxOfficersInAIFleet,
-            int baseNumOfficers) {
+            int activeBattleSize, int maxBattleSize, int minBattleSize, int maxShipsInFleet,
+            int maxShipsInAIFleet, int maxOfficersInAIFleet, int baseNumOfficers) {
         if (Global.getSettings() == null) return;
-        resolveStarfarerSettingsHandles();
-        try {
-            Global.getSettings().setFloat("minBattleSize", Float.valueOf((float) minBattleSize));
-            Global.getSettings().setFloat("defaultBattleSize", Float.valueOf((float) activeBattleSize));
-            Global.getSettings().setFloat("maxBattleSize", Float.valueOf((float) maxBattleSize));
-            Global.getSettings().setFloat("maxShipsInFleet", Float.valueOf((float) maxShipsInFleet));
-            Global.getSettings().setFloat("maxShipsInAIFleet", Float.valueOf((float) maxShipsInAIFleet));
-            Global.getSettings().setFloat("maxOfficersInAIFleet", Float.valueOf((float) maxOfficersInAIFleet));
-            Global.getSettings().setFloat("baseNumOfficers", Float.valueOf((float) baseNumOfficers));
-        } catch (Throwable ignored) {
+        syncFleetAndBattleValues(activeBattleSize, maxBattleSize, minBattleSize, maxShipsInFleet,
+                maxShipsInAIFleet, maxOfficersInAIFleet, baseNumOfficers);
+    }
+
+    // Only called on lifecycle/settings changes. Check the engine, not the previous slider values.
+    private static boolean syncFleetAndBattleValues(
+            int activeBattleSize, int maxBattleSize, int minBattleSize, int maxShipsInFleet,
+            int maxShipsInAIFleet, int maxOfficersInAIFleet, int baseNumOfficers) {
+        StringBuilder failures = new StringBuilder();
+        syncSetting("minBattleSize", minBattleSize, failures);
+        syncSetting("defaultBattleSize", activeBattleSize, failures);
+        syncSetting("maxBattleSize", maxBattleSize, failures);
+        syncSetting("maxShipsInFleet", maxShipsInFleet, failures);
+        syncSetting("maxShipsInAIFleet", maxShipsInAIFleet, failures);
+        syncSetting("maxOfficersInAIFleet", maxOfficersInAIFleet, failures);
+        syncSetting("baseNumOfficers", baseNumOfficers, failures);
+        syncBattleSize(activeBattleSize, failures);
+        syncPlayerFleetLimit(maxShipsInFleet, failures);
+        if (failures.length() == 0) {
+            lastOverrideWarning = null;
+            return true;
         }
+        String message = "Fleet & battle settings mismatch:" + failures;
+        if (!message.equals(lastOverrideWarning)) warnSettings(message);
+        lastOverrideWarning = message;
+        return false;
+    }
+
+    private static void syncSetting(String key, int target, StringBuilder failures) {
         try {
-            if (setBattleSizeApiHandle != null) {
-                setBattleSizeApiHandle.invoke(Global.getSettings(), activeBattleSize);
-            } else if (setBattleSizeStaticHandle != null) {
-                setBattleSizeStaticHandle.invokeExact(activeBattleSize);
+            Global.getSettings().setFloat(key, (float) target);
+            int actual = Global.getSettings().getInt(key);
+            if (actual != target) failures.append(" ").append(key).append(" requested=").append(target)
+                    .append(" configured=").append(actual);
+        } catch (Throwable t) {
+            failures.append(" ").append(key).append(" requested=").append(target).append(": ").append(t);
+        }
+    }
+
+    private static void syncBattleSize(int target, StringBuilder failures) {
+        try {
+            if (Global.getSettings().getBattleSize() == target) return;
+            if (setBattleSizeApiHandle == null && setBattleSizeStaticHandle == null) {
+                try {
+                    setBattleSizeApiHandle = MethodHandles.publicLookup().findVirtual(
+                            com.fs.starfarer.api.SettingsAPI.class, "setBattleSize",
+                            MethodType.methodType(void.class, int.class));
+                } catch (NoSuchMethodException | IllegalAccessException unavailable) {
+                    setBattleSizeStaticHandle = resolveBattleSizeSetter(DivisionAISettings.class.getClassLoader());
+                }
             }
-        } catch (Throwable ignored) {
+            if (setBattleSizeApiHandle != null) setBattleSizeApiHandle.invoke(Global.getSettings(), target);
+            else setBattleSizeStaticHandle.invokeExact(target);
+            int actual = Global.getSettings().getBattleSize();
+            if (actual == target) return;
+            failures.append(" battle size requested=").append(target).append(" live=").append(actual);
+        } catch (Throwable t) {
+            failures.append(" battle size requested=").append(target).append(": ").append(t);
         }
+        setBattleSizeApiHandle = null;
+        setBattleSizeStaticHandle = null;
+    }
+
+    private static void syncPlayerFleetLimit(int target, StringBuilder failures) {
+        int actual = -1;
+        Throwable error = null;
         try {
-            if (setMaxShipsInFleetStaticHandle != null) {
-                setMaxShipsInFleetStaticHandle.invokeExact((float) maxShipsInFleet);
+            actual = Global.getSettings().getMaxShipsInFleet();
+            if (actual == target) return;
+            if (setMaxShipsInFleetStaticHandle == null) {
+                setMaxShipsInFleetStaticHandle = resolveFleetLimitSetter(DivisionAISettings.class.getClassLoader());
             }
-        } catch (Throwable ignored) {
+            setMaxShipsInFleetStaticHandle.invokeExact((float) target);
+            actual = Global.getSettings().getMaxShipsInFleet();
+            if (actual == target) return;
+        } catch (Throwable t) {
+            error = t;
         }
+        setMaxShipsInFleetStaticHandle = null;
+        failures.append(" player fleet limit requested=").append(target).append(" live=").append(actual);
+        if (error != null) failures.append(": ").append(error);
     }
 
     /**

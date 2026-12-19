@@ -485,6 +485,12 @@ public class DivisionAITestSuite {
                 urls.add(pj.toURI().toURL());
             }
             urls.add(new File("lib/LunaLib.jar").toURI().toURL());
+            List<java.net.URL> fleetUrls = new ArrayList<>(urls);
+            fleetUrls.add(jarFile.toURI().toURL());
+            for (boolean repaired : new boolean[]{false, true}) {
+                FleetOverrideTest.run(fleetUrls.toArray(new java.net.URL[0]), repaired);
+                check(true, "Fleet cap apply, drift, retry and restore: " + platName, "repaired=" + repaired);
+            }
             try (java.net.URLClassLoader platEngineLoader = new java.net.URLClassLoader(
                     urls.toArray(new java.net.URL[0]), ClassLoader.getPlatformClassLoader())) {
                 Class<?> platSsCls = Class.forName("com.fs.starfarer.settings.StarfarerSettings", true, platEngineLoader);

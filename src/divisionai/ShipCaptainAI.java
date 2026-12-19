@@ -80,7 +80,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     public static final String TELEGRAPH_STAT_ID = "divisionai_engine_telegraph";
     private static final WeakHashMap<ShipAPI, float[]> TELEGRAPH_APPLIED_MULT = new WeakHashMap<>();
     private static final WeakHashMap<ShipAIConfig, Boolean> ORIG_BACKING_OFF_ALLOWED = new WeakHashMap<>();
-    private static final ShipAIConfig PROBE_SENTINEL_CONFIG = new ShipAIConfig();
+    private static final ShipAIConfig PROBE_SENTINEL_CONFIG = createProbeConfig();
     private static final ShipwideAIFlags PROBE_SENTINEL_FLAGS = new ShipwideAIFlags();
 
     private static final int DISPATCH_DO_NOT_FIRE = 1;
@@ -241,6 +241,23 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         // our installed ShipCaptainAI directly so the underlying ShipAIPlugin receives the override.
         if (cap != null && !cap.targetOverrideDispatched && cap.delegate != null) {
             cap.setTargetOverride(focusEnemy);
+        }
+    }
+
+    // Constructor availability varies between game builds. Resolve once, never per probe.
+    private static ShipAIConfig createProbeConfig() {
+        try {
+            return (ShipAIConfig) MethodHandles.publicLookup().findConstructor(
+                    ShipAIConfig.class, MethodType.methodType(void.class)).invokeExact();
+        } catch (Throwable unavailable) {
+            try {
+                return (ShipAIConfig) MethodHandles.publicLookup().findConstructor(
+                        ShipAIConfig.class, MethodType.methodType(void.class, ShipAPI.class))
+                        .invokeExact((ShipAPI) null);
+            } catch (Throwable requiresShip) {
+                // probeReachedSelf is set before returning, even for a null config.
+                return null;
+            }
         }
     }
 

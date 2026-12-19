@@ -23,4 +23,10 @@ CP="build;build/DivisionAI.jar;mod/jars/DivisionAI.jar;lib/starfarer.api.jar;lib
 
 mkdir -p build/test-classes
 "$JDK/javac.exe" -J-Duser.language=en -encoding UTF-8 --add-exports java.base/jdk.internal.reflect=ALL-UNNAMED -cp "$CP" -d build/test-classes test/divisionai/sim/*.java
-"$JDK/java.exe" -Xverify:none -Xmx768m -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 --add-exports java.base/jdk.internal.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED ${LIB_PATH_ARG:+"$LIB_PATH_ARG"} -cp "$CP;build/test-classes" divisionai.sim.DivisionAITestSuite
+# Keep the alternative API shape out of the main suite and the shipped JAR.
+"$JDK/javac.exe" -encoding UTF-8 -cp "$CP" -d build/ship-only test/fixtures/ship-only/ShipAIConfig.java
+for reject in false true; do
+    "$JDK/java.exe" -Ddivisionai.test.rejectNullShip="$reject" -cp "build/ship-only;mod/jars/DivisionAI.jar;build/test-classes;$CP" divisionai.sim.RuntimeCompatibilityTest
+done
+# Each isolated engine loader must load its own log4j appenders.
+"$JDK/java.exe" -Dlog4j.ignoreTCL=true -Xverify:none -Xmx768m -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 --add-exports java.base/jdk.internal.reflect=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED ${LIB_PATH_ARG:+"$LIB_PATH_ARG"} -cp "$CP;build/test-classes" divisionai.sim.DivisionAITestSuite

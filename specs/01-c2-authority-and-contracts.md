@@ -1,5 +1,9 @@
 # Spec 01 — C2 Authority, Hysteresis & Inter-Division Contracts
 
+### Runtime compatibility
+- Initializing the captain wrapper must not require a particular `ShipAIConfig` constructor. A delegation probe must detect re-entry even when no temporary config can be created.
+- Fleet and battle overrides are independent. On application, campaign load and restoration, check the player limit through both `getInt("maxShipsInFleet")` and `getMaxShipsInFleet()`. Retry missing or stale writes on the next application, report mismatches, and preserve the pre-override baseline. Never guess a writable field by value alone.
+
 ## 1. OTC $\leftrightarrow$ Subordinate Eligibility Contracts
 **Invariant (`C2-INV-01`)**: `OtcBattlePlanner` MUST NEVER issue an `OtcOrderType` on tick $t$ that `DivisionCommanderAI` immediately vetoes into a fallback intent (`keeping the line`) on the same tick $t$.
 

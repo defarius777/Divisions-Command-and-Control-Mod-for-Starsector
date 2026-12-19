@@ -767,7 +767,7 @@ public final class ObfuscatedBytecodeBridge {
         }
         ClassBytecodeInfo info = readClassInfo(cl, "com.fs.starfarer.settings.StarfarerSettings");
         if (info != null) {
-            String[] prefs = new String[]{"\u00d3\u00d20000", "new.new"};
+            String[] prefs = new String[]{"Object.new", "Object_new", "\u00d3\u00d20000", "new.new", "new_new"};
             for (String p : prefs) {
                 for (int i = 0, n = info.fields.size(); i < n; i++) {
                     MemberEntry f = info.fields.get(i);
