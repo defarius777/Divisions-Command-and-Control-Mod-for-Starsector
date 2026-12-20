@@ -3196,10 +3196,10 @@ final class DivisionShipFlagDispatcher {
         }
     }
 
-    // C2-INV-51. Step sideways into a clear firing lane, never forward through a sister ship.
-    private static void clearMaskedBattery(CombatEngineAPI engine, ShipAPI ship, ShipwideAIFlags flags,
-            Vector2f slot, ShipAPI focus, DivisionState div, BattleGroupState group, float now) {
-        if (engine == null || slot == null || group == null || focus == null || focus != div.designatedFocusShip
+    // Both the division's lane adjustment and the captain's short helm assist must yield here.
+    static boolean canDressGunLine(CombatEngineAPI engine, ShipAPI ship, ShipwideAIFlags flags,
+            ShipAPI focus, DivisionState div, BattleGroupState group, float now) {
+        if (engine == null || flags == null || group == null || focus == null || focus != div.designatedFocusShip
                 || div.activeFormation != DivisionFormation.LINE_ABREAST || div.killWindowActive
                 || div.hasRouteWaypoint || div.setpieceStage > 0 || div.hasActiveLinearSkillBurn
                 || div.synchronizedSkillManeuverActive || div.isDesignatedReserve && !group.reserveCommitted
@@ -3215,7 +3215,14 @@ final class DivisionShipFlagDispatcher {
                 || OtcAI.isPlayerManuallyPiloting(engine, ship) || OtcAI.isPursuitBattle(engine, group)
                 || SpecialOtc.transcendent(group) || SpecialOtc.dweller(group) || OtcAI.isFullAssaultActive(engine, group)
                 || isShipOffNegotiatedFrontage(engine, ship, div, group, now)
-                || !OtcAI.isShipVisibleToSide(engine, div.side, focus) || focus.isPhased()) return;
+                || !OtcAI.isShipVisibleToSide(engine, div.side, focus) || focus.isPhased()) return false;
+        return true;
+    }
+
+    // C2-INV-51. Step sideways into a clear firing lane, never forward through a sister ship.
+    private static void clearMaskedBattery(CombatEngineAPI engine, ShipAPI ship, ShipwideAIFlags flags,
+            Vector2f slot, ShipAPI focus, DivisionState div, BattleGroupState group, float now) {
+        if (slot == null || !canDressGunLine(engine, ship, flags, focus, div, group, now)) return;
         Vector2f p = ship.getLocation(), q = focus.getLocation();
         float dx = q.x - p.x, dy = q.y - p.y;
         float range = (float) Math.sqrt(dx * dx + dy * dy);
@@ -3309,7 +3316,7 @@ final class DivisionShipFlagDispatcher {
         return hasGunLane(shooter, target, friendlies, 0f, 0f);
     }
 
-    private static boolean hasGunLane(ShipAPI shooter, ShipAPI target, List<ShipAPI> friendlies, float sx, float sy) {
+    static boolean hasGunLane(ShipAPI shooter, ShipAPI target, List<ShipAPI> friendlies, float sx, float sy) {
         if (DivisionState.isShipUnable(shooter) || shooter.isPhased() || target.isPhased()
                 || (shooter.getTravelDrive() != null && shooter.getTravelDrive().isActive())
                 || (shooter.getFluxTracker() != null && shooter.getFluxTracker().isOverloadedOrVenting())) return false;

@@ -1008,6 +1008,21 @@ public class DivisionModel {
         // Spec 01 C2-INV-31: Division-level concentrated fire target lock & decisive flux-advantage kill-press state
         public ShipAPI designatedFocusShip = null;
         public float focusTargetLockedSince = -100f;
+
+        // C2-INV-57: a recent helm request, not a new order or proof of displacement.
+        float stationAssistAt = -100f;
+        int stationAssistZoneId, stationAssistOrderVersion;
+        ShipAPI stationAssistContact;
+        DivisionIntentType stationAssistIntent;
+
+        boolean recentStationAssist(OtcEngagementZone zone, float now) {
+            return now >= stationAssistAt && now - stationAssistAt < 0.65f
+                    && stationAssistAt >= lastIntentChangeTime && stationAssistIntent == currentIntent
+                    && stationAssistOrderVersion == otcOrder.version && stationAssistZoneId == zone.persistentId
+                    && stationAssistContact != null && stationAssistContact == designatedFocusShip
+                    && !isShipUnable(stationAssistContact) && !stationAssistContact.isPhased()
+                    && !isUnderAnyPlayerCommandOrder() && directOrderShipIds.isEmpty();
+        }
         public int focusTargetBearingShips = 0;
         public float focusTargetKillPress = 0f;
 

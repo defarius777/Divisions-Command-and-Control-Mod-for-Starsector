@@ -6276,6 +6276,7 @@ public class TsfcWarroomRenderer {
             private static String engagementAction(DivisionModel.OtcEngagementZone ez, int ezIdx,
                     BattleGroupState group, float now, String status) {
                 DivisionState relief = null;
+                boolean stationAssist = false;
                 boolean withdrawing = false, flanking = false, veto = false, screening = false, massing = false;
                 for (int i = 0; i < group.divisions.size(); i++) {
                     DivisionState d = group.divisions.get(i);
@@ -6291,6 +6292,7 @@ public class TsfcWarroomRenderer {
                         if (here && order.type == DivisionModel.OtcOrderType.TACTICAL_RETREAT) withdrawing = true;
                     }
                     if (!here) continue;
+                    stationAssist |= d.recentStationAssist(ez, now);
                     withdrawing |= d.currentIntent == DivisionModel.DivisionIntentType.TRADE_SPACE_FOR_TIME
                             || d.currentIntent == DivisionModel.DivisionIntentType.FEIGNED_RETREAT;
                     veto |= d.activeNegationVetoTag != null;
@@ -6314,6 +6316,7 @@ public class TsfcWarroomRenderer {
                 }
                 if ("FIRE INFERIORITY".equals(status)) return "No relief ordered";
                 if (group.currentPhase == DivisionModel.BattlePhase.GENERAL_CHASE) return "Fleet in general chase";
+                if (stationAssist) return "Adjusting station";
                 if (ez.leadFriendlyDivision != null) return ez.leadFriendlyDivision.displayName + " engaged";
                 return "Friendly forces engaged";
             }

@@ -844,6 +844,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean incoming = CombatPhysicsProfile.evaluateInboundMissileSalvo(engine, ship, 2.75f, SALVO_SCRATCH);
         boolean yieldToDodge = incoming && (ship.isDestroyer() || ship.isFrigate())
                 && SALVO_SCRATCH[0] >= 650f && SALVO_SCRATCH[1] <= 1.65f;
+        boolean allowStationAssist = false;
         boolean handledByObjectiveHelm = tryApplyObjectiveCaptureConn(engine, ship, div, flags);
         if (!handledByObjectiveHelm) {
             arrestWrongWayRejoin(engine, ship, div, myGroupCtx, flags);
@@ -852,6 +853,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(
                     engine, ship, div, flags, yieldToDodge, braking);
             if (!handledByFormationStrafe) {
+                allowStationAssist = !incoming && !braking && ramMode == DivisionRammingMode.OFF;
                 applyStationSlotNewtonianBraking(engine, ship, div, flags, skillProf, ramMode);
             }
         }
@@ -871,6 +873,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (incoming) applyIncomingOrdnanceDefense(engine, ship, div, flags, skillProf, ramMode);
 
         if (!handledByObjectiveHelm && !incoming) assistBroadsideContact(engine, ship, div, myGroupCtx, flags);
+        if (allowStationAssist) assistCombatStation(engine, ship, div, myGroupCtx, flags);
 
         // 5. 60 Hz Per-Weapon Autofire Inflated-Sphere Rescue & Beam Flux Discipline
         // During controlled HAUL_OUT_TO_VENT in formation, keep low-flux (< 50%) wingmen returning covering fire!
@@ -880,6 +883,85 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     }
 
     // =========================================================================
+    // C2-INV-57. Use the existing sidetrack slot, not a new CAMP_LOCATION maneuver.
+    // Assist one axis only. Never suppress a conflicting native command, including braking.
+    private static void assistCombatStation(CombatEngineAPI engine, ShipAPI ship, DivisionState div,
+            BattleGroupState group, ShipwideAIFlags flags) {
+        ShipAPI target = div.designatedFocusShip;
+        if (target == null || flags == null || group == null || div.members.size() < 2
+                || (div.currentIntent != DivisionIntentType.FORM_LINE_AND_FIX && div.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE)
+                || !(flags.getCustom(AIFlags.MOVEMENT_DEST_WHILE_SIDETRACKED) instanceof Vector2f slot)
+                || flags.getCustom(AIFlags.MANEUVER_TARGET) != target || div.hasRearBlinkOrFlankInfiltration
+                || ship.isFighter() || ship.isFrigate() || ship.isPhased() || ship.isRetreating()
+                || ship.getHullLevel() < 0.65f || DivisionState.isShipUnable(ship) || isIsolatedCaptainRescueActive(ship)
+                || (ship.getSystem() != null && (ship.getSystem().isActive() || ship.getSystem().isChargeup()))
+                || target.getOwner() != 1 - div.side || target.isFighter() || DivisionState.isShipUnable(target)) return;
+        Vector2f p = ship.getLocation(), v = ship.getVelocity(), q = target.getLocation();
+        if (p == null || v == null || q == null) return;
+        float fx = CombatPhysicsProfile.fastCosDeg(ship.getFacing()), fy = CombatPhysicsProfile.fastSinDeg(ship.getFacing());
+        float dx = slot.x - p.x, dy = slot.y - p.y;
+        float port = dy*fx - dx*fy, aft = -dx*fx - dy*fy;
+        boolean reverse = aft > Math.abs(port);
+        float error = reverse ? aft : Math.abs(port);
+        float slack = Math.max(45f, div.stationSpacing * 0.16f);
+        if (error <= slack) return;
+        float ux = reverse ? -fx : (port > 0f ? -fy : fy);
+        float uy = reverse ? -fy : (port > 0f ? fx : -fx);
+        float speed = v.x*ux + v.y*uy;
+        float cap = ship.getMaxSpeedWithoutBoost() * (reverse ? 0.25f : 0.35f);
+        if (speed >= cap || speed < -0.5f*cap || speed*speed >= Math.max(1f, ship.getDeceleration())*(error-slack)) return;
+        // A broadside hull's strafe may actually be a charge at the focus.
+        float tx = q.x-p.x, ty = q.y-p.y;
+        if (tx*ux + ty*uy > 0.12f * (float)Math.sqrt(tx*tx+ty*ty)) return;
+        float now = engine.getTotalElapsedTime(false);
+        if (!DivisionShipFlagDispatcher.canDressGunLine(engine, ship, flags, target, div, group, now)
+                || !CombatPhysicsProfile.evaluateLiveDirectFireThreat(engine, ship, target, CAPTAIN_THREAT_SCRATCH)) return;
+        float step = Math.min(error, Math.max(75f, cap*2f));
+        float sx = ux*step, sy = uy*step;
+        if (!clearStationPath(engine, ship, div, sx, sy)
+                || !DivisionShipFlagDispatcher.hasGunLane(ship, target, engine.getShips(), sx, sy)) return;
+        ShipCommand cmd = reverse ? ShipCommand.ACCELERATE_BACKWARDS
+                : (port > 0f ? ShipCommand.STRAFE_LEFT : ShipCommand.STRAFE_RIGHT);
+        ship.giveCommand(cmd, null, 0);
+        int index = div.activeEngagementZoneIndex;
+        if (index >= 0 && index < group.activeEngagementZoneCount) {
+            div.stationAssistAt = now;
+            div.stationAssistZoneId = group.engagementZones[index].persistentId;
+            div.stationAssistOrderVersion = div.otcOrder.version;
+            div.stationAssistIntent = div.currentIntent;
+            div.stationAssistContact = target;
+        }
+    }
+
+    // Sweep the short correction against moving traffic and wrecks, not just the endpoint.
+    private static boolean clearStationPath(CombatEngineAPI engine, ShipAPI ship, DivisionState div, float sx, float sy) {
+        Vector2f p = ship.getLocation(), v = ship.getVelocity();
+        float radius = CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(ship);
+        if (Math.abs(p.x+sx) + radius > engine.getMapWidth()*0.5f
+                || Math.abs(p.y+sy) + radius > engine.getMapHeight()*0.5f) return false;
+        boolean supported = false;
+        for (int i = 0; i < div.members.size(); i++) {
+            ShipAPI other = div.members.get(i);
+            if (other != ship && !DivisionState.isShipUnable(other) && !other.isPhased()
+                    && !div.detachedStragglerIds.contains(other.getId())) { supported = true; break; }
+        }
+        if (!supported) return false;
+        int n = CombatPhysicsProfile.snapshotActiveWarships(engine);
+        for (int i = 0; i < n; i++) {
+            ShipAPI other = CombatPhysicsProfile.getSnapshotWarship(i);
+            if (other == ship || other.isPhased() || other.isExpired()) continue;
+            if (other.getOwner() != div.side && !other.isHulk() && !OtcAI.isShipVisibleToSide(engine, div.side, other)) continue;
+            Vector2f b = other.getLocation(), w = other.getVelocity();
+            float dx = b.x-p.x, dy = b.y-p.y;
+            float rx = sx + v.x - (w == null ? 0f : w.x), ry = sy + v.y - (w == null ? 0f : w.y);
+            float u = Math.min(1f, Math.max(0f, (dx*rx + dy*ry)/Math.max(1f, rx*rx + ry*ry)));
+            dx -= u*rx; dy -= u*ry;
+            float gap = radius + CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(other) + 25f;
+            if (dx*dx + dy*dy < gap*gap) return false;
+        }
+        return true;
+    }
+
     // C2-INV-51: once a line releases CAMP_LOCATION, a move-facing flag alone no longer
     // presents a broadside. Assist rotation only, and release as soon as the battery bears.
     private static void assistBroadsideContact(CombatEngineAPI engine, ShipAPI ship, DivisionState div,
