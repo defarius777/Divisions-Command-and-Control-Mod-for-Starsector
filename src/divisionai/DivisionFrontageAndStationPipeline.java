@@ -232,10 +232,22 @@ final class DivisionFrontageAndStationPipeline {
             if (!fullAssault) {
                 applyOpeningBattlelineDepthPacing(engine, div, myGroup, enemy, enemyTrackable, now);
             }
-            enforceWholeDivisionZoneCommitment(engine, div, myGroup, enemy, enemyTrackable, fullAssault, now);
+            // A live delay station sets the withdrawal depth. Keep lateral clearance,
+            // but never close back into the gun envelope to satisfy frontage goals.
+            boolean delaying = !fullAssault && div.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                    && div.otcOrder.type == OtcOrderType.TACTICAL_RETREAT && div.otcOrder.hasStation
+                    && div.otcOrder.isActive(now) && !div.isUnderAnyPlayerCommandOrder();
+            if (!delaying) enforceWholeDivisionZoneCommitment(engine, div, myGroup, enemy, enemyTrackable, fullAssault, now);
             applyOtcAuthoritySpatialPrimitives(engine, div, myGroup, enemyGroup, enemy, enemyTrackable, fullAssault, now);
             negotiatePeerFiringLanesAndUnmaskLof(engine, div, myGroup, enemy, enemyTrackable, fullAssault, now);
             applyInterDivisionStationDeconfliction(engine, div, myGroup, enemy, enemyTrackable, fullAssault, now);
+            if (delaying) {
+                Vector2f ordered = div.otcOrder.station;
+                float dx = ordered.x - div.centroid.x, dy = ordered.y - div.centroid.y;
+                float lenSq = dx * dx + dy * dy;
+                float lost = (ordered.x - div.stationPoint.x) * dx + (ordered.y - div.stationPoint.y) * dy;
+                if (lenSq > 1f && lost > 0f) div.stationPoint.translate(dx * lost / lenSq, dy * lost / lenSq);
+            }
         }
 
         if (DivisionCommanderAI.isCarrierStandoffPosture(div, now)
@@ -262,6 +274,10 @@ final class DivisionFrontageAndStationPipeline {
             }
         }
 
+        div.openingPaceShip = div.openingPaceContact = null;
+        if (!fullAssault && !activeSetpieceStation && enemyTrackable) {
+            OpeningDiscipline.project(engine, div, myGroup, now);
+        }
         DivisionPlayerOrderBridge.applyPlayerAvoidKeepOutOffset(engine, div, myGroup);
         DivisionFormationNavigator.updateDivisionOutOfContactRoute(engine, div, myGroup, enemyGroup);
     }

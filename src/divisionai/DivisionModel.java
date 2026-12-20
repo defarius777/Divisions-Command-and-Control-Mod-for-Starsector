@@ -537,6 +537,12 @@ public class DivisionModel {
         // C2-INV-43: preserve physical reach for contact detection. Not every reachable
         // formation can deliver its fire at this front; subtract only from inbound TSF.
         float deferredFriendly, deferredHostile;
+        // C2-INV-53: additional closing surface forces, never part of immediate or 15s relief.
+        float lateFriendly, lateHostile;
+        DivisionState closingLine;
+        public float outlookFriendly() { return projectedFriendlyTsf() + lateFriendly; }
+        public float outlookHostile() { return projectedHostileTsf() + lateHostile; }
+        public float getHorizon30sForceRatio() { return outlookFriendly() / Math.max(4f, outlookHostile()); }
 
         public float deliverableFriendly() { return Math.max(0f, inboundFriendlyTsf15s - deferredFriendly); }
         public float deliverableHostile() { return Math.max(0f, inboundHostileTsf15s - deferredHostile); }
@@ -579,6 +585,8 @@ public class DivisionModel {
             engagedHostileTsfNow = 0f;
             inboundHostileTsf15s = 0f;
             deferredFriendly = deferredHostile = 0f;
+            lateFriendly = lateHostile = 0f;
+            closingLine = null;
             mainBodyArrivalEtaSec = -1f;
             inboundMainBodyDivision = null;
             primaryArrivalEtaSec = -1f;
@@ -1099,6 +1107,10 @@ public class DivisionModel {
                 PermanentDivisionManager.DivisionEngineTelegraph.FLANK;
         public final Set<String> directOrderShipIds = new HashSet<>();
         public boolean inIndividualCombatMovementMode = false;
+        // Local, refreshed by the division commander. No persistent cap or OTC order.
+        ShipAPI openingPaceShip;
+        ShipAPI openingPaceContact;
+        float openingPaceUntil;
         public float openingPhaseDurationSeconds = 45f;
         public PermanentDivisionManager.DivisionMissionType openingMission =
                 PermanentDivisionManager.DivisionMissionType.SCOUTING;

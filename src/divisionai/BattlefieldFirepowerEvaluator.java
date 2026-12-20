@@ -4848,7 +4848,9 @@ public class BattlefieldFirepowerEvaluator {
             div.assignedReliefSlotByShipId.clear();
         }
 
-        // Sample the enemy firepower field along the retreat axis (-fwd) to find the exact Relief-Rank Safe Zone depth
+        // Sample from the same front as the helm. No sample guarantees that venting is safe.
+        DivisionFormationNavigator.computeReliefOrigin(div, alive, div.safeZonePoint);
+        float originX = div.safeZonePoint.x, originY = div.safeZonePoint.y;
         float retreatDirX = -div.formationHeadingX;
         float retreatDirY = -div.formationHeadingY;
         if (Math.abs(retreatDirX) < 0.01f && Math.abs(retreatDirY) < 0.01f) {
@@ -4857,12 +4859,12 @@ public class BattlefieldFirepowerEvaluator {
         }
         float wScaleRelief = CombatPhysicsProfile.getWeaponRangeScale(engine);
         float chosenDepth = 520f * wScaleRelief;
-        if (!nearbyEnemies.isEmpty() && div.centroid != null) {
+        if (!nearbyEnemies.isEmpty()) {
             float[] sampleDepths = {480f * wScaleRelief, 620f * wScaleRelief, 780f * wScaleRelief, 960f * wScaleRelief};
             for (int dIdx = 0; dIdx < sampleDepths.length; dIdx++) {
                 float candDepth = sampleDepths[dIdx];
-                float sx = div.centroid.x + retreatDirX * candDepth;
-                float sy = div.centroid.y + retreatDirY * candDepth;
+                float sx = originX + retreatDirX * candDepth;
+                float sy = originY + retreatDirY * candDepth;
                 float enemyFireAtSample = 0f;
                 for (int j = 0; j < nearbyEnemies.size(); j++) {
                     ShipAPI e = nearbyEnemies.get(j);
@@ -4881,11 +4883,7 @@ public class BattlefieldFirepowerEvaluator {
             }
         }
         div.reliefRankDepth = chosenDepth;
-        if (div.centroid != null) {
-            div.safeZonePoint.set(
-                    div.centroid.x + retreatDirX * chosenDepth,
-                    div.centroid.y + retreatDirY * chosenDepth);
-        }
+        div.safeZonePoint.set(originX + retreatDirX * chosenDepth, originY + retreatDirY * chosenDepth);
 
         // Cantabrian Circle (offensive / defensive) on circular formations:
         // Offensive when locally overmatching (orbit & fire), defensive when venting / absorbing heavy fire

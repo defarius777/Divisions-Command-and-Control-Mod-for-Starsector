@@ -107,9 +107,19 @@ public class DivisionAITestSuite {
         testSupportingLineContinuity();
         testForecastDelivery();
         testForecastFrontMotion();
+        testScreenOutlook();
         testOneInboundFront();
         testClashArrivalCards();
         testProactiveClashRelief();
+        testOpeningDiscipline();
+        testGunlineSupport();
+        testDefensiveReliefStations();
+        testCoveredEntry();
+        testFiringLaneHandoff();
+        testBroadsideContact();
+        testLightMissileDefense();
+        testPdOpportunity();
+        testLightSalvo();
         testConvergenceFormationHandoff();
         testGranularTsfcKillWindowAndSystemCoordination();
         testDivisionTuningRegistryAndHarnessOnlyWrites();
@@ -5649,7 +5659,7 @@ public class DivisionAITestSuite {
         java.lang.reflect.Method helm = divisionai.ShipCaptainAI.class.getDeclaredMethod(
                 "applyFormationStrafeAndBearingConn", com.fs.starfarer.api.combat.CombatEngineAPI.class,
                 com.fs.starfarer.api.combat.ShipAPI.class, DivisionState.class,
-                com.fs.starfarer.api.combat.ShipwideAIFlags.class);
+                com.fs.starfarer.api.combat.ShipwideAIFlags.class, boolean.class);
         helm.setAccessible(true);
         List<String> errors = new ArrayList<>();
         for (int side = 0; side <= 1; side++) {
@@ -5707,7 +5717,7 @@ public class DivisionAITestSuite {
                     own.aiFlags.setFlag(AIFlags.MANEUVER_TARGET, 1f, mode.equals("friendly") ? own.proxy : contact.proxy);
                 }
                 Object targetBefore = own.aiFlags.getCustom(AIFlags.MANEUVER_TARGET);
-                boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false);
                 boolean expected = switch (mode) {
                     case "directed", "shipTarget", "stale", "solo", "noLock" -> false;
                     default -> true;
@@ -5742,7 +5752,7 @@ public class DivisionAITestSuite {
                 own.givenCommands.clear();
                 own.blockedCommands.clear();
                 own.aiFlags.setFlag(AIFlags.MANEUVER_TARGET, 1f, contact.proxy);
-                boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false);
                 boolean turns = own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.TURN_LEFT)
                         || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.TURN_RIGHT);
                 boolean lateral = own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT)
@@ -5761,23 +5771,23 @@ public class DivisionAITestSuite {
             div.hasFleetFormationOffset = true;
             div.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
             arena.elapsedTime += 5f;
-            if (!(Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags)) errors.add(side+":setup");
+            if (!(Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false)) errors.add(side+":setup");
             arena.elapsedTime += 0.02f;
             arena.fullAssaultSide0 = arena.fullAssaultSide1 = true;
-            if ((Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags)) errors.add(side+":assault");
+            if ((Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false)) errors.add(side+":assault");
             arena.fullAssaultSide0 = arena.fullAssaultSide1 = false;
             for (int hz : new int[]{20, 60}) {
                 // A two-second separation should have the same midpoint and end at either rate.
                 peer.centroid.x = 900f;
                 float first = arena.elapsedTime + 5f;
                 arena.elapsedTime = first;
-                helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false);
                 peer.centroid.x = 6200f;
                 for (int frame = 1; frame <= hz*2; frame++) {
                     arena.elapsedTime = first + frame / (float)hz;
                     own.givenCommands.clear();
                     own.blockedCommands.clear();
-                    boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags);
+                    boolean steered = (Boolean) helm.invoke(null, arena.engineProxy, own.proxy, div, own.aiFlags, false);
                     if (frame == hz && (!steered || own.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE))) {
                         errors.add(side+":midpoint@"+hz);
                     }
@@ -5823,6 +5833,102 @@ public class DivisionAITestSuite {
             check(i == 1 ? reachable == 2 && credited == 1 : reachable == 2 && credited == 0 && us.activeEngagementZoneCount == 3,
                     "One free contact cannot reinforce two fights; tied contacts stay local (lines=" + (i+1) + ")",
                     "zones=" + us.activeEngagementZoneCount + ", in reach=" + reachable + ", credited=" + credited);
+        }
+    }
+
+    private static void testScreenOutlook() {
+        for (int side = 0; side < 2; side++) {
+            float dir = side == 0 ? 1f : -1f;
+            var cmd = new CommanderProfile(null, "steady");
+            var us = new BattleGroupState(side, cmd);
+            var them = new BattleGroupState(1-side, cmd);
+            var a = new SimArena("Screen", "outlook", side == 0 ? us : them, side == 0 ? them : us);
+            a.enableFogOfWar();
+            a.elapsedTime = 120f;
+            var screen = new DivisionState("screen", side, 1, DivisionArchetype.FRIGATE_DIVISION, "Screen", cmd);
+            var line = new DivisionState("line", side, 2, DivisionArchetype.CRUISER_DIVISION, "Line", cmd);
+            var picket = new DivisionState("foe", 1-side, 1, DivisionArchetype.FRIGATE_DIVISION, "Picket", cmd);
+            var wave = new DivisionState("wave", 1-side, 2, DivisionArchetype.BATTLESHIP_DIVISION, "Wave", cmd);
+            us.divisions.add(screen); us.divisions.add(line);
+            them.divisions.add(picket); them.divisions.add(wave);
+            a.addShip(screen, "screen", "Screen", "wolf", HullSize.FRIGATE, 0, 0, 150, 700, 0, 0);
+            var guard = a.addShip(line, "guard", "Guard", "eagle", HullSize.CRUISER, 0, -2400*dir, 80, 900, 0, 0);
+            a.addShip(picket, "foe", "Picket", "wolf", HullSize.FRIGATE, 0, 650*dir, 150, 700, 0, 0);
+            for (int k = 0; k < 4; k++) {
+                var ship = a.addShip(wave, "wave"+k, "Wave", "onslaught", HullSize.CAPITAL_SHIP,
+                        (k-1.5f)*120, 2500*dir, 55, 1050, 0, 0);
+                ship.velocity.set(0,-55*dir);
+            }
+            guard.velocity.set(0,80*dir);
+            divisionai.OtcAI.updateTelemetry(a.engineProxy, us);
+            divisionai.OtcAI.updateTelemetry(a.engineProxy, them);
+            screen.targetEnemyDivision = line.targetEnemyDivision = picket;
+            screen.tsfCombatPower = divisionai.OtcAI.getVisibleTsfPowerForSide(a.engineProxy,side,picket) * picket.combatThreatWeight;
+            line.avgEngageRange = line.standoffRange = 900f;
+            line.weightedTimeSpeed = 80f;
+            line.timeFreedomFactor = 1f;
+            line.effectiveEngagementLevel = 0f;
+            line.tsfCombatPower = screen.tsfCombatPower * 2f;
+            us.mainEffortDivision = line;
+            divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, us, them, 120f);
+            int idx = screen.activeEngagementZoneIndex;
+            var z = us.engagementZones[idx];
+            String card = TsfcWarroomRenderer.describeEngagementZoneOtcAction(z,idx,us,120f);
+            check(z.getImmediateForceRatio() == z.getHorizon15sForceRatio() && !z.vanguardOutgunnedTrap
+                            && card.startsWith("30s: Outgunned"), "Late wave warns before parity breaks/"+side,
+                    card+" now="+z.engagedFriendlyTsfNow+"/"+z.engagedHostileTsfNow+" wave="
+                    +divisionai.OtcAI.getVisibleTsfPowerForSide(a.engineProxy,side,wave)+" line="+z.primaryArrivalEtaSec);
+            us.currentPhase = divisionai.DivisionModel.BattlePhase.GENERAL_ENGAGEMENT;
+            screen.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+            divisionai.OtcBattlePlanner.planBattle(a.engineProxy, us, them, null, null, 120f);
+            DivisionCommanderAI.evaluateAndExecuteDivisions(a.engineProxy, us, them, 120f);
+            check(screen.otcOrder.type == divisionai.DivisionModel.OtcOrderType.TACTICAL_RETREAT
+                            && screen.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME
+                            && screen.stationPoint.y * dir < -100f && screen.stationPoint.y * dir >= -521f,
+                    "Screen gives ground toward closing line/"+side,
+                    screen.otcOrder.type+" / "+screen.currentIntent+" / "+screen.stationPoint);
+            float orderedY = screen.otcOrder.station.y;
+            screen.centroid.y -= 75f * dir;
+            a.elapsedTime = 121.5f;
+            divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, us, them, 121.5f);
+            divisionai.OtcBattlePlanner.planBattle(a.engineProxy, us, them, null, null, 121.5f);
+            DivisionCommanderAI.evaluateAndExecuteDivisions(a.engineProxy, us, them, 121.5f);
+            check(screen.otcOrder.type == divisionai.DivisionModel.OtcOrderType.TACTICAL_RETREAT
+                            && screen.otcOrder.station.y == orderedY && screen.stationPoint.y*dir <= orderedY*dir + 1f,
+                    "Replan retains the original fallback depth/"+side,
+                    screen.otcOrder.type+" / "+screen.otcOrder.station+" / "+screen.stationPoint);
+            for (var enemy : wave.members) enemy.getVelocity().set(0f, 55f * dir);
+            a.elapsedTime = 123f;
+            divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, us, them, 123f);
+            z = us.engagementZones[screen.activeEngagementZoneIndex];
+            divisionai.OtcBattlePlanner.planBattle(a.engineProxy, us, them, null, null, 123f);
+            check(z.outlookHostile() == z.projectedHostileTsf()
+                            && screen.otcOrder.type != divisionai.DivisionModel.OtcOrderType.TACTICAL_RETREAT,
+                    "Receding wave clears warning and delay/"+side, screen.otcOrder.type.toString());
+            for (var enemy : wave.members) enemy.getVelocity().set(0f, -55f * dir);
+            screen.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+            line.targetEnemyDivision = picket;
+            line.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+            screen.centroid.set(0,0);
+            us.reserveDivision = line;
+            us.reserveCommitted = false;
+            divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, us, them, 124f);
+            z = us.engagementZones[screen.activeEngagementZoneIndex];
+            check(z.outlookFriendly() == z.projectedFriendlyTsf() && z.outlookHostile() > z.projectedHostileTsf(),
+                    "Held line never supplies late support/"+side, z.outlookFriendly()+"/"+z.outlookHostile());
+            us.reserveDivision = null;
+            for (var auth : divisionai.PermanentDivisionManager.OtcAuthority.values()) {
+                us.authority = auth;
+                screen.otcOrder.clear(); line.otcOrder.clear();
+                divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, us, them, 125f);
+                z = us.engagementZones[screen.activeEngagementZoneIndex];
+                divisionai.OtcBattlePlanner.planBattle(a.engineProxy, us, them, null, null, 125f);
+                check(z.outlookFriendly() > z.projectedFriendlyTsf() && z.getHorizon30sForceRatio() < 0.75f
+                                && (screen.otcOrder.type == divisionai.DivisionModel.OtcOrderType.TACTICAL_RETREAT) == auth.isBinding(),
+                        "Screen authority/"+side+"/"+auth, screen.otcOrder.type.toString());
+            }
+            z.reset();
+            check(z.outlookFriendly() == 0f && z.outlookHostile() == 0f, "Clear late forces on slot reuse/"+side, "reset");
         }
     }
 
@@ -6196,6 +6302,579 @@ public class DivisionAITestSuite {
             zone.reset();
             check(zone.primaryArrivalDivision == null && zone.primaryArrivalEtaSec < 0f,
                     "Reused zone forgets the previous arrival", zone.zoneTitle);
+        }
+    }
+
+    private static com.fs.starfarer.api.combat.MissileAPI incomingTrack(int owner, float x, float y,
+            float vx, float vy, float damage, boolean guided) {
+        var api = com.fs.starfarer.api.combat.MissileAPI.class;
+        Vector2f p = new Vector2f(x,y), v = new Vector2f(vx,vy);
+        return (com.fs.starfarer.api.combat.MissileAPI) Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
+                (self, method, args) -> switch (method.getName()) {
+                    case "getOwner" -> owner;
+                    case "getLocation" -> p;
+                    case "getVelocity" -> v;
+                    case "getDamageAmount" -> damage;
+                    case "isGuided" -> guided;
+                    case "isArmed" -> true;
+                    case "isExpired", "isFlare", "isFizzling" -> false;
+                    case "getCollisionRadius" -> 5f;
+                    default -> null;
+                });
+    }
+
+    private static void testLightMissileDefense() {
+        for (int side = 0; side < 2; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Light forces", "Incoming tracks", blue, red);
+            var line = new DivisionState("lf", side, 1, DivisionArchetype.DESTROYER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            (side == 0 ? blue : red).divisions.add(line);
+            float dir = side == 0 ? 1f : -1f;
+            var lead = arena.addShip(line, "evade", "Lead", "hammerhead", HullSize.DESTROYER, 0, 0, 90, 900, 0, 0);
+            lead.detailedCombatModel = true;
+            lead.facing = 90f * dir;
+            lead.collisionRadius = 70f;
+            line.flagship = lead.proxy;
+            line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(null, blue, null, red);
+            for (String mode : List.of("starboard", "port", "split", "friendly", "departing", "direct", "swarm", "formation", "closing")) {
+                arena.elapsedTime += .5f;
+                arena.missiles.clear(); lead.blockedCommands.clear(); lead.givenCommands.clear();
+                line.directOrderShipIds.clear();
+                if (mode.equals("direct")) line.directOrderShipIds.add(lead.id);
+                if (mode.equals("formation") || mode.equals("closing")) {
+                    boolean closing = mode.equals("closing");
+                    lead.velocity.set(0, closing ? 60*dir : 0);
+                    lead.aiFlags.setFlag(AIFlags.CAMP_LOCATION, 1f, new Vector2f(400*dir, (closing ? 600 : -300)*dir));
+                    lead.aiFlags.setFlag(AIFlags.FACING_OVERRIDE_FOR_MOVE_AND_ESCORT_MANEUVERS, 1f, 90f*dir);
+                }
+                if (mode.equals("swarm")) {
+                    // One early seeker approaches from abeam, the rest close over the bow.
+                    arena.missiles.add(incomingTrack(1-side, 310*dir, 0, -500*dir, 0, 750, true));
+                    for (int i=0; i<5; i++) arena.missiles.add(incomingTrack(1-side, -30*dir, 650*dir, 0, -500*dir, 750, true));
+                    float[] summary = new float[6];
+                    check(divisionai.CombatPhysicsProfile.evaluateInboundMissileSalvo(arena.engineProxy, lead.proxy, 2.75f, summary)
+                            && summary[3]*dir > .95f && summary[5] < 0, "Guided swarm bearing/" + side, java.util.Arrays.toString(summary));
+                    continue;
+                }
+                arena.missiles.add(incomingTrack(mode.equals("friendly") ? side : 1-side,
+                        (mode.equals("port") ? -35 : 35)*dir, 640*dir, 0, (mode.equals("departing") ? 500 : -500)*dir, 4000, false));
+                if (mode.equals("split")) for (int i=0; i<2; i++)
+                    arena.missiles.add(incomingTrack(1-side, -45*dir, 700*dir, 0, -500*dir, 750, true));
+                divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, lead.proxy, line, side == 0 ? red : blue);
+                boolean left = lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT);
+                boolean right = lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_RIGHT);
+                boolean clear = !lead.blockedCommands.contains(left ? com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT
+                        : com.fs.starfarer.api.combat.ShipCommand.STRAFE_RIGHT);
+                check(switch (mode) {
+                    case "formation" -> left && !right && clear && lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.ACCELERATE_BACKWARDS);
+                    case "closing" -> left && !right && clear
+                            && lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE)
+                            && !lead.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.DECELERATE);
+                    case "starboard", "split" -> left && !right && clear;
+                    case "port" -> right && !left && clear;
+                    default -> !right && !left;
+                }, "Light-force dodge " + side + "/" + mode, lead.givenCommands.toString());
+            }
+        }
+    }
+
+    private static void testPdOpportunity() {
+        for (int side = 0; side <= 1; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Point defense", "Cover a neighbor", blue, red);
+            var line = new DivisionState("screen", side, 1, DivisionArchetype.FRIGATE_DIVISION,
+                    "Escort", new CommanderProfile(null, "steady"));
+            (side == 0 ? blue : red).divisions.add(line);
+            float dir = side == 0 ? 1f : -1f;
+            var lead = arena.addShip(line, "bow", "Lead", "wolf", HullSize.FRIGATE, 0, 0, 100, 900, 0, 0);
+            var mate = arena.addShip(line, "pd", "Mate", "wolf", HullSize.FRIGATE, -260*dir, 0, 100, 900, 0, 0);
+            lead.detailedCombatModel = mate.detailedCombatModel = true;
+            lead.facing = 90*dir; line.flagship = lead.proxy;
+            lead.collisionRadius = mate.collisionRadius = 50;
+            mate.weapons.clear(); mate.addDirectionalWeapon(520, 70, -45, true, false);
+            var mount = mate.weaponMounts.get(mate.weaponMounts.size()-1);
+            line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(null, blue, null, red);
+            for (String mode : List.of("covered", "blind", "slow", "spent", "reload", "transit", "too slow", "heavy", "unshielded", "cluster", "no PD")) {
+                arena.elapsedTime += 1f;
+                mate.facing = (mode.equals("blind") ? -90 : 90)*dir;
+                mount.turretAngle = (mode.equals("slow") ? 75 : 45) + (side == 1 ? 180 : 0);
+                mount.turretRate = mode.equals("slow") ? 1 : 240;
+                mount.shotSpeed = mode.equals("too slow") ? 60 : 1800;
+                mount.disabled = mode.equals("spent"); mount.cooldownRemaining = mode.equals("reload") ? 2 : 0;
+                mate.entryDrive = mode.equals("transit");
+                lead.shieldTypeOverride = mode.equals("unshielded") ? com.fs.starfarer.api.combat.ShieldAPI.ShieldType.NONE : null;
+                if (mode.equals("no PD")) mate.weapons.clear();
+                arena.missiles.clear(); lead.givenCommands.clear(); lead.blockedCommands.clear();
+                if (mode.equals("cluster")) {
+                    arena.missiles.add(incomingTrack(1-side, 20*dir, 720*dir, 0, -500*dir, 400, true));
+                    arena.missiles.add(incomingTrack(1-side, 25*dir, 725*dir, 0, -500*dir, 400, true));
+                } else {
+                    arena.missiles.add(incomingTrack(1-side, 20*dir, 720*dir, 0, -500*dir, mode.equals("heavy") ? 4000 : 750, true));
+                }
+                divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, lead.proxy, line, side == 0 ? red : blue);
+                boolean dodge = lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT);
+                boolean right = lead.givenCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_RIGHT);
+                check(!right && dodge != mode.equals("covered") && !lead.blockedCommands.contains(com.fs.starfarer.api.combat.ShipCommand.STRAFE_LEFT),
+                        "Local evasion vs PD opportunity " + mode + "/" + side, lead.givenCommands.toString());
+            }
+        }
+    }
+
+    private static void testLightSalvo() {
+        for (int side = 0; side <= 1; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Salvo", "Ready pair", blue, red);
+            var g = side == 0 ? blue : red;
+            var line = new DivisionState("rack", side, 1, DivisionArchetype.DESTROYER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            var foe = new DivisionState("pair", 1-side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Opposite", new CommanderProfile(null, "steady"));
+            g.divisions.add(line); (side == 0 ? red : blue).divisions.add(foe);
+            float dir = side == 0 ? 1f : -1f;
+            var lead = arena.addShip(line, "lead", "Lead", "hammerhead", HullSize.DESTROYER, -120, 0, 90, 1100, 0, 0);
+            var wing = arena.addShip(line, "wing", "Wing", "hammerhead", HullSize.DESTROYER, 120, 0, 90, 1100, 0, 0);
+            var near = arena.addShip(foe, "near", "Near", "eagle", HullSize.CRUISER, 550, 620*dir, 90, 900, 0, 0);
+            var shared = arena.addShip(foe, "both", "Both", "eagle", HullSize.CRUISER, 0, 850*dir, 90, 900, 0, 0);
+            for (var m : List.of(lead, wing)) {
+                m.detailedCombatModel = true; m.facing = 90*dir; m.collisionRadius = 60;
+                m.weapons.clear(); m.addDirectionalWeapon(1100, 180, 0, false, false);
+                m.addDirectionalWeapon(1200, 28, 0, false, true);
+                m.weaponMounts.get(m.weaponMounts.size()-1).shotSpeed = 700;
+            }
+            var rack = wing.weaponMounts.get(wing.weaponMounts.size()-1);
+            lead.addDirectionalWeapon(1200, 28, 0, false, true);
+            var second = lead.weaponMounts.get(lead.weaponMounts.size()-1);
+            second.shotSpeed = 250;
+            line.flagship = lead.proxy; line.targetEnemyDivision = foe; line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            for (String mode : List.of("ready", "cooldown", "late", "disabled", "withdrawal", "direct", "expired", "second rack", "one hull")) {
+                arena.elapsedTime = mode.equals("expired") ? 80f : 2f;
+                line.designatedFocusShip = null; line.focusTargetLockedSince = -100f;
+                rack.cooldownRemaining = mode.equals("cooldown") ? 1f : 0f;
+                rack.shotSpeed = (mode.equals("late") || mode.equals("second rack")) ? 250 : 700;
+                second.disabled = !mode.equals("second rack") && !mode.equals("one hull");
+                second.shotSpeed = mode.equals("one hull") ? 700 : 250;
+                rack.disabled = mode.equals("disabled") || mode.equals("one hull");
+                line.underDirectEnemyOrder = mode.equals("direct"); line.directTargetEnemyShip = line.underDirectEnemyOrder ? near.proxy : null;
+                line.currentIntent = mode.equals("withdrawal") ? DivisionIntentType.BREAK_OFF_AND_RETIRE : DivisionIntentType.FORM_LINE_AND_FIX;
+                DivisionCommanderAI.updateDivisionConcentratedFocusTarget(arena.engineProxy, line, g, arena.elapsedTime);
+                check(line.designatedFocusShip == ((mode.equals("ready") || mode.equals("second rack")) ? shared.proxy : near.proxy)
+                        && lead.givenCommands.isEmpty() && wing.givenCommands.isEmpty(),
+                        "Ready salvo " + side + "/" + mode, "shared=" + (line.designatedFocusShip == shared.proxy));
+            }
+        }
+    }
+
+    private static void testBroadsideContact() {
+        for (int side = 0; side < 2; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Handoff", "Broadside battery", blue, red);
+            var g = side == 0 ? blue : red;
+            var enemy = side == 0 ? red : blue;
+            float sign = side == 0 ? 1f : -1f;
+            var line = new DivisionState("bc", side, 1, DivisionArchetype.BATTLECRUISER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            var foe = new DivisionState("opp", 1-side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Contact", new CommanderProfile(null, "steady"));
+            g.divisions.add(line); enemy.divisions.add(foe);
+            var own = arena.addShip(line, "flankgun", "Broadside", "conquest", HullSize.CAPITAL_SHIP, 0, 0, 70, 1200, 0, 0);
+            var target = arena.addShip(foe, "beamtarget", "Contact", "eagle", HullSize.CRUISER, 0, 1100*sign, 90, 900, 0, 0);
+            own.detailedCombatModel = true;
+            own.weapons.clear();
+            own.addDirectionalWeapon(1200, 90, 90*sign, false, false);
+            var battery = own.weaponMounts.get(own.weaponMounts.size()-1);
+            own.addDirectionalWeapon(1200, 5, 0, false, true);
+            var launcher = own.weaponMounts.get(own.weaponMounts.size()-1);
+            own.shipTarget = target.proxy;
+            line.flagship = own.proxy; line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            line.designatedFocusShip = target.proxy; line.targetEnemyDivision = foe; line.avgEngageRange = 1200f;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(null, blue, null, red);
+            for (String mode : List.of("turn", "aligned", "withdraw", "shield", "direct", "disabled", "distant", "bow salvo", "reload")) {
+                arena.elapsedTime += 1f;
+                own.givenCommands.clear(); own.blockedCommands.clear();
+                own.aiFlags.unsetFlag(AIFlags.BACK_OFF);
+                own.aiFlags.setFlag(AIFlags.MANEUVER_TARGET, 1f, target.proxy);
+                own.facing = mode.equals("aligned") ? 0f : sign * 90f;
+                own.shieldTypeOverride = mode.equals("shield") ? com.fs.starfarer.api.combat.ShieldAPI.ShieldType.FRONT
+                        : com.fs.starfarer.api.combat.ShieldAPI.ShieldType.OMNI;
+                own.shieldArc = 110f;
+                battery.disabled = mode.equals("disabled");
+                launcher.disabled = !mode.equals("bow salvo") && !mode.equals("reload");
+                launcher.cooldownRemaining = mode.equals("reload") ? 1.5f : 0f;
+                target.location.y = sign * (mode.equals("distant") ? 4000f : 1100f);
+                line.directOrderShipIds.clear();
+                if (mode.equals("direct")) line.directOrderShipIds.add(own.id);
+                if (mode.equals("withdraw")) own.aiFlags.setFlag(AIFlags.BACK_OFF, 1f);
+                divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(arena.engineProxy, own.proxy, line, enemy);
+                var turn = side == 0 ? com.fs.starfarer.api.combat.ShipCommand.TURN_RIGHT : com.fs.starfarer.api.combat.ShipCommand.TURN_LEFT;
+                var opposite = side == 0 ? com.fs.starfarer.api.combat.ShipCommand.TURN_LEFT : com.fs.starfarer.api.combat.ShipCommand.TURN_RIGHT;
+                check(((mode.equals("turn") || mode.equals("reload")) ? own.givenCommands.contains(turn) && own.blockedCommands.contains(opposite)
+                        : !own.givenCommands.contains(turn) && !own.givenCommands.contains(opposite)),
+                        "Broadside handoff " + mode + "/" + side, own.givenCommands.toString());
+            }
+        }
+    }
+
+    private static void testFiringLaneHandoff() throws Exception {
+        var dispatch = DivisionCommanderAI.class.getDeclaredMethod("applyIntentFlagsToShip",
+                com.fs.starfarer.api.combat.CombatEngineAPI.class, com.fs.starfarer.api.combat.ShipAPI.class,
+                int.class, com.fs.starfarer.api.combat.ShipwideAIFlags.class, Vector2f.class, boolean.class,
+                com.fs.starfarer.api.combat.ShipAPI.class, DivisionState.class, BattleGroupState.class,
+                BattleGroupState.class, float.class);
+        dispatch.setAccessible(true);
+        for (int side = 0; side < 2; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Passing", "Masked battery", blue, red);
+            var g = side == 0 ? blue : red;
+            var enemy = side == 0 ? red : blue;
+            float sign = side == 0 ? 1f : -1f;
+            var line = new DivisionState("pass", side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            var foe = new DivisionState("contact", 1-side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Opposite", new CommanderProfile(null, "steady"));
+            g.divisions.add(line); enemy.divisions.add(foe);
+            var fresh = arena.addShip(line, "fresh", "Fresh", "eagle", HullSize.CRUISER, 0, 0, 90, 1200, 0, 0);
+            var cover = arena.addShip(line, "cover", "Forward", "eagle", HullSize.CRUISER, 0, 340*sign, 90, 1200, 0, 0);
+            var target = arena.addShip(foe, "tgt", "Contact", "eagle", HullSize.CRUISER, 0, 1000*sign, 90, 900, 0, 0);
+            for (var m : List.of(fresh, cover, target)) {
+                m.detailedCombatModel = true;
+                m.collisionRadius = 85f;
+                m.weapons.clear();
+                m.addDirectionalWeapon(1200, 100, 0, false, false);
+                m.facing = 90f * sign;
+            }
+            line.flagship = fresh.proxy; foe.flagship = target.proxy;
+            line.targetEnemyDivision = foe;
+            line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            line.designatedFocusShip = target.proxy;
+            line.standoffRange = line.avgEngageRange = 1000f;
+            line.localForceRatio = 1f;
+            line.assignedSlotByShipId.put(fresh.id, 2);
+            line.shipRankStateByShipId.put(fresh.id, divisionai.DivisionModel.ShipRankState.FRONT_ENGAGEMENT);
+            for (String mode : List.of("masked", "relief", "clear", "direct", "backing", "venting", "out of reach")) {
+                var f = fresh.aiFlags;
+                f.unsetFlag(AIFlags.CAMP_LOCATION);
+                f.unsetFlag(AIFlags.BACK_OFF);
+                if (mode.equals("backing")) f.setFlag(AIFlags.BACK_OFF, 1f);
+                line.directOrderShipIds.clear();
+                if (mode.equals("direct")) line.directOrderShipIds.add(fresh.id);
+                cover.location.x = mode.equals("clear") ? 400f : 0f;
+                fresh.overloadTimer = mode.equals("venting") ? 2f : 0f;
+                target.location.y = sign * (mode.equals("out of reach") ? 1450f : 1000f);
+                line.inDoubleLineRelief = mode.equals("relief");
+                line.depthFormationMode = line.inDoubleLineRelief ? -1 : 0;
+                line.shipRankStateByShipId.put(cover.id, line.inDoubleLineRelief
+                        ? divisionai.DivisionModel.ShipRankState.RELIEF_SAFE : divisionai.DivisionModel.ShipRankState.FRONT_ENGAGEMENT);
+                arena.elapsedTime += 1f;
+                var slot = new Vector2f(65f * sign, 0);
+                dispatch.invoke(null, arena.engineProxy, fresh.proxy, 0, f, slot, false, target.proxy, line, g, enemy, arena.elapsedTime);
+                Object camp = f.getCustom(AIFlags.CAMP_LOCATION);
+                boolean shifted = camp instanceof Vector2f p && Math.abs(p.x) > 120f && Math.abs(p.y) < 1f;
+                check(shifted == (mode.equals("masked") || mode.equals("relief")) && slot.x == 65f * sign,
+                        "Firing lane " + mode + "/" + side, "goal=" + camp);
+            }
+        }
+    }
+
+    private static void testCoveredEntry() {
+        for (int side = 0; side < 2; side++) for (boolean burn : new boolean[]{true, false}) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Entry", "Side objective", blue, red);
+            var g = side == 0 ? blue : red;
+            float sign = side == 0 ? 1f : -1f;
+            g.deployInFleetFormation = true;
+            g.fleetWideFormation = PermanentDivisionManager.FleetWideFormation.GRAND_LINE_ABREAST;
+            var line = new DivisionState("entry", side, 1, DivisionArchetype.DESTROYER_DIVISION,
+                    "Screen", new CommanderProfile(null, "steady"));
+            g.divisions.add(line);
+            var lead = arena.addShip(line, "entry1", "Lead", "hammerhead", HullSize.DESTROYER, 0, -2000*sign, 90, 1000, 0, 0);
+            var mate = arena.addShip(line, "entry2", "Mate", "hammerhead", HullSize.DESTROYER, 350, -2000*sign, 90, 1000, 0, 0);
+            lead.entryDrive = mate.entryDrive = burn;
+            lead.collisionRadius = mate.collisionRadius = 55f;
+            for (var m : List.of(lead, mate)) {
+                m.detailedCombatModel = true;
+                m.addDirectionalWeapon(500f, 360f, 0f, true, false);
+            }
+            line.stationSpacing = 550f;
+            line.flagship = lead.proxy;
+            line.centroid.set(175, -2000*sign);
+            g.fleetCentroid.set(line.centroid);
+            var api = com.fs.starfarer.api.combat.BattleObjectiveAPI.class;
+            arena.objectives.add((com.fs.starfarer.api.combat.BattleObjectiveAPI) java.lang.reflect.Proxy.newProxyInstance(
+                    api.getClassLoader(), new Class<?>[]{api}, (p, m, args) -> switch (m.getName()) {
+                        case "getLocation" -> new Vector2f(4000f, 0f);
+                        case "getOwner" -> 100;
+                        case "getType" -> "comm_relay";
+                        case "hashCode" -> System.identityHashCode(p);
+                        case "equals" -> args[0] == p;
+                        default -> null;
+                    }));
+            boolean placed = divisionai.OtcAI.applyInitialFleetFormationDeployment(arena.engineProxy, g, null, 0f);
+            check(placed && (burn ? line.formationHeadingY*sign > 0.99f : line.formationHeadingX > 0.6f),
+                    "Entry axis only under boost " + side + "/" + burn, "heading=" + line.formationHeadingX + "," + line.formationHeadingY);
+            if (burn) {
+                float gap = Math.abs(lead.location.x - mate.location.x);
+                check(gap >= 240 && gap <= 440, "Entry uses overlapping PD without hull stacking " + side, "gap=" + gap);
+                mate.weaponMounts.get(mate.weaponMounts.size()-1).disabled = true;
+                line.initialDeploymentMarshalled = false;
+                divisionai.OtcAI.applyInitialFleetFormationDeployment(arena.engineProxy, g, null, 0f);
+                gap = Math.abs(lead.location.x - mate.location.x);
+                check(gap >= 549, "No mutual cover from disabled PD " + side, "gap=" + gap);
+            }
+        }
+    }
+
+    private static void testDefensiveReliefStations() {
+        for (int side = 0; side < 2; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Relief", "Front reference", blue, red);
+            var g = side == 0 ? blue : red;
+            var line = new DivisionState("line", side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            g.divisions.add(line);
+            float dir = side == 0 ? 1f : -1f;
+            var lead = arena.addShip(line, "held", "Holding", "eagle", HullSize.CRUISER, 0, 500*dir, 90, 1000, 0, 0);
+            var rear = arena.addShip(line, "aft", "Recovering", "eagle", HullSize.CRUISER, 0, -300*dir, 90, 1000, 0, 0);
+            line.flagship = lead.proxy;
+            line.activeFormation = PermanentDivisionManager.DivisionFormation.LINE_ABREAST;
+            line.currentIntent = DivisionIntentType.FORM_LINE_AND_FIX;
+            line.centroid.set(0, 100*dir);
+            line.stationPoint.set(0, 500*dir);
+            line.formationHeadingInitialized = true;
+            line.formationHeadingX = 0f;
+            line.formationHeadingY = dir;
+            rear.fluxLevel = 0.88f;
+            BattlefieldFirepowerEvaluator.updateDivisionFirepowerTelemetry(arena.engineProxy, line);
+            check(line.depthFormationMode == -1 && Math.abs(line.safeZonePoint.y - (500f-line.reliefRankDepth)*dir) < 1f,
+                    "Sample relief from holding rank " + side, "point=" + line.safeZonePoint + " depth=" + line.reliefRankDepth);
+            var alive = line.getAliveMembers();
+            float[] x = new float[2], y = new float[2];
+            for (float depth : new float[] {480f, 960f, 780f * 3.64f}) {
+                line.reliefRankDepth = depth;
+                Vector2f order = DivisionFormationNavigator.computeShipFormationSlot(
+                        arena.engineProxy, rear.proxy, 1, alive, line, g, depth);
+                int n = DivisionFormationNavigator.computeC2OverlayDivisionSlots(line, alive, x, y, 2);
+                float expected = (500f - depth) * dir;
+                check(Math.abs(order.y - expected) < 1f, "Use full relief depth " + depth + "/" + side, "helm=" + order);
+                check(n == 2 && Math.abs(y[1] - expected) < 1f && Math.abs(x[1] - order.x) < 1f,
+                        "Warroom agrees with rear station " + depth + "/" + side, "preview=" + y[1]);
+                if (depth >= 960f) {
+                    var band = new TsfcWarroomRenderer.DivisionEngagementBandGeometry();
+                    boolean valid = TsfcWarroomRenderer.computeDivisionEngagementBandEnvelope(arena.engineProxy, line, band);
+                    float projected = (expected - band.originY) * dir;
+                    check(valid && band.depthMode == -1 && band.rearBackS <= projected && band.rearBackS > projected - 300f,
+                            "Rear band follows planned depth " + depth + "/" + side, "back=" + band.rearBackS);
+                }
+            }
+        }
+    }
+
+    private static void testGunlineSupport() {
+        for (int side = 0; side <= 1; side++) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var arena = new SimArena("Gunline", "Mutual support", blue, red);
+            var g = side == 0 ? blue : red;
+            g.authority = OtcAuthority.FIRE_DISTRIBUTION_ONLY;
+            var line = new DivisionState("guns", side, 1, DivisionArchetype.BATTLESHIP_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            var foe = new DivisionState("foe", 1-side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Opposite", new CommanderProfile(null, "steady"));
+            g.divisions.add(line);
+            (side == 0 ? red : blue).divisions.add(foe);
+            float dir = side == 0 ? 1f : -1f;
+            var lead = arena.addShip(line, "g1", "Lead", "onslaught", HullSize.CAPITAL_SHIP, -220, 0, 60, 1000, 0, 0);
+            var wing = arena.addShip(line, "g2", "Wing", "onslaught", HullSize.CAPITAL_SHIP, 220, 0, 60, 1000, 0, 0);
+            var target = arena.addShip(foe, "f1", "Contact", "eagle", HullSize.CRUISER, 0, 850*dir, 80, 900, 0, 0);
+            target.collisionRadius = 60f;
+            for (var m : List.of(lead, wing)) {
+                m.detailedCombatModel = true;
+                m.weapons.clear();
+                m.addDirectionalWeapon(1000, 60, 0, false, false);
+                m.addDirectionalWeapon(1300, 360, 0, true, false);
+                m.addDirectionalWeapon(1300, 360, 0, false, true);
+                m.facing = 90f*dir;
+                m.collisionRadius = 100f;
+            }
+            line.targetEnemyDivision = foe;
+            line.underDirectEnemyOrder = true;
+            line.directTargetEnemyShip = target.proxy;
+            Runnable update = () -> {
+                arena.elapsedTime += 0.5f;
+                DivisionCommanderAI.updateDivisionConcentratedFocusTarget(arena.engineProxy, line, g, arena.elapsedTime);
+            };
+            update.run();
+            check(line.focusTargetBearingShips == 2, "Both gun arcs bear " + side, "count=" + line.focusTargetBearingShips);
+            wing.facing += 180;
+            update.run();
+            check(line.focusTargetBearingShips == 1 && line.designatedFocusShip == target.proxy,
+                    "Aft target: missiles and PD do not provide gun support " + side, "count=" + line.focusTargetBearingShips);
+            wing.facing = lead.facing;
+            wing.overloadTimer = 2;
+            update.run();
+            check(line.focusTargetBearingShips == 1, "No support while overloaded " + side, "count=" + line.focusTargetBearingShips);
+            wing.overloadTimer = 0;
+            wing.location.set(0,-280*dir);
+            update.run();
+            check(line.focusTargetBearingShips == 1, "Closing range is not firing range " + side, "count=" + line.focusTargetBearingShips);
+            lead.location.set(0,0);
+            wing.location.set(0,360*dir);
+            update.run();
+            check(line.focusTargetBearingShips == 1, "Forward hull masks rear gun " + side, "count=" + line.focusTargetBearingShips);
+            wing.location.set(210,360*dir);
+            update.run();
+            check(line.focusTargetBearingShips == 2 && line.designatedFocusShip == target.proxy,
+                    "Side step clears both guns without retasking " + side, "count=" + line.focusTargetBearingShips);
+            // Two equally exposed enemies: both slots cover the second, neither bears on the first.
+            lead.location.set(-180,0);
+            wing.location.set(180,0);
+            target.location.set(0,-800*dir);
+            var clear = arena.addShip(foe, "f2", "Clear", "eagle", HullSize.CRUISER, 0, 850*dir, 80, 900, 0, 0);
+            clear.collisionRadius = target.collisionRadius;
+            line.underDirectEnemyOrder = false;
+            line.directTargetEnemyShip = null;
+            line.designatedFocusShip = null;
+            line.focusTargetLockedSince = -100f;
+            update.run();
+            check(line.designatedFocusShip == clear.proxy && line.focusTargetBearingShips == 2,
+                    "Prefer shared firing lanes to nearer stern contact " + side, "count=" + line.focusTargetBearingShips);
+            line.underDirectEnemyOrder = true;
+            line.directTargetEnemyShip = target.proxy;
+            update.run();
+            check(line.designatedFocusShip == target.proxy && line.focusTargetBearingShips == 0,
+                    "Honor ordered target without inventing current coverage " + side, "count=" + line.focusTargetBearingShips);
+
+        }
+    }
+
+    private static void testOpeningDiscipline() {
+        for (int side = 0; side < 2; side++) for (OtcAuthority auth : OtcAuthority.values()) {
+            var blue = new BattleGroupState(0, new CommanderProfile(null, "steady"));
+            var red = new BattleGroupState(1, new CommanderProfile(null, "steady"));
+            var a = new SimArena("Opening support", "test", blue, red);
+            a.elapsedTime = 9f;
+            var g = side == 0 ? blue : red;
+            var other = side == 0 ? red : blue;
+            float dir = side == 0 ? 1f : -1f;
+            g.authority = auth;
+            g.useConvergence = side == 1;
+            var wing = new DivisionState("wing", side, 1, DivisionArchetype.STRIKE_CRUISER_DIVISION,
+                    "Wing", new CommanderProfile(null, "aggressive"));
+            var line = new DivisionState("line", side, 2, DivisionArchetype.CRUISER_DIVISION,
+                    "Line", new CommanderProfile(null, "steady"));
+            var foe = new DivisionState("contact", 1-side, 1, DivisionArchetype.CRUISER_DIVISION,
+                    "Contact", new CommanderProfile(null, "steady"));
+            g.divisions.add(wing); g.divisions.add(line); other.divisions.add(foe);
+            var tip = a.addShip(wing, "tip", "Lead", "falcon", HullSize.CRUISER, 0, 350*dir, 115, 1000, 0, 0);
+            var peer = a.addShip(wing, "peer", "Peer", "falcon", HullSize.CRUISER, 0, -350*dir, 115, 1000, 0, 0);
+            var cover = a.addShip(line, "cover", "Cover", "eagle", HullSize.CRUISER, 300, -2300*dir, 80, 1200, 0, 0);
+            for (int n=0; n<3; n++) {
+                var e = a.addShip(foe, "e"+n, "Enemy", "eagle", HullSize.CRUISER, (n-1)*300, 1750*dir, 80, 1350, 0, 0);
+                e.facing = side == 0 ? 270 : 90;
+            }
+            tip.facing = peer.facing = cover.facing = side == 0 ? 90 : 270;
+            tip.velocity.y = dir*100;
+            wing.centroid.set(0,0); line.centroid.set(cover.location); foe.centroid.set(0,1750*dir);
+            g.mainEffortDivision = line;
+            wing.currentIntent = DivisionIntentType.WORK_FLANK;
+            wing.openingMission = DivisionMissionType.ENVELOPMENT;
+            wing.targetEnemyDivision = foe;
+            boolean ordered = auth == OtcAuthority.COMMAND_BY_DIRECTION || auth == OtcAuthority.POSITIVE_CONTROL;
+            if (ordered) wing.otcOrder.set(divisionai.DivisionModel.OtcOrderType.FLANK, foe, null, 1f, 90f, "flank");
+            int version = wing.otcOrder.version;
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 9f);
+            float opening = dir * wing.stationPoint.y;
+            float lateral = wing.stationPoint.x;
+            check(opening <= 350f && Math.abs(lateral)>10 && wing.otcOrder.version == version
+                            && wing.currentIntent == DivisionIntentType.WORK_FLANK && wing.targetEnemyDivision == foe,
+                    "Unsupported opening keeps lateral flank " + auth + "/" + side, lateral + ", " + opening);
+            String label = auth + "/" + side;
+            // Self-directed close action must not need an OTC station or a change of mission.
+            wing.otcOrder.clear();
+            wing.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+            wing.openingMission = DivisionMissionType.CLOSE_ACTION;
+            divisionai.ShipCaptainAI.syncBattleContextAndInstall(null, blue, null, red);
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 9f);
+            var accel = com.fs.starfarer.api.combat.ShipCommand.ACCELERATE;
+            divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(a.engineProxy, tip.proxy, wing, other);
+            check(tip.blockedCommands.contains(accel) && wing.otcOrder.version == version + (ordered ? 1 : 0),
+                    "Division leader checks exposed approach without an OTC order " + label, tip.blockedCommands.toString());
+            Runnable helm = () -> {
+                tip.blockedCommands.clear();
+                divisionai.ShipCaptainAI.applyCaptainConnPostAdvance(a.engineProxy, tip.proxy, wing, other);
+            };
+            List<String> errors = new ArrayList<>();
+            wing.directOrderShipIds.add(peer.id);
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("player command");
+            wing.directOrderShipIds.clear();
+            tip.velocity.y *= -1f;
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("already withdrawing");
+            tip.velocity.y *= -1f;
+            wing.currentIntent = DivisionIntentType.HAUL_OUT_TO_VENT;
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("vent");
+            wing.currentIntent = DivisionIntentType.CLOSE_AND_ENGAGE;
+            a.elapsedTime = 10f;
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("expired");
+            peer.location.set(240, 330*dir);
+            wing.centroid.set(120, 340*dir);
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 10f);
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("peer caught up");
+            peer.location.set(0, -350*dir);
+            wing.centroid.set(0, 0);
+            wing.currentIntent = DivisionIntentType.WORK_FLANK;
+            cover.location.set(300, 910*dir);
+            line.centroid.set(cover.location);
+            var cover2 = a.addShip(line, "relief", "Relief", "eagle", HullSize.CRUISER, -300, 910*dir, 80, 1200, 0, 0);
+            cover2.facing = cover.facing;
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 10f);
+            if (dir * wing.stationPoint.y <= 350f) errors.add("cover did not release flank");
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("cover did not release lead");
+            line.currentIntent = DivisionIntentType.BREAK_OFF_AND_RETIRE;
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 10f);
+            if (dir * wing.stationPoint.y > 350f) errors.add("retiring guns counted");
+            a.enableFogOfWar();
+            a.baseShipSightRadius = 50f;
+            helm.run();
+            if (tip.blockedCommands.contains(accel)) errors.add("contact hidden between ticks");
+            a.baseShipSightRadius = 3500f;
+            a.elapsedTime = 11f;
+            // No other division is contributing: a closely supported, viable raid still proceeds.
+            wing.currentIntent = DivisionIntentType.WORK_FLANK;
+            peer.location.set(0, 330*dir);
+            wing.centroid.set(0,340*dir);
+            peer.velocity.set(0,110*dir);
+            for (SimShipState enemy : a.ships) {
+                if (enemy.id.equals("e0") || enemy.id.equals("e2")) enemy.alive = false;
+            }
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 11f);
+            if (dir * wing.stationPoint.y <= 350f) errors.add("viable raid blocked");
+            for (SimShipState enemy : a.ships) {
+                if (enemy.id.equals("e0") || enemy.id.equals("e2")) enemy.alive = true;
+            }
+            peer.location.set(0, -350*dir);
+            peer.velocity.set(0,0);
+            wing.centroid.set(0,0);
+            a.elapsedTime = 76f;
+            divisionai.DivisionCommanderAI.refreshStationPoint(a.engineProxy, wing, g, other, 76f);
+            if (dir * wing.stationPoint.y <= 350f) errors.add("opening ended");
+            check(errors.isEmpty(), "Opening releases and control priority " + label, errors.toString());
+            divisionai.ShipCaptainAI.resetForNewBattle();
+
         }
     }
 

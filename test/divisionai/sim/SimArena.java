@@ -66,6 +66,7 @@ public class SimArena {
         public final float fluxPerShot;
         public final float cooldownDuration;
         public float cooldownRemaining = 0f;
+        public float turretAngle, turretRate, shotSpeed;
         public final boolean usesAmmo;
         public int maxAmmo;
         public int ammo;
@@ -153,6 +154,9 @@ public class SimArena {
                         if ("getRange".equals(n)) return range;
                         if ("getArc".equals(n)) return arcDeg;
                         if ("getArcFacing".equals(n)) return arcFacingRelDeg;
+                        if ("getCurrAngle".equals(n)) return turretAngle;
+                        if ("getTurnRate".equals(n)) return turretRate;
+                        if ("getProjectileSpeed".equals(n)) return shotSpeed;
                         if ("getType".equals(n)) return type;
                         if ("getSize".equals(n)) return size;
                         if ("getDamageType".equals(n)) return damageType;
@@ -233,6 +237,7 @@ public class SimArena {
         public String systemName = null;
         public String designation = null;
         public boolean systemActive = false;
+        public boolean entryDrive = false;
         public boolean systemOnOff = false;
         public float systemCooldownRemaining = 0f;
         public int systemAmmo = Integer.MAX_VALUE;
@@ -760,6 +765,13 @@ public class SimArena {
                                     });
                         }
                         if ("getPhaseCloak".equals(n)) return (detailedCombatModel && isPhaseShip) ? phaseProxy : null;
+                        if ("getTravelDrive".equals(n) && entryDrive) return Proxy.newProxyInstance(
+                                ShipSystemAPI.class.getClassLoader(), new Class<?>[]{ShipSystemAPI.class},
+                                (drive, method, args) -> switch (method.getName()) {
+                                    case "isActive", "isOn" -> true;
+                                    case "getEffectLevel" -> 1f;
+                                    default -> null;
+                                });
                         if ("getSystem".equals(n)) return systemId != null ? sysProxy : null;
                         if ("useSystem".equals(n)) {
                             if (systemId != null && systemCooldownRemaining <= 0f && systemAmmo > 0) {

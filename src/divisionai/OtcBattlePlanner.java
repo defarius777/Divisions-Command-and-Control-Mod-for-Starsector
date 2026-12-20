@@ -3817,10 +3817,31 @@ public class OtcBattlePlanner {
 
         for (int zi = 0; zi < myGroup.activeEngagementZoneCount; zi++) {
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[zi];
-            if (ez == null || !ez.active || !ez.vanguardOutgunnedTrap || ez.primaryEnemyDivision == null) continue;
-            // Only fall back when there IS a heavier friendly main body astern to fall back onto!
-            if (ez.inboundMainBodyDivision == null || ez.mainBodyArrivalEtaSec <= 8.0f) continue;
-            Vector2f mainPos = ez.inboundMainBodyDivision.centroid;
+            if (ez == null || !ez.active || ez.primaryEnemyDivision == null) continue;
+            // C2-INV-53: a warning can move the screen, never commit the reserve.
+            // Unlike an emergency, require a ready line actually closing on THIS fight.
+            boolean early = !ez.vanguardOutgunnedTrap;
+            DivisionState line = early ? ez.closingLine : ez.inboundMainBodyDivision;
+            float eta = early ? ez.primaryArrivalEtaSec : ez.mainBodyArrivalEtaSec;
+            if (line == null || eta <= 8f) continue;
+            // Trading space discounts the screen's own fire. Do not let that discount
+            // reverse the order at the very next evaluation, or move the goal every tick.
+            DivisionState screen = ez.leadFriendlyDivision;
+            boolean continuing = early && screen != null && screen.otcOrder.isActive(now)
+                    && screen.otcOrder.type == OtcOrderType.TACTICAL_RETREAT && screen.otcOrder.hasStation
+                    && screen.otcOrder.targetFriendly == line && screen.otcOrder.targetEnemy == ez.primaryEnemyDivision;
+            if (early && (ez.lateHostile <= 0f
+                    || (!continuing && (ez.getImmediateForceRatio() < 0.8f || ez.getHorizon15sForceRatio() < 0.8f))
+                    || ez.getHorizon30sForceRatio() >= 0.75f
+                    || ez.outlookHostile() < 6f || ez.engagedFriendlyDivCount != 1
+                    || myGroup.currentPhase == BattlePhase.GENERAL_CHASE
+                    || myGroup.currentPhase == BattlePhase.FIGHTING_RETIREMENT
+                    || myGroup.missionContext == DivisionModel.MissionContextType.REARGUARD_ACTION
+                    || myGroup.missionContext == DivisionModel.MissionContextType.FIGHT_TO_THE_LAST
+                    || !line.isAbleCombatEffective() || OtcAI.isDivisionUnderPlayerOverride(line)
+                    || tasked.contains(line) || line.isCoveringFriend || line.isCrushedWingStrike
+                    || (myGroup.strikePlan != null && myGroup.strikePlan.participants.contains(line)))) continue;
+            Vector2f mainPos = line.centroid;
             Vector2f enemyPos = ez.enemyCog;
             if (mainPos == null) continue;
 
@@ -3839,19 +3860,33 @@ public class OtcBattlePlanner {
                 if (d.activeEngagementZoneTtaSec > 3.5f) continue;
                 if (hasFriendlyDivisionLeftBehindOrExposed(engine, myGroup, d, ez.primaryEnemyDivision)) continue;
 
-                // Pull 520u * rScale back along the vector from the enemy cluster toward our closing heavy main body
-                float vx = mainPos.x - enemyPos.x;
-                float vy = mainPos.y - enemyPos.y;
+                if (early && (d != ez.leadFriendlyDivision || d.archetype == null || d.isCrushedWingStrike
+                        || !d.directOrderShipIds.isEmpty() || d.isDesignatedReserve || d == myGroup.reserveDivision
+                        || (myGroup.strikePlan != null && myGroup.strikePlan.participants.contains(d))
+                        || (d.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE
+                            && d.currentIntent != DivisionIntentType.FORM_LINE_AND_FIX
+                            && d.currentIntent != DivisionIntentType.HARASSING_MISSILE_ATTACK
+                            && !(continuing && d.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME)))) continue;
+                // A precautionary step must open the range, not cross the enemy's bow.
+                Vector2f origin = early ? d.centroid : enemyPos;
+                float vx = mainPos.x - origin.x;
+                float vy = mainPos.y - origin.y;
+                if (early && vx * (enemyPos.x - origin.x) + vy * (enemyPos.y - origin.y) >= 0f) continue;
                 float vLen = (float) Math.sqrt(vx * vx + vy * vy);
                 if (vLen < 100f) continue;
                 vx /= vLen;
                 vy /= vLen;
-                float stepBack = 520f * rScale;
+                if (continuing) {
+                    d.otcOrder.expiresTime = expires;
+                    tasked.add(d);
+                    continue;
+                }
+                float stepBack = early ? Math.min(360f * rScale, vLen * 0.35f) : 520f * rScale;
                 d.spaceOffsetVector.set(vx * stepBack, vy * stepBack);
-                d.otcOrder.set(OtcOrderType.TACTICAL_RETREAT, ez.primaryEnemyDivision, null, 0f, expires,
+                d.otcOrder.set(OtcOrderType.TACTICAL_RETREAT, ez.primaryEnemyDivision, early ? line : null, 0f, expires,
                         String.format(java.util.Locale.ROOT,
                                 "OTC: delaying action — fall back toward \"%s\" (ETA %.0fs)",
-                                ez.inboundMainBodyDivision.displayName, ez.mainBodyArrivalEtaSec));
+                                line.displayName, eta));
                 d.otcOrder.hasStation = true;
                 d.otcOrder.station.set(d.centroid.x + d.spaceOffsetVector.x, d.centroid.y + d.spaceOffsetVector.y);
                 tasked.add(d);

@@ -5,6 +5,7 @@ import com.fs.starfarer.api.combat.CombatFleetManagerAPI;
 import com.fs.starfarer.api.combat.CombatTaskManagerAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipAIPlugin;
+import com.fs.starfarer.api.combat.WeaponAPI;
 import com.fs.starfarer.api.combat.ShipCommand;
 import com.fs.starfarer.api.combat.ShipwideAIFlags;
 import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags;
@@ -849,6 +850,10 @@ final class DivisionShipFlagDispatcher {
                     flags.unsetFlag(AIFlags.CAMP_LOCATION);
                 }
             }
+        }
+        if (structuredFormation && (div.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX
+                || div.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE)) {
+            clearMaskedBattery(engine, ship, flags, slotPos, focusEnemyShip, div, myGroup, now);
         }
         applyFrontageTransitFlags(engine, ship, flags, slotPos, div, myGroup, now);
         ShipCaptainAI.applyCombatBearingDiscipline(engine, ship, div, flags);
@@ -3191,7 +3196,170 @@ final class DivisionShipFlagDispatcher {
         }
     }
 
-    /** Spec 01 C2-INV-37 (Wave 3.2): Single-source-of-truth delegation to BattlefieldFirepowerEvaluator. */
+    // C2-INV-51. Step sideways into a clear firing lane, never forward through a sister ship.
+    private static void clearMaskedBattery(CombatEngineAPI engine, ShipAPI ship, ShipwideAIFlags flags,
+            Vector2f slot, ShipAPI focus, DivisionState div, BattleGroupState group, float now) {
+        if (engine == null || slot == null || group == null || focus == null || focus != div.designatedFocusShip
+                || div.activeFormation != DivisionFormation.LINE_ABREAST || div.killWindowActive
+                || div.hasRouteWaypoint || div.setpieceStage > 0 || div.hasActiveLinearSkillBurn
+                || div.synchronizedSkillManeuverActive || div.isDesignatedReserve && !group.reserveCommitted
+                || div.activeNegationVetoTag != null || div.inEnemyReinforcementHazard || div.crossfireCordonIndex >= 0.40f
+                || div.isUnderAnyPlayerCommandOrder() || !div.directOrderShipIds.isEmpty() || div.lastIntentSource.isPlayerDirectOrder()
+                || div.detachedStragglerIds.contains(ship.getId()) || div.shipZoneTypeByShipId.get(ship.getId()) == TacticalZoneType.KILL_ZONE
+                || div.shipRankStateByShipId.get(ship.getId()) == ShipRankState.RELIEF_SAFE
+                || div.archetype == null || div.archetype.isCarrierArchetype() || div.archetype.isMissileArchetype()
+                || div.archetype == DivisionArchetype.SERVICE_GROUP || group.isPassiveOpposingView
+                || flags.hasFlag(AIFlags.BACK_OFF) || flags.hasFlag(AIFlags.RUN_QUICKLY) || flags.hasFlag(AIFlags.MOVEMENT_DEST)
+                || flags.hasFlag(AIFlags.HARASS_MOVE_IN) || flags.hasFlag(AIFlags.PURSUING)
+                || ShipCaptainAI.isBearingHoldActive(ship) || !isShipFitToPressAttack(ship, div, 0.48f)
+                || OtcAI.isPlayerManuallyPiloting(engine, ship) || OtcAI.isPursuitBattle(engine, group)
+                || SpecialOtc.transcendent(group) || SpecialOtc.dweller(group) || OtcAI.isFullAssaultActive(engine, group)
+                || isShipOffNegotiatedFrontage(engine, ship, div, group, now)
+                || !OtcAI.isShipVisibleToSide(engine, div.side, focus) || focus.isPhased()) return;
+        Vector2f p = ship.getLocation(), q = focus.getLocation();
+        float dx = q.x - p.x, dy = q.y - p.y;
+        float range = (float) Math.sqrt(dx * dx + dy * dy);
+        if (range < 1f || range > resolveShipDirectFireReach(ship, div) + focus.getCollisionRadius()) return;
+        float lx = dy / range, ly = -dx / range;
+        float lateral = (slot.x - p.x) * lx + (slot.y - p.y) * ly;
+        float self = CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(ship);
+        for (int i = 0; i < div.members.size(); i++) {
+            ShipAPI mate = div.members.get(i);
+            if (mate == ship || DivisionState.isShipUnable(mate) || mate.isPhased()) continue;
+            float x = mate.getLocation().x - p.x, y = mate.getLocation().y - p.y;
+            float ahead = y * lx - x * ly, across = x * lx + y * ly;
+            float radius = CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(mate);
+            if (ahead <= self || ahead >= range * 0.72f || Math.abs(across) >= radius) continue;
+            boolean passing = div.depthFormationMode == -1 && div.inDoubleLineRelief
+                    && div.shipRankStateByShipId.get(mate.getId()) == ShipRankState.RELIEF_SAFE;
+            float step = Math.max((radius + 24f) / (1f - ahead / range), passing ? radius + self + 35f : 0f);
+            if (step > div.stationSpacing * 0.80f || Math.abs(lateral) > div.stationSpacing) return;
+            float sign = Math.abs(across) > 10f ? -Math.signum(across) : Math.signum(lateral);
+            if (sign == 0f || sign * lateral < -0.35f * div.stationSpacing) return;
+            List<ShipAPI> traffic = engine.getShips();
+            if (hasGunLane(ship, focus, traffic) || !hasGunLane(ship, focus, null)) return;
+            float sx = sign * lx * step, sy = sign * ly * step;
+            Vector2f point = new Vector2f(p.x + sx, p.y + sy);
+            if (Math.abs(point.x) > engine.getMapWidth()*0.5f - self || Math.abs(point.y) > engine.getMapHeight()*0.5f - self) return;
+            for (int j = 0; j < traffic.size(); j++) {
+                ShipAPI other = traffic.get(j);
+                if (other == ship || other.isFighter() || other.isExpired() || other.isPhased()
+                        || (other.getOwner() != div.side && !other.isHulk())) continue;
+                float ox = other.getLocation().x - p.x, oy = other.getLocation().y - p.y;
+                float u = Math.min(1f, Math.max(0f, (ox*sx + oy*sy)/(step*step)));
+                float gap = self + CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(other) + 25f;
+                ox -= u*sx; oy -= u*sy;
+                if (ox*ox + oy*oy < gap*gap) return;
+            }
+            if (!hasGunLane(ship, focus, traffic, sx, sy)) return;
+            flags.setFlag(AIFlags.CAMP_LOCATION, DivisionCommanderAI.FLAG_TTL, point);
+            flags.setFlag(AIFlags.MOVEMENT_DEST_WHILE_SIDETRACKED, DivisionCommanderAI.FLAG_TTL, point);
+            return;
+        }
+    }
+
+    // Reused on the single combat thread. Only earlier hulls may match the current rack.
+    private static float[] salvoArrivals = new float[16];
+    // Only count distinct hulls with overlapping arrival estimates. No firing commands,
+    // hold timers or changes to the gun-bearing count (C2-INV-52).
+    private static boolean hasReadySalvoPair(CombatEngineAPI engine, DivisionState div,
+            List<ShipAPI> members, ShipAPI target, List<ShipAPI> traffic) {
+        if (target.isPhased() || target.isFighter() || target.getLocation() == null) return false;
+        int count = 0;
+        for (int i = 0; i < members.size(); i++) {
+            int prior = count;
+            ShipAPI s = members.get(i);
+            if (s == null || (!s.isDestroyer() && !s.isFrigate()) || s.isPhased() || DivisionState.isShipUnable(s)
+                    || (s.getTravelDrive() != null && s.getTravelDrive().isActive())
+                    || div.detachedStragglerIds.contains(s.getId()) || !isShipFitToPressAttack(s, div, 0.55f)
+                    || OtcAI.isPlayerManuallyPiloting(engine, s)) continue;
+            var flags = s.getAIFlags();
+            if (flags != null && (flags.hasFlag(AIFlags.BACK_OFF) || flags.hasFlag(AIFlags.RUN_QUICKLY)
+                    || flags.hasFlag(AIFlags.DELAY_STRIKE_FIRE))) continue;
+            var weapons = s.getAllWeapons();
+            if (weapons == null) continue;
+            for (int j = 0; j < weapons.size(); j++) {
+                WeaponAPI w = weapons.get(j);
+                if (w == null || w.getType() != WeaponAPI.WeaponType.MISSILE || w.isDecorative()
+                        || w.isDisabled() || w.isPermanentlyDisabled() || (w.usesAmmo() && w.getAmmo() <= 0)
+                        || w.getCooldownRemaining() > 0f || w.getProjectileSpeed() <= 0f
+                        || w.hasAIHint(WeaponAPI.AIHints.PD) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)
+                        || w.hasAIHint(WeaponAPI.AIHints.ANTI_FTR)) continue;
+                var origin = w.getLocation() != null ? w.getLocation() : s.getLocation();
+                float x = target.getLocation().x - origin.x, y = target.getLocation().y - origin.y;
+                float d = (float) Math.sqrt(x*x + y*y);
+                if (d < 1f || d > w.getRange()) continue;
+                float offset = DivisionFrontageAndStationPipeline.normalizeSignedDeg(
+                        CombatPhysicsProfile.fastAtan2Deg(y,x) - s.getFacing() - w.getArcFacing());
+                if (Math.abs(offset) > w.getArc()*0.5f || masked(s, origin.x, origin.y, x/d, y/d, d, traffic)) continue;
+                float eta = d / w.getProjectileSpeed();
+                for (int k = 0; k < prior; k++) {
+                    if (Math.abs(eta - salvoArrivals[k]) <= 0.5f) return true;
+                }
+                if (count == salvoArrivals.length) salvoArrivals = java.util.Arrays.copyOf(salvoArrivals, count * 2);
+                salvoArrivals[count++] = eta;
+            }
+        }
+        return false;
+    }
+
+    // C2-INV-49: a ship may be close enough to maneuver onto a target without having a shot.
+    // Test each mount so a masked bow battery does not also disqualify a clear broadside.
+    private static boolean hasGunLane(ShipAPI shooter, ShipAPI target, List<ShipAPI> friendlies) {
+        return hasGunLane(shooter, target, friendlies, 0f, 0f);
+    }
+
+    private static boolean hasGunLane(ShipAPI shooter, ShipAPI target, List<ShipAPI> friendlies, float sx, float sy) {
+        if (DivisionState.isShipUnable(shooter) || shooter.isPhased() || target.isPhased()
+                || (shooter.getTravelDrive() != null && shooter.getTravelDrive().isActive())
+                || (shooter.getFluxTracker() != null && shooter.getFluxTracker().isOverloadedOrVenting())) return false;
+        List<WeaponAPI> weapons = shooter.getAllWeapons();
+        if (weapons == null) return false;
+        Vector2f aim = target.getLocation();
+        float radius = target.getCollisionRadius();
+        for (int i = 0; i < weapons.size(); i++) {
+            var w = weapons.get(i);
+            if (!BattlefieldFirepowerEvaluator.isUsableCombatWeapon(w) || w.isDisabled() || w.isPermanentlyDisabled()
+                    || w.getType() == WeaponAPI.WeaponType.MISSILE
+                    || (w.usesAmmo() && w.getAmmo() <= 0) || w.hasAIHint(WeaponAPI.AIHints.PD_ONLY)
+                    || BattlefieldFirepowerEvaluator.classifyWeaponFire(w) == BattlefieldFirepowerEvaluator.FireClassification.POINT_DEFENSE) continue;
+            Vector2f origin = w.getLocation();
+            if (origin == null) origin = shooter.getLocation();
+            float reach = PermanentDivisionManager.applyShipWeaponRangeThreshold(
+                    shooter.getMutableStats(), shooter.getVariant(), w.getType(), w.getRange());
+            if (w.isBeam() && CombatPhysicsProfile.isBeamDropoffActive(shooter)) {
+                reach = CombatPhysicsProfile.resolveEffectiveTacticalBeamRange(shooter, w);
+            }
+            float dx = aim.x - origin.x - sx, dy = aim.y - origin.y - sy;
+            float d2 = dx * dx + dy * dy;
+            if (reach <= 0f || d2 > (reach + radius) * (reach + radius) || d2 < 1f) continue;
+            float bearing = CombatPhysicsProfile.fastAtan2Deg(dy, dx);
+            float offset = Math.abs(DivisionFrontageAndStationPipeline.normalizeSignedDeg(
+                    bearing - shooter.getFacing() - w.getArcFacing()));
+            float dist = (float) Math.sqrt(d2);
+            if (offset > w.getArc() * 0.5f + CombatPhysicsProfile.fastAtan2Deg(radius, dist)) continue;
+            if (friendlies == null || !masked(shooter, origin.x + sx, origin.y + sy, dx / dist, dy / dist, dist, friendlies)) return true;
+        }
+        return false;
+    }
+
+    private static boolean masked(ShipAPI shooter, float ox, float oy, float ux, float uy,
+                                  float distance, List<ShipAPI> friendlies) {
+        for (int i = 0; i < friendlies.size(); i++) {
+            ShipAPI other = friendlies.get(i);
+            if (other == null || other == shooter || other.getOwner() != shooter.getOwner() || other.isFighter()
+                    || other.isPhased() || !other.isAlive() || other.isExpired()) continue;
+            Vector2f p = other.getLocation();
+            if (p == null) continue;
+            float x = p.x - ox, y = p.y - oy;
+            float along = x * ux + y * uy;
+            if (along > 0f && along < distance && Math.abs(x * uy - y * ux) < other.getCollisionRadius() * 0.90f
+                    && !BattlefieldFirepowerEvaluator.isSameStationHierarchy(shooter, other)) return true;
+        }
+        return false;
+    }
+
+    /** Spec 01 C2-INV-37: delegate nominal reach to the firepower evaluator. */
     static float resolveShipDirectFireReach(ShipAPI ship, DivisionState div) {
         return BattlefieldFirepowerEvaluator.resolveShipDirectFireReach(ship, div);
     }
@@ -3475,13 +3643,10 @@ final class DivisionShipFlagDispatcher {
         }
         int bearingCount = 0;
         List<ShipAPI> members = div.getAliveMembers();
+        List<ShipAPI> traffic = engine == null ? members : engine.getShips();
         for (int i = 0, n = members.size(); i < n; i++) {
             ShipAPI m = members.get(i);
-            if (m == null || m.getLocation() == null || DivisionState.isShipUnable(m)) continue;
-            float mReach = resolveShipDirectFireReach(m, div);
-            if (DivisionCommanderAI.distance(m.getLocation(), focus.getLocation()) <= mReach * 1.18f) {
-                bearingCount++;
-            }
+            if (m != null && m.getLocation() != null && hasGunLane(m, focus, traffic)) bearingCount++;
         }
         div.focusTargetBearingShips = bearingCount;
 
@@ -3648,6 +3813,21 @@ final class DivisionShipFlagDispatcher {
             }
         }
         ShipAPI prevFocus = (attackerDiv != null) ? attackerDiv.designatedFocusShip : null;
+        // Keep the existing maneuver envelope for planning. Only a pair of clear lanes
+        // merits the simultaneous-fire bonus, not two hulls that could turn into range.
+        boolean compareLanes = attackerShips != null && attackerShips.size() >= 2
+                && enemies.size() >= 2 && !pdSensitiveAttacker && !attackerDiv.underDirectEnemyOrder;
+        boolean compareSalvos = engine != null && myGroup != null && !myGroup.isPassiveOpposingView
+                && attackerShips != null && attackerShips.size() >= 2 && enemies.size() >= 2
+                && (attackerDiv.currentIntent == DivisionIntentType.FORM_LINE_AND_FIX
+                    || attackerDiv.currentIntent == DivisionIntentType.CLOSE_AND_ENGAGE)
+                && !attackerDiv.isUnderAnyPlayerCommandOrder() && !attackerDiv.underDirectEnemyOrder
+                && attackerDiv.directOrderShipIds.isEmpty() && attackerDiv.activeNegationVetoTag == null
+                && !attackerDiv.killWindowActive && !attackerDiv.isDesignatedReserve && attackerDiv.setpieceStage == 0
+                && DivisionCommanderAI.isInOpeningWindow(attackerDiv, engine.getTotalElapsedTime(false))
+                && (myGroup.strikePlan == null || !myGroup.strikePlan.committed)
+                && !SpecialOtc.transcendent(myGroup) && !SpecialOtc.dweller(myGroup) && !OtcAI.isPursuitBattle(engine, myGroup);
+        List<ShipAPI> traffic = (compareLanes || compareSalvos) && engine != null ? engine.getShips() : attackerShips;
 
         ShipAPI best = null;
         float bestScore = -Float.MAX_VALUE;
@@ -3669,6 +3849,7 @@ final class DivisionShipFlagDispatcher {
             // (<= 1.22x reach), favoring targets the whole battle line can hammer simultaneously over isolated 1v1 ends.
             float batteryReachScore = 0f;
             int bearingMembers = 0;
+            int supportingGuns = 0;
             if (attackerShips != null && !attackerShips.isEmpty() && totalAttackerDps > 1f && e.getLocation() != null) {
                 float weightedDps = 0f;
                 for (int i = 0, n = attackerShips.size(); i < n; i++) {
@@ -3691,11 +3872,15 @@ final class DivisionShipFlagDispatcher {
                         float mDps = (mRose != null && mRose.initialized)
                                 ? Math.max(15f, mRose.peakSectorSustained + mRose.peakSectorShortDot * 0.40f)
                                 : Math.max(15f, BattlefieldFirepowerEvaluator.computeShipEffectiveHp(ms) * 0.04f);
+                        if (compareLanes && md <= mReach * 1.22f && hasGunLane(ms, e, traffic)) {
+                            supportingGuns++;
+                        }
                         weightedDps += w * mDps;
                     }
                 }
                 float reachFrac = weightedDps / totalAttackerDps;
-                batteryReachScore = reachFrac * 520f + Math.min(240f, bearingMembers * 60f);
+                int supported = compareLanes ? (supportingGuns >= 2 ? supportingGuns : 0) : bearingMembers;
+                batteryReachScore = reachFrac * 520f + Math.min(240f, supported * 60f);
             }
             float stationModAdjust = 0f;
             if (isStationBastion && hasVisibleArmedStationModule) {
@@ -3815,7 +4000,10 @@ final class DivisionShipFlagDispatcher {
             float distSlope = (attackerShips != null && totalAttackerDps > 1f)
                     ? 0.44f
                     : (useConvergence ? 0.72f : 0.74f);
+            boolean jointSalvo = compareSalvos && !pocketScreened && playerCmdAdjust == 0f
+                    && hasReadySalvoPair(engine, attackerDiv, attackerShips, e, traffic);
             float score = (-d * distSlope)
+                    + (jointSalvo ? 80f : 0f)
                     + inRangeBonus
                     + batteryReachScore
                     + stationModAdjust

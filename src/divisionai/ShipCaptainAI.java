@@ -10,6 +10,7 @@ import com.fs.starfarer.api.combat.ShipCommand;
 import com.fs.starfarer.api.combat.ShipSystemAPI;
 import com.fs.starfarer.api.combat.ShipwideAIFlags;
 import com.fs.starfarer.api.combat.ShipwideAIFlags.AIFlags;
+import com.fs.starfarer.api.combat.WeaponAPI;
 import divisionai.DivisionModel.BattleGroupState;
 import divisionai.DivisionModel.DivisionIntentType;
 import divisionai.DivisionModel.DivisionState;
@@ -66,7 +67,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private static BattleGroupState activePlayerGroup = null;
     private static BattleGroupState activeAlliedGroup = null;
     private static BattleGroupState activeEnemyGroup = null;
-    private static final float[] SALVO_SCRATCH = new float[5];
+    private static final float[] SALVO_SCRATCH = new float[6];
 
     // Tracks installed ShipCaptainAI per ShipAPI.
     // CRITICAL: In Starsector's `Ship.setShipAI(ShipAIPlugin)`, non-internal ShipAIPlugins are wrapped inside a
@@ -815,7 +816,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             clearEngineTelegraphStats(ship);
             applyIsolatedCaptainEscapeHelm(engine, ship, div, myGroupCtx, flags, skillProf);
             applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
-            applyIncomingOrdnanceDefense(engine, ship, div, flags, skillProf, ramMode);
+            if (CombatPhysicsProfile.evaluateInboundMissileSalvo(engine, ship, 2.75f, SALVO_SCRATCH)) {
+                applyIncomingOrdnanceDefense(engine, ship, div, flags, skillProf, ramMode);
+            }
             boolean doNotUseFluxIso = flags != null && flags.hasFlag(AIFlags.DO_NOT_USE_FLUX);
             CombatPhysicsProfile.applyAutofireBoundsAndBeamAssist(engine, ship, doNotUseFluxIso);
             return;
@@ -836,10 +839,16 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
 
         // 1. Objective Capture, Waypoint Newtonian Braking & Pre-Contact Formation Strafe-and-Bearing Discipline
+        // C2-INV-52: a strafe blocked by station dressing cannot be restored later
+        // in this frame. Leave both lateral axes available for the captain and native AI.
+        boolean incoming = CombatPhysicsProfile.evaluateInboundMissileSalvo(engine, ship, 2.75f, SALVO_SCRATCH);
+        boolean yieldToDodge = incoming && (ship.isDestroyer() || ship.isFrigate())
+                && SALVO_SCRATCH[0] >= 650f && SALVO_SCRATCH[1] <= 1.65f;
         boolean handledByObjectiveHelm = tryApplyObjectiveCaptureConn(engine, ship, div, flags);
         if (!handledByObjectiveHelm) {
             arrestWrongWayRejoin(engine, ship, div, myGroupCtx, flags);
-            boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(engine, ship, div, flags);
+            OpeningDiscipline.trim(engine, div, ship, myGroupCtx);
+            boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(engine, ship, div, flags, yieldToDodge);
             if (!handledByFormationStrafe) {
                 applyStationSlotNewtonianBraking(engine, ship, div, flags, skillProf, ramMode);
             }
@@ -857,7 +866,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         applySurvivalAndVentDiscipline(engine, ship, div, enemyGroup, flags, skillProf, ramMode);
 
         // 4. Active Incoming-Salvo Defense (4x-Speed Torpedo Vent Lockout, Closing-Speed Brake & Bulwark Reflex)
-        applyIncomingOrdnanceDefense(engine, ship, div, flags, skillProf, ramMode);
+        if (incoming) applyIncomingOrdnanceDefense(engine, ship, div, flags, skillProf, ramMode);
+
+        if (!handledByObjectiveHelm && !incoming) assistBroadsideContact(engine, ship, div, myGroupCtx, flags);
 
         // 5. 60 Hz Per-Weapon Autofire Inflated-Sphere Rescue & Beam Flux Discipline
         // During controlled HAUL_OUT_TO_VENT in formation, keep low-flux (< 50%) wingmen returning covering fire!
@@ -867,6 +878,66 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     }
 
     // =========================================================================
+    // C2-INV-51: once a line releases CAMP_LOCATION, a move-facing flag alone no longer
+    // presents a broadside. Assist rotation only, and release as soon as the battery bears.
+    private static void assistBroadsideContact(CombatEngineAPI engine, ShipAPI ship, DivisionState div,
+                                               BattleGroupState group, ShipwideAIFlags flags) {
+        ShipAPI target = div.designatedFocusShip;
+        if (target == null || flags == null || group == null || group.isPassiveOpposingView
+                || (div.currentIntent != DivisionIntentType.FORM_LINE_AND_FIX && div.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE)
+                || div.archetype == null || div.archetype.isCarrierArchetype() || div.archetype.isMissileArchetype()
+                || div.archetype == DivisionModel.DivisionArchetype.SERVICE_GROUP || ship.isFighter() || ship.isPhased()
+                || div.hasActiveLinearSkillBurn || div.hasRouteWaypoint || div.hasRearBlinkOrFlankInfiltration
+                || div.setpieceStage > 0 || div.synchronizedSkillManeuverActive || div.isUnderAnyPlayerCommandOrder()
+                || !div.directOrderShipIds.isEmpty() || div.lastIntentSource.isPlayerDirectOrder()
+                || div.detachedStragglerIds.contains(ship.getId()) || div.activeNegationVetoTag != null
+                || div.shipRankStateByShipId.get(ship.getId()) == DivisionModel.ShipRankState.RELIEF_SAFE
+                || flags.hasFlag(AIFlags.BACK_OFF) || flags.hasFlag(AIFlags.RUN_QUICKLY)
+                || flags.hasFlag(AIFlags.MOVEMENT_DEST) || flags.hasFlag(AIFlags.PURSUING)
+                || flags.getCustom(AIFlags.MANEUVER_TARGET) != target || ship.getFluxLevel() >= 0.60f
+                || ship.getShield() == null || ship.getShield().getType() != ShieldAPI.ShieldType.OMNI
+                || ship.getFluxTracker() == null || ship.getFluxTracker().isOverloadedOrVenting()
+                || isBearingHoldActive(ship) || isSurvivalBreakOffActive(ship) || isIsolatedCaptainRescueActive(ship)
+                || DivisionState.isShipUnable(ship) || target.getOwner() != 1 - div.side || target.isFighter()
+                || !target.isAlive() || target.isHulk() || target.isPhased() || target.getLocation() == null) return;
+        float dx = target.getLocation().x - ship.getLocation().x, dy = target.getLocation().y - ship.getLocation().y;
+        float rel = shortestAngleDiffDeg(ship.getFacing(), CombatPhysicsProfile.fastAtan2Deg(dy, dx));
+        float best = CombatPhysicsProfile.computeShipOptimalTargetRelBearingDeg(ship, rel, ship.getFluxLevel());
+        if (Math.abs(best) < 45f || Math.abs(rel) > 115f || Math.abs(best - rel) > 110f
+                || OtcAI.isPlayerManuallyPiloting(engine, ship) || OtcAI.isPursuitBattle(engine, group)
+                || OtcAI.isFullAssaultActive(engine, group) || SpecialOtc.transcendent(group) || SpecialOtc.dweller(group)
+                || !OtcAI.isShipVisibleToSide(engine, div.side, target)
+                || !CombatPhysicsProfile.evaluateLiveDirectFireThreat(engine, ship, target, CAPTAIN_THREAT_SCRATCH)) return;
+        float dist = (float) Math.sqrt(dx*dx + dy*dy);
+        if (dist < 2f * CombatPhysicsProfile.resolvePhysicalShieldOrHullRadius(ship)) return;
+        float turn = rel - best;
+        float omega = ship.getAngularVelocity();
+        if (Math.abs(turn) < 7f || (turn * omega > 0f && Math.abs(turn) <= 5f
+                + omega * omega / (2f * Math.max(10f, ship.getTurnDeceleration())))) return;
+        var weapons = ship.getAllWeapons();
+        if (weapons == null) return;
+        boolean gain = false;
+        for (int i = 0; i < weapons.size(); i++) {
+            WeaponAPI w = weapons.get(i);
+            if (!BattlefieldFirepowerEvaluator.isUsableCombatWeapon(w) || w.isDisabled() || w.isPermanentlyDisabled()
+                    || (w.usesAmmo() && w.getAmmo() <= 0) || dist > w.getRange() + target.getCollisionRadius()) continue;
+            float halfArc = w.getArc() * 0.5f;
+            boolean wouldBear = Math.abs(shortestAngleDiffDeg(w.getArcFacing(), best)) <= halfArc;
+            if (w.getType() == WeaponAPI.WeaponType.MISSILE) {
+                // Let the ship AI line up a loaded bow salvo before turning away.
+                if (!wouldBear && w.hasAIHint(WeaponAPI.AIHints.STRIKE) && (w.isFiring() || w.getCooldownRemaining() <= 0f)
+                        && Math.abs(shortestAngleDiffDeg(w.getArcFacing(), rel)) <= halfArc
+                        + CombatPhysicsProfile.fastAtan2Deg(target.getCollisionRadius(), dist)) return;
+            } else if (wouldBear && Math.abs(shortestAngleDiffDeg(w.getArcFacing(), rel)) > halfArc
+                    && BattlefieldFirepowerEvaluator.classifyWeaponFire(w) == BattlefieldFirepowerEvaluator.FireClassification.GENERAL) {
+                gain = true;
+            }
+        }
+        if (!gain) return;
+        ship.blockCommandForOneFrame(turn > 0f ? ShipCommand.TURN_RIGHT : ShipCommand.TURN_LEFT);
+        ship.giveCommand(turn > 0f ? ShipCommand.TURN_LEFT : ShipCommand.TURN_RIGHT, null, 0);
+    }
+
     // 0. NAVAL ENGINE ORDER TELEGRAPH (1/3, 1/2, FULL, FLANK) & 3-AXIS TRIM
     // =========================================================================
 
@@ -1574,7 +1645,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             CombatEngineAPI engine,
             ShipAPI ship,
             DivisionState div,
-            ShipwideAIFlags flags) {
+            ShipwideAIFlags flags, boolean yieldToDodge) {
         if (engine == null || ship == null || div == null || flags == null || ship.isFighter() || ship.isRetreating()) {
             return false;
         }
@@ -1717,7 +1788,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         }
 
         if (fullControl) {
-            // Longitudinal axis: prefer smooth cruise forward; avoid slamming retro-brakes unless clearly overshooting
+            // Station thrust must not veto the captain's emergency brake later in this frame.
+            // Keep a reverse correction when the station is already astern.
+            if (yieldToDodge && errFwd >= -75f) return true;
             float dvFwd = desVFwd - vFwd;
             if (dvFwd > 4.5f) {
                 ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
@@ -1743,6 +1816,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             }
         }
 
+        // Keep the bow and braking commands, but leave lateral control to evasion.
+        if (yieldToDodge) return true;
         // Lateral axis: crisp port/starboard strafing while keeping bow facing the enemy!
         float dvLeft = desVLeft - vLeft;
         if (dvLeft > 4.0f) {
@@ -3998,9 +4073,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         if (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting()) {
             return;
         }
-        if (!CombatPhysicsProfile.evaluateInboundMissileSalvo(engine, ship, 2.75f, SALVO_SCRATCH)) {
-            return;
-        }
+        // Both callers have already sampled this ship in the current frame.
         float inboundDmg = SALVO_SCRATCH[0];
         float minTti = SALVO_SCRATCH[1];
         float tx = SALVO_SCRATCH[2];
@@ -4034,7 +4107,12 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 ship.giveCommand(ShipCommand.DECELERATE, null, 0);
             }
             // Lateral side-slip on light/medium hulls to widen miss distance and reduce closing rate
-            if (!ship.isCapital() && minTti <= 1.65f) {
+            // A lone, lighter guided round with a plausible intercept can stay on
+            // native evasion until the last second. Never veto an existing dodge.
+            boolean covered = inboundDmg < 900f && minTti <= 1.65f && minTti > 1f
+                    && (ship.isFrigate() || ship.isDestroyer())
+                    && CombatPhysicsProfile.hasNeighborPdWindow(engine, ship, div, (int) SALVO_SCRATCH[5], minTti);
+            if (!covered && !ship.isCapital() && minTti <= 1.65f) {
                 float facing = ship.getFacing();
                 float fx = CombatPhysicsProfile.fastCosDeg(facing);
                 float fy = CombatPhysicsProfile.fastSinDeg(facing);

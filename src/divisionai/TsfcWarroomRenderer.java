@@ -5180,6 +5180,7 @@ public class TsfcWarroomRenderer {
             }
 
             private static final DivisionEngagementBandGeometry SCRATCH_DIV_BAND = new DivisionEngagementBandGeometry();
+            private static final Vector2f SCRATCH_RELIEF_ORIGIN = new Vector2f();
 
             public static boolean computeDivisionEngagementBandEnvelope(
                     CombatEngineAPI engine,
@@ -5428,7 +5429,10 @@ public class TsfcWarroomRenderer {
                             : ((secondCount - 1) * 0.5f * spacing * 0.86f + spacing * 0.24f + hullMargin);
                     out.rearHalfWidth = Math.max(175f, Math.min(frontHalfW * 1.05f, Math.max(reliefSpan, frontHalfW * 0.76f)));
                     out.rearFwdS = frontRearS;
-                    out.rearBackS = Math.min(frontRearS - 240f, -reliefDepth - hullMargin * 0.72f);
+                    DivisionFormationNavigator.computeReliefOrigin(div, alive, SCRATCH_RELIEF_ORIGIN);
+                    float originS = (SCRATCH_RELIEF_ORIGIN.x - div.centroid.x) * fx
+                            + (SCRATCH_RELIEF_ORIGIN.y - div.centroid.y) * fy;
+                    out.rearBackS = Math.min(frontRearS - 240f, originS - reliefDepth - hullMargin * 0.72f);
                 } else if (offensiveSpearhead) {
                     out.hasSecondBand = true;
                     out.depthMode = 1;
@@ -6224,13 +6228,14 @@ public class TsfcWarroomRenderer {
                 if (ez == null || !ez.active || group == null) return "";
                 String status = describeEngagementZoneForceStatus(ez);
                 String action = engagementAction(ez, ezIdx, group, now, status);
-                if (ez.inboundFriendlyTsf15s <= 0f && ez.inboundHostileTsf15s <= 0f) return action;
-                float friendly = ez.projectedFriendlyTsf();
-                float hostile = ez.projectedHostileTsf();
-                if (friendly < 2f || hostile < 6f) return action;
-                String forecast = classifyForceBalanceLabel(friendly, hostile);
-                if (forecast.equals(status)) return action;
-                return "15s: " + shortBalance(forecast) + "  |  " + action;
+                float friendly = ez.projectedFriendlyTsf(), hostile = ez.projectedHostileTsf();
+                if (friendly >= 2f && hostile >= 6f) {
+                    String forecast = classifyForceBalanceLabel(friendly, hostile);
+                    if (!forecast.equals(status)) return "15s: " + shortBalance(forecast) + "  |  " + action;
+                }
+                if (ez.lateFriendly + ez.lateHostile <= 0f || ez.outlookFriendly() < 2f || ez.outlookHostile() < 6f) return action;
+                String outlook = classifyForceBalanceLabel(ez.outlookFriendly(), ez.outlookHostile());
+                return outlook.equals(status) ? action : "30s: " + shortBalance(outlook) + "  |  " + action;
             }
 
             private static String engagementAction(DivisionModel.OtcEngagementZone ez, int ezIdx,

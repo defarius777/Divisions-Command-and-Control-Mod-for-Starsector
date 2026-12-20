@@ -1553,6 +1553,7 @@ public final class CombatPhysicsProfile {
      *                   [2] unitThreatDirX (from ship toward incoming salvo),
      *                   [3] unitThreatDirY,
      *                   [4] lateralMissSign (+1 or -1 perpendicular to threat vector for evasive strafe)
+     *                   [5] optional single light-ship threat index for this frame, or -1
      */
     public static boolean evaluateInboundMissileSalvo(
             CombatEngineAPI engine,
@@ -1581,6 +1582,10 @@ public final class CombatPhysicsProfile {
         float sumTx = 0f;
         float sumTy = 0f;
         float sumLatSign = 0f;
+        boolean light = ship.isDestroyer() || ship.isFrigate();
+        var fog = light ? engine.getFogOfWar(myOwner) : null;
+        float bestRisk = -1f, dodgeX = 0f, dodgeY = 0f, dodgeSign = 0f;
+        int priorityTrack = -1, threats = 0;
 
         for (int i = 0; i < n; i++) {
             int mOwner = misOwners[i];
@@ -1616,7 +1621,22 @@ public final class CombatPhysicsProfile {
             float allowMiss = hitRad + (misGuided[i] ? 240f : 95f);
             if (Math.abs(signedPerp) > allowMiss) continue;
 
+            if (fog != null && !fog.isVisible(misX[i], misY[i])) continue;
+            threats++;
             float w = misDmg[i];
+            if (light) {
+                // C2-INV-52: the relative velocity points INTO the hull. The captain
+                // rotates the opposite vector, so negate the signed miss to widen it.
+                float risk = w / (0.25f + tti);
+                if (Math.abs(signedPerp) > hitRad) risk *= misGuided[i] ? 0.65f : 0.15f;
+                if (risk > bestRisk) {
+                    bestRisk = risk;
+                    priorityTrack = i;
+                    dodgeX = -mvx;
+                    dodgeY = -mvy;
+                    dodgeSign = signedPerp > 0f ? -1f : 1f;
+                }
+            }
             totalDmg += w;
             if (tti < minTti) {
                 minTti = tti;
@@ -1624,11 +1644,18 @@ public final class CombatPhysicsProfile {
             // Direction from ship TOWARD incoming missile (`-ux, -uy`)
             sumTx += (-ux) * w;
             sumTy += (-uy) * w;
-            sumLatSign += (signedPerp >= 0f ? 1f : -1f) * w;
+            sumLatSign += (light ? (signedPerp > 0f ? -1f : 1f) : (signedPerp >= 0f ? 1f : -1f)) * w;
         }
 
         if (totalDmg <= 0f) {
             return false;
+        }
+        // A pack of seekers can steer back onto us. Keep the aggregate bearing
+        // unless one high-damage track dominates, or a ballistic threat leads.
+        if (light && priorityTrack >= 0 && (!misGuided[priorityTrack] || misDmg[priorityTrack] > totalDmg * 0.5f)) {
+            sumTx = dodgeX;
+            sumTy = dodgeY;
+            sumLatSign = dodgeSign;
         }
         float tLen = (float) Math.sqrt(sumTx * sumTx + sumTy * sumTy);
         outSummary[0] = totalDmg;
@@ -1636,7 +1663,55 @@ public final class CombatPhysicsProfile {
         outSummary[2] = (tLen > 1e-4f) ? (sumTx / tLen) : 0f;
         outSummary[3] = (tLen > 1e-4f) ? (sumTy / tLen) : 1f;
         outSummary[4] = (sumLatSign >= 0f) ? 1f : -1f;
+        if (outSummary.length > 5) outSummary[5] = threats == 1 ? priorityTrack : -1;
         return true;
+    }
+
+    // C2-INV-52: a shot opportunity, never assumed damage. Use only the current
+    // visible track selected by evaluateInboundMissileSalvo in this same frame.
+    static boolean hasNeighborPdWindow(CombatEngineAPI engine, ShipAPI ship, DivisionModel.DivisionState div,
+                                       int track, float tti) {
+        if (track < 0 || track >= misCount || tti <= 1f || !misGuided[track]) return false;
+        var shield = ship.getShield();
+        if (shield == null || !shield.isOn() || ship.getFluxLevel() >= 0.75f) return false;
+        float bearing = fastAtan2Deg(misY[track] - ship.getLocation().y, misX[track] - ship.getLocation().x);
+        if (Math.abs(shortestAngleDiff(shield.getFacing(), bearing)) > shield.getActiveArc() * 0.5f) return false;
+        float horizon = tti * 0.65f;
+        for (int i = 0; i < div.members.size(); i++) {
+            ShipAPI mate = div.members.get(i);
+            if (mate == ship || DivisionModel.DivisionState.isShipUnable(mate) || mate.getOwner() != ship.getOwner()
+                    || mate.isPhased() || mate.isFighter() || mate.getFluxLevel() >= 0.75f
+                    || (mate.getTravelDrive() != null && mate.getTravelDrive().isActive())
+                    || (mate.getFluxTracker() != null && mate.getFluxTracker().isOverloadedOrVenting())) continue;
+            List<WeaponAPI> guns = mate.getAllWeapons();
+            if (guns == null || mate.getLocation() == null) continue;
+            Vector2f v = mate.getVelocity();
+            float px = misX[track] + (misVx[track] - (v == null ? 0f : v.x)) * horizon;
+            float py = misY[track] + (misVy[track] - (v == null ? 0f : v.y)) * horizon;
+            for (int j = 0; j < guns.size(); j++) {
+                WeaponAPI w = guns.get(j);
+                if (!BattlefieldFirepowerEvaluator.isUsableCombatWeapon(w) || w.getType() == WeaponType.MISSILE
+                        || w.isDisabled() || w.isPermanentlyDisabled() || (w.usesAmmo() && w.getAmmo() <= 0)
+                        || !(w.hasAIHint(AIHints.PD) || w.hasAIHint(AIHints.PD_ONLY) || w.hasAIHint(AIHints.PD_ALSO))) continue;
+                Vector2f origin = w.getLocation();
+                if (origin == null) origin = mate.getLocation();
+                float dx = px - origin.x, dy = py - origin.y;
+                float dist = (float) Math.sqrt(dx*dx + dy*dy);
+                if (dist < 1f || dist > w.getRange()) continue;
+                float speed = w.isBeam() ? 100000f : w.getProjectileSpeed();
+                if (speed <= 0f) continue;
+                float time = horizon - dist / speed;
+                if (time < Math.max(0.06f, w.getCooldownRemaining())) continue;
+                float angle = fastAtan2Deg(dy, dx);
+                float center = mate.getFacing() + mate.getAngularVelocity() * time + w.getArcFacing();
+                if (Math.abs(shortestAngleDiff(center, angle)) > w.getArc() * 0.5f
+                        || Math.abs(shortestAngleDiff(w.getCurrAngle() + mate.getAngularVelocity()*time, angle))
+                        > w.getTurnRate() * time + 2f) continue;
+                ensureFrameObstacleSnapshot(engine);
+                if (isSnapshotLineOfFireClear(mate, null, origin.x, origin.y, dx/dist, dy/dist, dist, speed)) return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isSnapshotLineOfFireClear(
