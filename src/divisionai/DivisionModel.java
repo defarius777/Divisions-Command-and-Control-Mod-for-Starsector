@@ -504,9 +504,12 @@ public class DivisionModel {
         /** Horizon 2 (3.5s < TTA <= 15.0s): Time-discounted FoW-visible Hostile TSF closing on this clash. */
         public float inboundHostileTsf15s = 0f;
 
-        /** Earliest arrival ETA (seconds) of a friendly cruiser/capital main-body division still closing (3.5s < ETA <= 45s). */
+        /** Physical reach, including alternate fronts. Used for zone continuity and vanguard tactics. */
         public float mainBodyArrivalEtaSec = -1f;
         public DivisionState inboundMainBodyDivision = null;
+        /** Earliest heavy division whose primary engagement is here. Not a reinforcement order. */
+        public float primaryArrivalEtaSec = -1f;
+        public DivisionState primaryArrivalDivision = null;
         public DivisionState leadFriendlyDivision = null;
         public DivisionState primaryEnemyDivision = null;
         // C2-INV-39: membership travels with the zone when clusters are sorted/compacted.
@@ -578,6 +581,8 @@ public class DivisionModel {
             deferredFriendly = deferredHostile = 0f;
             mainBodyArrivalEtaSec = -1f;
             inboundMainBodyDivision = null;
+            primaryArrivalEtaSec = -1f;
+            primaryArrivalDivision = null;
             leadFriendlyDivision = null;
             primaryEnemyDivision = null;
             while (contactCount > 0) contacts[--contactCount] = null;

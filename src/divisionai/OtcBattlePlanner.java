@@ -219,7 +219,10 @@ public class OtcBattlePlanner {
         // 2. Crisis relief: exactly one relief division per crisis. A major crisis (Stabilize & Relieve) may pull a
         //    division from across the field; a minor one (a small division in trouble) only gets a close neighbour.
         myGroup.crisisDivision = (myGroup.currentPhase == BattlePhase.REINFORCE_THE_LINE) ? endangeredDiv : null;
+        boolean tryLocalRelief = false;
         if (reservePlay && myGroup.crisisDivision != null) {
+            DivisionState previousResponder = myGroup.reinforcingDivision;
+            int taskedBeforeRelief = tasked.size();
             assignReinforcement(engine, myGroup, myGroup.crisisDivision, getEffectiveReinforceMaxDist(engine), true, active, now, expires, tasked);
             // Spec 01 C2-INV-13: If `assignReinforcement` found no relief division (e.g. only `mainEffortDivision` is
             // marching unengaged in empty space) and the crisis division is outnumbered (< 0.76x), recall the stray line;
@@ -227,6 +230,13 @@ public class OtcBattlePlanner {
             float strayCrisisRatioCap = (myGroup.reinforcingDivision == null) ? 0.76f : 0.60f;
             if (myGroup.crisisDivision.localForceRatio < strayCrisisRatioCap && myGroup.otcEngagedMassFraction < 0.48f) {
                 recallUnengagedStrayLineDivision(engine, myGroup, enemyGroup, myGroup.crisisDivision, active, now, expires, tasked);
+            }
+            // Only after BOTH primary paths failed. A successful stray recall adds to tasked
+            // without setting reinforcingDivision. Keep a prior responder for revalidation below.
+            if (myGroup.reinforcingDivision == null && tasked.size() == taskedBeforeRelief
+                    && myGroup.crisisDivision.isCombatEffective() && myGroup.crisisDivision.localForceRatio < 0.85f) {
+                myGroup.reinforcingDivision = previousResponder;
+                tryLocalRelief = true;
             }
         } else if (reservePlay && minorEndangeredDiv != null && minorEndangeredDiv.isCombatEffective()) {
             assignReinforcement(engine, myGroup, minorEndangeredDiv, getEffectiveCloseReinforceMaxDist(engine), false, active, now, expires, tasked);
@@ -240,6 +250,9 @@ public class OtcBattlePlanner {
                 recallUnengagedStrayLineDivision(engine, myGroup, enemyGroup, minorEndangeredDiv, active, now, expires, tasked);
             }
         } else {
+            tryLocalRelief = true;
+        }
+        if (tryLocalRelief) {
             // C2-INV-39: retain a live responder through selection, not past a failed replan.
             DivisionState incumbent = myGroup.reinforcingDivision;
             if (incumbent != null && (!active.contains(incumbent) || tasked.contains(incumbent)
@@ -257,7 +270,8 @@ public class OtcBattlePlanner {
                 float maxDist = getEffectiveCloseReinforceMaxDist(engine);
                 float bestSectorNeed = 0f;
                 for (DivisionState cand : active) {
-                    if (cand == null || !cand.isAbleCombatEffective() || cand.effectiveEngagementLevel < 0.25f) continue;
+                    if (cand == null || cand == myGroup.crisisDivision || !cand.isAbleCombatEffective()
+                            || cand.effectiveEngagementLevel < 0.25f) continue;
                     float zSup = -1f;
                     float zDem = 0f;
                     if (cand.activeEngagementZoneIndex >= 0
@@ -307,7 +321,8 @@ public class OtcBattlePlanner {
                     }
                 }
                 commitReinforcement(engine, myGroup, sectorInferiorityDiv, responder, false, now, expires, tasked);
-                if (myGroup.reinforcingDivision == null && myGroup.otcEngagedMassFraction < 0.45f) {
+                if (myGroup.crisisDivision == null && myGroup.reinforcingDivision == null
+                        && myGroup.otcEngagedMassFraction < 0.45f) {
                     DivisionState engagedPressuredAnchor = null;
                     float bestAnchorFp = -1f;
                     for (DivisionState cand : active) {
@@ -2000,7 +2015,7 @@ public class OtcBattlePlanner {
         float bestScore = -Float.MAX_VALUE;
 
         for (DivisionState d : active) {
-            if (d == crisis || tasked.contains(d)) continue;
+            if (d == crisis || d == myGroup.crisisDivision || tasked.contains(d)) continue;
             if (d.archetype.isCarrierArchetype() || d.archetype == DivisionArchetype.SERVICE_GROUP) continue;
             if (linePlay && d == myGroup.mainEffortDivision) continue;
             if (d.currentIntent != null && d.currentIntent.isWithdrawalOrBreakout()) continue;

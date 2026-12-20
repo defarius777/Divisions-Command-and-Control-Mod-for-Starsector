@@ -108,6 +108,7 @@ public class DivisionAITestSuite {
         testForecastDelivery();
         testForecastFrontMotion();
         testOneInboundFront();
+        testClashArrivalCards();
         testProactiveClashRelief();
         testConvergenceFormationHandoff();
         testGranularTsfcKillWindowAndSystemCoordination();
@@ -5321,6 +5322,8 @@ public class DivisionAITestSuite {
         closingProbe.engagedHostileTsfNow = 180f;
         closingProbe.mainBodyArrivalEtaSec = 18f;
         closingProbe.inboundMainBodyDivision = bcDiv;
+        closingProbe.primaryArrivalDivision = bcDiv;
+        closingProbe.primaryArrivalEtaSec = 18f;
         String closingStatus = TsfcWarroomRenderer.describeEngagementZoneForceStatus(closingProbe);
         String closingAction = TsfcWarroomRenderer.describeEngagementZoneOtcAction(closingProbe, 0, p2, 140.0f);
         boolean closingStatusOk = "CLOSING".equals(closingStatus) && closingAction.contains("Battlecruiser Div 1");
@@ -6138,6 +6141,64 @@ public class DivisionAITestSuite {
         }
     }
 
+    private static void testClashArrivalCards() {
+        var cmd = new CommanderProfile(null, "steady");
+        var p = new BattleGroupState(0, cmd);
+        var e = new BattleGroupState(1, cmd);
+        p.mainBodyContactDeveloped = true;
+        var a = new SimArena("Arrival cards", "test", p, e);
+        a.mapWidth = a.mapHeight = 18000f;
+        a.elapsedTime = 140f;
+        var fast = new DivisionState("fast", 0, 1, DivisionArchetype.CRUISER_DIVISION, "Fast", cmd);
+        p.divisions.add(fast);
+        a.addShip(fast, "fast", "Fast", "eagle", HullSize.CRUISER, 0, 0, 100, 1000, 0, 0);
+        for (int x : new int[]{-1900, 1900}) {
+            var enemy = new DivisionState("enemy" + x, 1, e.divisions.size() + 1,
+                    DivisionArchetype.BATTLESHIP_DIVISION, "Line " + x, cmd);
+            e.divisions.add(enemy);
+            a.addShip(enemy, enemy.id, enemy.displayName, "onslaught", HullSize.CAPITAL_SHIP, x, 0, 45, 1100, 0, 0);
+            var picket = new DivisionState("pick" + x, 0, p.divisions.size() + 1,
+                    DivisionArchetype.FRIGATE_DIVISION, "Picket " + x, cmd);
+            p.divisions.add(picket);
+            a.addShip(picket, picket.id, picket.displayName, "omen", HullSize.FRIGATE, x, -650, 140, 700, 0, 0);
+        }
+        divisionai.OtcAI.updateTelemetry(a.engineProxy, p);
+        divisionai.OtcAI.updateTelemetry(a.engineProxy, e);
+        for (int side : new int[]{0, 1}) {
+            fast.targetEnemyDivision = e.divisions.get(side);
+            divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, p, e, 140f + side);
+            boolean correct = p.activeEngagementZoneCount == 2;
+            StringBuilder cards = new StringBuilder();
+            for (int i = 0; i < p.activeEngagementZoneCount; i++) {
+                var zone = p.engagementZones[i];
+                String text = TsfcWarroomRenderer.describeEngagementZoneOtcAction(zone, i, p, 140f + side);
+                boolean primary = zone.primaryEnemyDivision == fast.targetEnemyDivision;
+                correct &= (text.contains("Fast closing") == primary) && zone.inboundMainBodyDivision == fast
+                        && (zone.inboundFriendlyTsf15s > 0f) == primary;
+                cards.append(zone.zoneTitle).append(": ").append(text).append("; ");
+            }
+            check(correct, "One closing card despite physical reach to both clashes: " + side, cards.toString());
+        }
+        // A faster secondary reach must not hide the actual, slower inbound formation.
+        var slow = new DivisionState("slow", 0, 4, DivisionArchetype.CRUISER_DIVISION, "Slow", cmd);
+        p.divisions.add(slow);
+        a.addShip(slow, "slow", "Slow", "eagle", HullSize.CRUISER, 0, -650, 75, 1000, 0, 0);
+        divisionai.OtcAI.updateTelemetry(a.engineProxy, p);
+        fast.targetEnemyDivision = e.divisions.get(1);
+        slow.targetEnemyDivision = e.divisions.get(0);
+        divisionai.OtcAI.updateOtcBattleZones(a.engineProxy, p, e, 143f);
+        var zone = p.engagementForContact(slow.targetEnemyDivision);
+        String text = TsfcWarroomRenderer.describeEngagementZoneOtcAction(zone, slow.activeEngagementZoneIndex, p, 143f);
+        check(zone != null && zone.inboundMainBodyDivision == fast && slow.activeEngagementZoneTtaSec > zone.mainBodyArrivalEtaSec
+                        && text.contains("Slow closing ~" + Math.round(slow.activeEngagementZoneTtaSec) + "s"),
+                "Primary arrival survives faster alternate reach", text);
+        if (zone != null) {
+            zone.reset();
+            check(zone.primaryArrivalDivision == null && zone.primaryArrivalEtaSec < 0f,
+                    "Reused zone forgets the previous arrival", zone.zoneTitle);
+        }
+    }
+
     private static void testProactiveClashRelief() {
         BattleGroupState g = new BattleGroupState(1, new CommanderProfile(null, "steady"));
         BattleGroupState foe = new BattleGroupState(0, new CommanderProfile(null, "steady"));
@@ -6201,6 +6262,55 @@ public class DivisionAITestSuite {
         check(reachable && retained && released && g.reinforcingDivision == null,
                 "OTC proactive relief: skip unreachable clash, preserve switch time, release and respect authority",
                 "reachable=" + reachable + ", retained=" + retained + ", released=" + released + ", switch=" + switched);
+
+        // Major crisis at the far fight. No one can get there, but the closer clash is also losing.
+        DivisionState far = g.divisions.get(0);
+        far.localForceRatio = 0.4f;
+        g.engagementZones[0].inboundFriendlyTsf15s = 0f;
+        g.currentPhase = divisionai.DivisionModel.BattlePhase.REINFORCE_THE_LINE;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 36f);
+        check(g.reinforcingDivision == null && help.otcOrder.targetFriendly == null,
+                "Crisis fallback respects Fire Distribution Only", help.otcOrder.type.toString());
+        g.authority = OtcAuthority.COMMAND_BY_DIRECTION;
+        help.avgFluxLevel = .87f;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 38f);
+        check(g.reinforcingDivision == null, "No fallback with exhausted responder", help.otcOrder.type.toString());
+        help.avgFluxLevel = .1f;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 40f);
+        check(g.crisisDivision == far && g.reinforcingDivision == help && help.otcOrder.targetFriendly == near,
+                "Unreachable crisis permits local relief elsewhere", help.otcOrder.type.toString());
+        // A new responder at this flux would be rejected. Retain the active pair and its switch time.
+        help.avgFluxLevel = .48f;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 42f);
+        check(g.reinforcingDivision == help && help.otcOrder.targetFriendly == near && g.lastReinforceSwitchTime == 40f,
+                "Failed primary search preserves valid relief on replan", "switch=" + g.lastReinforceSwitchTime);
+        help.avgFluxLevel = .1f;
+        far.centroid.set(-500f, 0f);
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 44f);
+        check(g.reinforcingDivision == help && help.otcOrder.targetFriendly == far && g.lastReinforceSwitchTime == 44f,
+                "Reachable major crisis takes priority immediately", help.otcOrder.type.toString());
+        far.centroid.set(-8500f, 0f);
+        help.directOrderShipIds.add(help.id);
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 46f);
+        check(g.reinforcingDivision == null && help.otcOrder.targetFriendly == null,
+                "Local fallback cannot commandeer a player-controlled ship", help.otcOrder.type.toString());
+        help.directOrderShipIds.clear();
+
+        // A spare line is within the longer recall radius, but outside normal dispatch range.
+        var stray = new DivisionState("stray", 1, 4, DivisionArchetype.CRUISER_DIVISION,
+                "Stray", new CommanderProfile(null, "steady"));
+        float scale = Math.max(divisionai.CombatPhysicsProfile.getMapScale(arena.engineProxy),
+                divisionai.CombatPhysicsProfile.getWeaponRangeScale(arena.engineProxy));
+        stray.centroid.set(far.centroid.x + 5900f * scale, 0f);
+        arena.addShip(stray, stray.id, stray.displayName, "eagle", HullSize.CRUISER,
+                stray.centroid.x, stray.centroid.y, 75f, 1000f, 0, 0);
+        g.divisions.add(stray);
+        stray.tsfCombatPower = 45f;
+        stray.avgHullLevel = 1f;
+        g.otcEngagedMassFraction = .3f;
+        divisionai.OtcBattlePlanner.planBattle(arena.engineProxy, g, foe, far, null, 48f);
+        check(stray.otcOrder.targetFriendly == far && g.reinforcingDivision == null && help.otcOrder.targetFriendly == null,
+                "Primary stray recall prevents duplicate fallback", stray.otcOrder.type + " / " + help.otcOrder.type);
     }
 
     /**

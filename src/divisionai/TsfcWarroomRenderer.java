@@ -6261,8 +6261,8 @@ public class TsfcWarroomRenderer {
                 if (veto) return "OTC veto: avoiding crossfire";
                 if (withdrawing) return ez.vanguardOutgunnedTrap ? "Vanguard falling back" : "Our line is giving ground";
                 if ((ez.vanguardOutgunnedTrap || "CLOSING".equals(status) || "FIRE INFERIORITY".equals(status))
-                        && ez.inboundMainBodyDivision != null && ez.mainBodyArrivalEtaSec > 3f) {
-                    return ez.inboundMainBodyDivision.displayName + " closing ~" + Math.round(ez.mainBodyArrivalEtaSec) + "s";
+                        && ez.primaryArrivalDivision != null && ez.primaryArrivalEtaSec > 3f) {
+                    return ez.primaryArrivalDivision.displayName + " closing ~" + Math.round(ez.primaryArrivalEtaSec) + "s";
                 }
                 if (ez.vanguardOutgunnedTrap) return "Vanguard exposed";
                 if (screening) return "Our wing is screening";

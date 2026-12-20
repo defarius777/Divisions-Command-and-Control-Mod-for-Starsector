@@ -3534,10 +3534,16 @@ public class OtcAI {
                                 bestEz.enemyCog, SCRATCH_EZ_EVX_SUM[bestSlot] / ew, SCRATCH_EZ_EVY_SUM[bestSlot] / ew,
                                 trueTta, tsf);
                     }
-                    if (isOwn && isHeavyMain && trueTta <= 90.0f
-                            && (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec)) {
-                        bestEz.mainBodyArrivalEtaSec = trueTta;
-                        bestEz.inboundMainBodyDivision = d;
+                    if (isOwn && isHeavyMain && trueTta <= 90.0f) {
+                        // Other zones may use this division's reach, but only its best clash can name it.
+                        if (bestEz.primaryArrivalEtaSec < 0f || trueTta < bestEz.primaryArrivalEtaSec) {
+                            bestEz.primaryArrivalEtaSec = trueTta;
+                            bestEz.primaryArrivalDivision = d;
+                        }
+                        if (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec) {
+                            bestEz.mainBodyArrivalEtaSec = trueTta;
+                            bestEz.inboundMainBodyDivision = d;
+                        }
                     }
                 }
 
