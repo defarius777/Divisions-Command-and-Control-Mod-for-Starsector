@@ -4920,6 +4920,36 @@ public class TsfcWarroomRenderer {
                 GL11.glEnd();
             }
 
+            /** Negative means an isolated clash. Leave a gutter on both sides of each shared midpoint. */
+            public static float sectorHalfWidth(BattleGroupState group, int index, float scale) {
+                DivisionModel.OtcEngagementZone zone = group.engagementZones[index];
+                if (!zone.active || zone.frontKey == 0) return -1f;
+                float nearest = Float.MAX_VALUE;
+                for (int i = 0; i < group.activeEngagementZoneCount; i++) {
+                    DivisionModel.OtcEngagementZone peer = group.engagementZones[i];
+                    if (i != index && peer.active && peer.frontKey == zone.frontKey) {
+                        nearest = Math.min(nearest, Math.abs(peer.frameU - zone.frameU));
+                    }
+                }
+                if (nearest == Float.MAX_VALUE) return -1f;
+                return Math.max(0f, Math.min(zone.radius * scale, nearest * scale * 0.5f - 3f));
+            }
+
+            // Open at the center so the reticle and ships remain visible. End caps face our line.
+            private static void drawSectorBracket(float cx, float cy, float ax, float ay, float half) {
+                float gap = Math.min(8f, half * 0.35f);
+                float cap = Math.min(7f, half * 0.45f);
+                GL11.glBegin(GL11.GL_LINES);
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    float x = cx + sign * ay * half, y = cy - sign * ax * half;
+                    GL11.glVertex2f(cx + sign * ay * gap, cy - sign * ax * gap);
+                    GL11.glVertex2f(x, y);
+                    GL11.glVertex2f(x, y);
+                    GL11.glVertex2f(x - ax * cap, y - ay * cap);
+                }
+                GL11.glEnd();
+            }
+
             private static void renderBattleGroupOtcZonesGeometry(
                     CombatEngineAPI engine,
                     BattleGroupState group,
@@ -5006,10 +5036,11 @@ public class TsfcWarroomRenderer {
                         DivisionModel.OtcEngagementZone ez = group.engagementZones[ei];
                         if (ez == null || !ez.active) continue;
                         String fStatus = describeEngagementZoneForceStatus(ez);
+                        float half = sectorHalfWidth(group, ei, scale);
                         float r, g, b, ringA;
                         if ("FIRE INFERIORITY".equals(fStatus)) {
                             r = 1.00f; g = 0.44f; b = 0.34f; ringA = 0.78f;
-                        } else if (ez.exposedFlankScore >= 18f) {
+                        } else if (half < 0f && ez.exposedFlankScore >= 18f) {
                             r = 1.00f; g = 0.82f; b = 0.28f; ringA = 0.74f;
                         } else if ("FIRE SUPERIORITY".equals(fStatus)) {
                             r = 0.34f; g = 0.94f; b = 0.80f; ringA = 0.70f;
@@ -5021,10 +5052,14 @@ public class TsfcWarroomRenderer {
                         float radPx = Math.max(18f, ez.radius * scale);
                         GL11.glLineWidth(("FIRE INFERIORITY".equals(fStatus) || ez.exposedFlankScore >= 18f) ? 1.85f : 1.45f);
                         GL11.glColor4f(r, g, b, ringA * 0.86f * fade);
-                        drawScreenDashedRingRaw(cx, cy, radPx, 28);
+                        if (half < 0f) {
+                            drawScreenDashedRingRaw(cx, cy, radPx, 28);
+                        } else if (half >= 4f) {
+                            drawSectorBracket(cx, cy, group.battleZoneAxisX, group.battleZoneAxisY, half);
+                        }
 
                         // Crisp clash-center reticle
-                        float cr = 4.8f;
+                        float cr = half < 0f ? 4.8f : Math.min(4.8f, half * 0.24f);
                         GL11.glLineWidth(1.4f);
                         GL11.glColor4f(r, g, b, Math.min(1f, ringA * 1.1f) * fade);
                         GL11.glBegin(GL11.GL_LINES);
@@ -6534,13 +6569,19 @@ public class TsfcWarroomRenderer {
                         // A carrier screen reports posture; never suppress a live clash behind it.
                         String forceStatus = describeEngagementZoneForceStatus(ez);
                         String actionLine = describeEngagementZoneOtcAction(ez, ei, group, now);
-                        boolean hasExposedFlank = ez.exposedFlankScore >= 18f && !"FIRE INFERIORITY".equals(forceStatus);
+                        boolean sector = sectorHalfWidth(group, ei, scale) >= 0f;
+                        boolean hasExposedFlank = !sector && ez.exposedFlankScore >= 18f && !"FIRE INFERIORITY".equals(forceStatus);
                         Color hdrCol = resolveForceBalanceColor(forceStatus, hasExposedFlank);
                         Color subCol = "FIRE INFERIORITY".equals(forceStatus) ? CARD_COL_ALERT_SUBTEXT : CARD_COL_SUBTEXT;
 
                         float offR = Math.min(400f, Math.max(190f, ez.radius * 0.42f));
                         float dirSign = "REAR SECTOR".equals(ez.zoneTitle) ? -1f : 1f;
                         float latPush = (ez.frameU < -320f) ? -140f : (ez.frameU > 320f ? 140f : 0f);
+                        if (sector) {
+                            // Keep cards off the line and let the shared layout separate nearby labels.
+                            offR = Math.max(offR, 48f / scale);
+                            latPush = Math.copySign(Math.min(Math.abs(ez.frameU) * 0.45f, 85f / scale), ez.frameU);
+                        }
                         float wx = ez.center.x + ax * offR * dirSign + px * latPush;
                         float wy = ez.center.y + ay * offR * dirSign + py * latPush;
 

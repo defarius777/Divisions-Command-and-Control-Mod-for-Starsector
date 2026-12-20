@@ -102,7 +102,7 @@ final class OpeningDiscipline {
         }
     }
 
-    static void trim(CombatEngineAPI engine, DivisionState d, ShipAPI ship, BattleGroupState group) {
+    static boolean trim(CombatEngineAPI engine, DivisionState d, ShipAPI ship, BattleGroupState group) {
         if (d.openingPaceShip != ship || d.openingPaceContact == null || group == null
                 || engine.getTotalElapsedTime(false) > d.openingPaceUntil || !ready(ship)
                 || (d.currentIntent != DivisionIntentType.WORK_FLANK && d.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE
@@ -110,17 +110,18 @@ final class OpeningDiscipline {
                 || !d.directOrderShipIds.isEmpty() || d.isUnderAnyPlayerCommandOrder() || d.lastIntentSource.isPlayerDirectOrder()
                 || OtcAI.isPlayerManuallyPiloting(engine, ship) || OtcAI.isFullAssaultActive(engine, group)
                 || ShipCaptainAI.isSurvivalBreakOffActive(ship) || ShipCaptainAI.isBearingHoldActive(ship)
-                || !visible(d.openingPaceContact, engine.getFogOfWar(d.side))) return;
+                || !visible(d.openingPaceContact, engine.getFogOfWar(d.side))) return false;
         Vector2f p = ship.getLocation(), q = d.openingPaceContact.getLocation();
         float dx = q.x - p.x, dy = q.y - p.y;
         float dist = (float) Math.sqrt(dx * dx + dy * dy);
         float advance = ship.getVelocity().x * dx + ship.getVelocity().y * dy;
-        if (advance <= dist * Math.max(15f, ship.getMaxSpeed() * 0.42f)) return;
+        if (advance <= dist * Math.max(15f, ship.getMaxSpeed() * 0.42f)) return false;
         float angle = (float) Math.toRadians(ship.getFacing());
-        if (Math.cos(angle) * dx + Math.sin(angle) * dy < 0.70f * dist) return;
+        if (Math.cos(angle) * dx + Math.sin(angle) * dy < 0.70f * dist) return false;
         // Do not override turning, lateral thrust, weapons, or backwards extraction.
         ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
         ship.giveCommand(ShipCommand.DECELERATE, null, 0);
+        return true;
     }
 
     private static boolean visible(ShipAPI s, FogOfWarAPI fog) {

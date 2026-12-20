@@ -243,7 +243,9 @@ final class DivisionFrontageAndStationPipeline {
             applyInterDivisionStationDeconfliction(engine, div, myGroup, enemy, enemyTrackable, fullAssault, now);
             if (delaying) {
                 Vector2f ordered = div.otcOrder.station;
-                float dx = ordered.x - div.centroid.x, dy = ordered.y - div.centroid.y;
+                // Both delay orders record the original offset. The remaining distance
+                // vanishes at the station and reverses after overshoot.
+                float dx = div.spaceOffsetVector.x, dy = div.spaceOffsetVector.y;
                 float lenSq = dx * dx + dy * dy;
                 float lost = (ordered.x - div.stationPoint.x) * dx + (ordered.y - div.stationPoint.y) * dy;
                 if (lenSq > 1f && lost > 0f) div.stationPoint.translate(dx * lost / lenSq, dy * lost / lenSq);

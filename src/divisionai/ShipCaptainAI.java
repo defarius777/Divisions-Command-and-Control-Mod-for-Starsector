@@ -847,8 +847,10 @@ public final class ShipCaptainAI implements ShipAIPlugin {
         boolean handledByObjectiveHelm = tryApplyObjectiveCaptureConn(engine, ship, div, flags);
         if (!handledByObjectiveHelm) {
             arrestWrongWayRejoin(engine, ship, div, myGroupCtx, flags);
-            OpeningDiscipline.trim(engine, div, ship, myGroupCtx);
-            boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(engine, ship, div, flags, yieldToDodge);
+            boolean braking = OpeningDiscipline.trim(engine, div, ship, myGroupCtx)
+                    || (incoming && canEvadeSalvo(ship, div, skillProf, ramMode) && closingIntoSalvo(ship));
+            boolean handledByFormationStrafe = applyFormationStrafeAndBearingConn(
+                    engine, ship, div, flags, yieldToDodge, braking);
             if (!handledByFormationStrafe) {
                 applyStationSlotNewtonianBraking(engine, ship, div, flags, skillProf, ramMode);
             }
@@ -1645,7 +1647,7 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             CombatEngineAPI engine,
             ShipAPI ship,
             DivisionState div,
-            ShipwideAIFlags flags, boolean yieldToDodge) {
+            ShipwideAIFlags flags, boolean yieldToDodge, boolean braking) {
         if (engine == null || ship == null || div == null || flags == null || ship.isFighter() || ship.isRetreating()) {
             return false;
         }
@@ -1787,11 +1789,11 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             desVLeft = Math.signum(errLeft) * Math.min(strafeCap, stopStrafe);
         }
 
-        if (fullControl) {
-            // Station thrust must not veto the captain's emergency brake later in this frame.
-            // Keep a reverse correction when the station is already astern.
-            if (yieldToDodge && errFwd >= -75f) return true;
+        // A command veto lasts the whole frame. Preserve braking independently of strafe.
+        if (fullControl && !braking) {
             float dvFwd = desVFwd - vFwd;
+            // Only keep a needed reverse correction, never thrust forward into a dodge.
+            if (yieldToDodge && (errFwd >= -75f || dvFwd >= -12f)) return true;
             if (dvFwd > 4.5f) {
                 ship.blockCommandForOneFrame(ShipCommand.ACCELERATE_BACKWARDS);
                 ship.blockCommandForOneFrame(ShipCommand.DECELERATE);
@@ -4063,6 +4065,22 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     // Discipline 4: Active Incoming-Salvo Defense (Fast Missiles & Standoff Bombers)
     // -------------------------------------------------------------------------
 
+    private static boolean canEvadeSalvo(ShipAPI ship, DivisionState div, ShipSkillProfile skillProf,
+                                         DivisionRammingMode ramMode) {
+        if (SALVO_SCRATCH[0] < 650f || SALVO_SCRATCH[1] > 2.10f || ship.getVelocity() == null
+                || (ship.getFluxTracker() != null && ship.getFluxTracker().isOverloadedOrVenting())) return false;
+        boolean negationVeto = hasActiveNegationVeto(div);
+        boolean allOutCharge = div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
+                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
+                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)));
+        return !allOutCharge;
+    }
+
+    private static boolean closingIntoSalvo(ShipAPI ship) {
+        Vector2f v = ship.getVelocity();
+        return v.x * SALVO_SCRATCH[2] + v.y * SALVO_SCRATCH[3] > 55f;
+    }
+
     private static void applyIncomingOrdnanceDefense(
             CombatEngineAPI engine,
             ShipAPI ship,
@@ -4089,17 +4107,9 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             stampCaptainVentVeto(engine, ship);
         }
 
-        boolean negationVeto = hasActiveNegationVeto(div);
-        boolean allOutCharge = div.currentIntent == DivisionIntentType.RUN_THE_GAUNTLET
-                || (!negationVeto && (div.currentIntent == DivisionIntentType.PRESS_HOME
-                || (skillProf != null && skillProf.isDesignedToRam && ramMode != DivisionRammingMode.OFF)));
-
-        // 2. Kill Head-On Closing Velocity & Side-Slip Heavy Salvos:
-        // Charging at 400+ su/s straight into a 1,200 su/s torpedo cuts PD engagement time by ~35%.
-        Vector2f vel = ship.getVelocity();
-        if (!allOutCharge && inboundDmg >= 650f && minTti <= 2.10f && vel != null) {
-            float vIntoSalvo = vel.x * tx + vel.y * ty;
-            if (vIntoSalvo > 55f) {
+        // Brake before a head-on impact; lateral evasion has a shorter window.
+        if (canEvadeSalvo(ship, div, skillProf, ramMode)) {
+            if (closingIntoSalvo(ship)) {
                 ship.blockCommandForOneFrame(ShipCommand.ACCELERATE);
                 if (skillProf != null && skillProf.category != null && skillProf.category.isLinearVector()) {
                     ship.blockCommandForOneFrame(ShipCommand.USE_SYSTEM);

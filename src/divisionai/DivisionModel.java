@@ -478,6 +478,8 @@ public class DivisionModel {
      */
     public static class OtcEngagementZone {
         public static final int MAX_ZONES = 6;
+        /** Same nonzero key for neighboring sectors of one front, valid only for this update. */
+        public int frontKey;
 
         public boolean active = false;
         /** Stable cluster identity across ticks (matched by spatial/objective proximity for zero-strobe UI & C2). */
@@ -540,6 +542,7 @@ public class DivisionModel {
         // C2-INV-53: additional closing surface forces, never part of immediate or 15s relief.
         float lateFriendly, lateHostile;
         DivisionState closingLine;
+        float closingLineEtaSec = -1f;
         public float outlookFriendly() { return projectedFriendlyTsf() + lateFriendly; }
         public float outlookHostile() { return projectedHostileTsf() + lateHostile; }
         public float getHorizon30sForceRatio() { return outlookFriendly() / Math.max(4f, outlookHostile()); }
@@ -576,6 +579,7 @@ public class DivisionModel {
 
         public void reset() {
             active = false;
+            frontKey = 0;
             radius = 900f;
             frameS = 0f;
             frameU = 0f;
@@ -587,6 +591,7 @@ public class DivisionModel {
             deferredFriendly = deferredHostile = 0f;
             lateFriendly = lateHostile = 0f;
             closingLine = null;
+            closingLineEtaSec = -1f;
             mainBodyArrivalEtaSec = -1f;
             inboundMainBodyDivision = null;
             primaryArrivalEtaSec = -1f;

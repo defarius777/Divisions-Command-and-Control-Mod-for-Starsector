@@ -648,7 +648,7 @@ public final class DivisionCodexSetup {
                 .icon(c2Icon,
                         "%s - Cycles fleet echelons and battlezones (OTC sectors plus each division's 3 TSFC-deformed Strike, Engage, and Rear engagement bands), OTC tasking, formation slots, and division intent.",
                         "C2")
-                .p("Battlezone headers compare firepower in range now. %s appears only when incoming forces change the projected balance. A division marked reinforcing has a live relief order.", "15s")
+                .p("Brackets mark adjacent sectors of one battleline. Rings mark separate fights. Headers compare firepower in range now. A %s or %s forecast shows a change in balance. Reinforcing means a live relief order.", "15s", "30s")
                 .icon(divIcon,
                         "%s - Cycles division bubbles and callsign labels on the Tactical Map (%s, %s, %s, %s).",
                         "Division Overlay", "On", "Bubbles Only", "Text Only", "Off")

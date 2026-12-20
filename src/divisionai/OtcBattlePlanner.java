@@ -220,9 +220,10 @@ public class OtcBattlePlanner {
         //    division from across the field; a minor one (a small division in trouble) only gets a close neighbour.
         myGroup.crisisDivision = (myGroup.currentPhase == BattlePhase.REINFORCE_THE_LINE) ? endangeredDiv : null;
         boolean tryLocalRelief = false;
+        DivisionState previousResponder = myGroup.reinforcingDivision;
+        int taskedBeforeRelief = tasked.size();
+        DivisionState failedMinor = null;
         if (reservePlay && myGroup.crisisDivision != null) {
-            DivisionState previousResponder = myGroup.reinforcingDivision;
-            int taskedBeforeRelief = tasked.size();
             assignReinforcement(engine, myGroup, myGroup.crisisDivision, getEffectiveReinforceMaxDist(engine), true, active, now, expires, tasked);
             // Spec 01 C2-INV-13: If `assignReinforcement` found no relief division (e.g. only `mainEffortDivision` is
             // marching unengaged in empty space) and the crisis division is outnumbered (< 0.76x), recall the stray line;
@@ -249,6 +250,14 @@ public class OtcBattlePlanner {
                     && minorEndangeredDiv.effectiveEngagementLevel >= 0.25f) {
                 recallUnengagedStrayLineDivision(engine, myGroup, enemyGroup, minorEndangeredDiv, active, now, expires, tasked);
             }
+            // C2-INV-55: a remote picket can be the worst ratio without being reachable.
+            if (myGroup.reinforcingDivision == null && tasked.size() == taskedBeforeRelief
+                    && myGroup.currentPhase != BattlePhase.GENERAL_CHASE && !endgameMopUp
+                    && !OtcAI.isPursuitBattle(engine, myGroup) && myGroup.currentPhase != BattlePhase.FIGHTING_RETIREMENT) {
+                myGroup.reinforcingDivision = previousResponder;
+                failedMinor = minorEndangeredDiv;
+                tryLocalRelief = true;
+            }
         } else {
             tryLocalRelief = true;
         }
@@ -270,7 +279,7 @@ public class OtcBattlePlanner {
                 float maxDist = getEffectiveCloseReinforceMaxDist(engine);
                 float bestSectorNeed = 0f;
                 for (DivisionState cand : active) {
-                    if (cand == null || cand == myGroup.crisisDivision || !cand.isAbleCombatEffective()
+                    if (cand == null || cand == myGroup.crisisDivision || cand == failedMinor || !cand.isAbleCombatEffective()
                             || cand.effectiveEngagementLevel < 0.25f) continue;
                     float zSup = -1f;
                     float zDem = 0f;
@@ -306,7 +315,7 @@ public class OtcBattlePlanner {
                                 && now - myGroup.lastReinforceSwitchTime < 15f;
                         if (need <= bestSectorNeed && !renewing) continue;
                         DivisionState available = selectReinforcement(engine, myGroup, cand, maxDist,
-                                false, active, now, tasked);
+                                false, active, now, tasked, failedMinor);
                         if (available == null) continue;
                         if (renewing && available == incumbent) {
                             responder = incumbent;
@@ -321,7 +330,7 @@ public class OtcBattlePlanner {
                     }
                 }
                 commitReinforcement(engine, myGroup, sectorInferiorityDiv, responder, false, now, expires, tasked);
-                if (myGroup.crisisDivision == null && myGroup.reinforcingDivision == null
+                if (failedMinor == null && myGroup.crisisDivision == null && myGroup.reinforcingDivision == null
                         && myGroup.otcEngagedMassFraction < 0.45f) {
                     DivisionState engagedPressuredAnchor = null;
                     float bestAnchorFp = -1f;
@@ -1991,14 +2000,50 @@ public class OtcBattlePlanner {
                 && (now - myGroup.lastReinforceSwitchTime) < 15.0f) {
             crisis = existingReinf.otcOrder.targetFriendly;
         }
-        DivisionState best = selectReinforcement(engine, myGroup, crisis, maxDist, majorCrisis, active, now, tasked);
+        DivisionState best = selectReinforcement(engine, myGroup, crisis, maxDist, majorCrisis, active, now, tasked, null);
         commitReinforcement(engine, myGroup, crisis, best, majorCrisis, now, expires, tasked);
+    }
+
+    // C2-INV-55: release only actual surplus, not an apparent edge bought by the departing guns.
+    private static boolean canShiftBattleZone(CombatEngineAPI engine, BattleGroupState g,
+            DivisionState d, DivisionState crisis, Set<DivisionState> tasked, float scale) {
+        int from = d.activeEngagementZoneIndex, to = crisis.activeEngagementZoneIndex;
+        if (g.currentPhase != BattlePhase.GENERAL_ENGAGEMENT || !g.authority.isBinding()
+                || from < 0 || to < 0 || from == to || from >= g.activeEngagementZoneCount || to >= g.activeEngagementZoneCount
+                || d.activeEngagementZoneTtaSec > 3.5f || crisis.activeEngagementZoneTtaSec > 3.5f
+                || g.fleetFeignedRetreatActive || g.fleetTradeSpaceActive || OtcAI.isPursuitBattle(engine, g)
+                || OtcAI.isFullAssaultActive(engine, g) || tasked.contains(crisis)
+                || d == g.mainEffortDivision || d.isDesignatedMainEffort || d.isDesignatedReserve
+                || d.isCoveringFriend || d.isRefusedWingScreen || d.isCrushedWingStrike || d.wolfpackLureRole
+                || d.hasShipNeedingHelp || d.avgHullLevel < .72f || d.localForceRatio < 1.25f
+                || !d.directOrderShipIds.isEmpty() || d.underDirectStrikeCraftOrder || d.targetObjective != null
+                || (g.strikePlan != null && g.strikePlan.participants.contains(d))
+                || (d.currentIntent != DivisionIntentType.CLOSE_AND_ENGAGE && d.currentIntent != DivisionIntentType.WORK_FLANK
+                    && d.currentIntent != DivisionIntentType.REINFORCE_DIVISION)) return false;
+        var source = g.engagementZones[from];
+        var dest = g.engagementZones[to];
+        if (!source.active || !dest.active || source.persistentId == dest.persistentId
+                || source.primaryEnemyDivision == null || dest.primaryEnemyDivision == null
+                || source.engagedFriendlyDivCount < 2 || source.engagedHostileTsfNow <= 0f
+                || dest.engagedHostileTsfNow < 18f || dest.getHorizon15sForceRatio() >= .75f
+                || crisis.effectiveEngagementLevel < .25f || !crisis.isAbleCombatEffective()) return false;
+        DivisionState line = source.leadFriendlyDivision;
+        if (line == null || line == d || line.activeEngagementZoneIndex != from || !line.isAbleCombatEffective()
+                || line.effectiveEngagementLevel < .25f || line.avgFluxLevel >= .58f || line.hasShipNeedingHelp
+                || line.currentIntent == null || line.currentIntent.isWithdrawalOrBreakout()
+                || line.currentIntent == DivisionIntentType.TRADE_SPACE_FOR_TIME || line.currentIntent == DivisionIntentType.FEIGNED_RETREAT
+                || line.currentIntent == DivisionIntentType.REINFORCE_DIVISION || line.activeEngagementZoneTtaSec > 3.5f
+                || tasked.contains(line) || OtcAI.isDivisionUnderPlayerOverride(line)) return false;
+        // Count deliverable opposition without relying on the old lead or friendly arrivals.
+        float left = source.engagedFriendlyTsfNow - d.getLiveTsfPower();
+        float worst = source.engagedHostileTsfNow + source.deliverableHostile() + source.lateHostile;
+        return left >= 1.25f * worst && OtcAI.computeDivisionTimeToActionSec(d, dest.enemyCog, dest.radius, scale) <= 15f;
     }
 
     // Ranking must not issue an order or change the previous assignment while other clashes compete.
     private static DivisionState selectReinforcement(CombatEngineAPI engine, BattleGroupState myGroup,
             DivisionState crisis, float maxDist, boolean majorCrisis, List<DivisionState> active,
-            float now, Set<DivisionState> tasked) {
+            float now, Set<DivisionState> tasked, DivisionState excluded) {
         if (crisis.localForceRatio >= 0.85f) return null;
         boolean crisisIsLightFrigate = crisis.archetype != null && crisis.archetype.isFrigateArchetype();
         float minorIgnoreFpCap = Math.max(18f, myGroup.totalFriendlyStrength * 0.10f);
@@ -2013,9 +2058,10 @@ public class OtcBattlePlanner {
         boolean linePlay = myGroup.isPlayEnabled(OtcPlay.LINE_AND_FIRE_DISTRIBUTION);
         DivisionState best = null;
         float bestScore = -Float.MAX_VALUE;
+        boolean bestIsShift = false;
 
         for (DivisionState d : active) {
-            if (d == crisis || d == myGroup.crisisDivision || tasked.contains(d)) continue;
+            if (d == excluded || d == crisis || d == myGroup.crisisDivision || tasked.contains(d)) continue;
             if (d.archetype.isCarrierArchetype() || d.archetype == DivisionArchetype.SERVICE_GROUP) continue;
             if (linePlay && d == myGroup.mainEffortDivision) continue;
             if (d.currentIntent != null && d.currentIntent.isWithdrawalOrBreakout()) continue;
@@ -2023,16 +2069,21 @@ public class OtcBattlePlanner {
             if (d.avgFluxLevel >= maxReliefFlux) continue;
             boolean selfEngaged = d.localEnemyStrength >= 12f && d.localForceRatio < 1.0f;
             if (selfEngaged) continue;
-            // Do not yank a division out of an active favorable gunfight for a minor non-crisis skirmish
-            if (!majorCrisis && d != myGroup.reinforcingDivision
-                    && (d.firepowerInRangeUptime >= 0.18f || d.inRangeFirepowerScore > 16f)
-                    && d.localForceRatio >= 0.85f
-                    && (d.otcOrder.targetEnemy == null || !d.otcOrder.targetEnemy.isOverkilled)) {
-                continue;
-            }
             float rScale = CombatPhysicsProfile.getWeaponRangeScale(engine);
             float dist = DivisionUiWidgets.distance(d.centroid, crisis.centroid);
             if (dist > maxDist) continue;
+            // A silent turn or an overkill flag does not prove the source can spare the guns.
+            boolean firing = d.firepowerInRangeUptime >= .18f || d.inRangeFirepowerScore > 16f;
+            boolean shift = !majorCrisis && d.activeEngagementZoneIndex >= 0
+                    && d.activeEngagementZoneIndex != crisis.activeEngagementZoneIndex
+                    && d.activeEngagementZoneTtaSec <= 3.5f
+                    && (d.effectiveEngagementLevel >= .25f || d == myGroup.reinforcingDivision || firing);
+            if (shift) {
+                if (!canShiftBattleZone(engine, myGroup, d, crisis, tasked, rScale)) continue;
+            } else if (!majorCrisis && d != myGroup.reinforcingDivision && firing && d.localForceRatio >= .85f
+                    && (d.otcOrder.targetEnemy == null || !d.otcOrder.targetEnemy.isOverkilled)) {
+                continue;
+            }
             boolean isHeavyLineReinforcer = d.archetype != null && d.archetype.isHeavyLineArchetype();
             boolean isLightFlankerCrisis = (crisis.archetype != null && crisis.archetype.isFrigateArchetype())
                     || crisis.getLiveTsfPower() < 16f;
@@ -2098,7 +2149,9 @@ public class OtcBattlePlanner {
             if (isReserve) score += 800f;
             if (d == myGroup.reinforcingDivision) score += (d.avgFluxLevel < 0.62f ? 520f : 400f);
             if (d.isFastFlanker) score += 150f;
-            if (score > bestScore) {
+            // Exhaust ordinary close relief before breaking off a winning fight.
+            if (best == null || (bestIsShift != shift ? bestIsShift : score > bestScore)) {
+                bestIsShift = shift;
                 bestScore = score;
                 best = d;
             }
@@ -3822,7 +3875,7 @@ public class OtcBattlePlanner {
             // Unlike an emergency, require a ready line actually closing on THIS fight.
             boolean early = !ez.vanguardOutgunnedTrap;
             DivisionState line = early ? ez.closingLine : ez.inboundMainBodyDivision;
-            float eta = early ? ez.primaryArrivalEtaSec : ez.mainBodyArrivalEtaSec;
+            float eta = early ? ez.closingLineEtaSec : ez.mainBodyArrivalEtaSec;
             if (line == null || eta <= 8f) continue;
             // Trading space discounts the screen's own fire. Do not let that discount
             // reverse the order at the very next evaluation, or move the goal every tick.

@@ -3236,6 +3236,103 @@ public class OtcAI {
         return x;
     }
 
+    // C2-INV-56. Project only the visible contacts gathered for this observer.
+    private static final int[] FRONT_ROOT = new int[MAX_EZ_ENEMY];
+    private static final int[] FRONT_KEY = new int[MAX_EZ_ENEMY];
+    private static final float[] FRONT_U = new float[MAX_EZ_ENEMY];
+    private static final boolean[] FRONT_HELD = new boolean[MAX_EZ_ENEMY];
+    private static final Vector2f FRONT_POINT = new Vector2f();
+    private static final int[] PREV_FRONT = new int[DivisionModel.OtcEngagementZone.MAX_ZONES];
+    private static final DivisionState[] PREV_LEAD = new DivisionState[DivisionModel.OtcEngagementZone.MAX_ZONES];
+
+    /** Each surface division can anchor only its closest immediate contact, even with overlapping ranges. */
+    private static void markLocalFights(BattleGroupState group, int count, float px, float py, float scale) {
+        if (group == null) return;
+        for (int k = 0; k < group.divisions.size(); k++) {
+            DivisionState d = group.divisions.get(k);
+            if (d == null || d.centroid == null || !d.isAbleCombatEffective() || d.getLiveTsfPower() < 2.5f
+                    || d.archetype == DivisionArchetype.SERVICE_GROUP
+                    || (d.archetype != null && d.archetype.isCarrierArchetype())) continue;
+            int nearest = -1;
+            float best = Float.MAX_VALUE;
+            for (int i = 0; i < count; i++) {
+                float dx = SCRATCH_EZ_EX[i] - d.centroid.x, dy = SCRATCH_EZ_EY[i] - d.centroid.y;
+                float dist = dx * dx + dy * dy;
+                if (dist > best || (dist == best && nearest >= 0 && FRONT_U[i] >= FRONT_U[nearest])) continue;
+                nearest = i;
+                best = dist;
+            }
+            if (nearest < 0 || SCRATCH_EZ_EVIS_UNAVAIL[nearest]) continue;
+            FRONT_POINT.set(SCRATCH_EZ_EX[nearest], SCRATCH_EZ_EY[nearest]);
+            float lateral = d.centroid.x * px + d.centroid.y * py;
+            if (Math.abs(lateral - FRONT_U[nearest]) <= 520f * scale
+                    && computeDivisionTimeToActionSec(d, FRONT_POINT, 0f, scale) <= 3.5f) {
+                FRONT_HELD[nearest] = true;
+            }
+        }
+    }
+
+    private static int previousSector(int contact, int prevCount) {
+        for (int p = 0; p < prevCount; p++) {
+            if (PREV_FRONT[p] != 0 && PREV_LEAD[p] == SCRATCH_EZ_EDIV[contact]) return p;
+        }
+        return -1;
+    }
+
+    /** Refine a connected line before power accounting, never at the expense of a separate fight. */
+    private static void splitLocalFronts(BattleGroupState group, BattleGroupState allies, int count,
+            int prevCount, float px, float py, float scale) {
+        int spare = DivisionModel.OtcEngagementZone.MAX_ZONES;
+        for (int i = 0; i < count; i++) {
+            FRONT_ROOT[i] = findEzRoot(i);
+            if (FRONT_ROOT[i] == i) spare--;
+            FRONT_U[i] = SCRATCH_EZ_EX[i] * px + SCRATCH_EZ_EY[i] * py;
+            FRONT_KEY[i] = 0;
+            FRONT_HELD[i] = false;
+        }
+        if (spare <= 0 || count < 2) return;
+        markLocalFights(group, count, px, py, scale);
+        markLocalFights(allies, count, px, py, scale);
+        for (int root = 0; root < count && spare > 0; root++) {
+            if (FRONT_ROOT[root] != root) continue;
+            int left = -1, right = -1;
+            for (int i = 0; i < count; i++) {
+                if (FRONT_ROOT[i] != root || !FRONT_HELD[i]) continue;
+                if (left < 0 || FRONT_U[i] < FRONT_U[left]) left = i;
+                if (right < 0 || FRONT_U[i] > FRONT_U[right]) right = i;
+            }
+            if (left == right) continue;
+            int l = previousSector(left, prevCount), r = previousSector(right, prevCount);
+            boolean continuing = l >= 0 && r >= 0 && PREV_FRONT[l] == PREV_FRONT[r];
+            float span = FRONT_U[right] - FRONT_U[left];
+            if (span < (continuing ? 1200f : 1450f) * scale) continue;
+            int middle = -1;
+            float clearance = 0f;
+            if (spare >= 2) {
+                for (int i = 0; i < count; i++) {
+                    if (FRONT_ROOT[i] != root || !FRONT_HELD[i]) continue;
+                    float gap = Math.min(FRONT_U[i] - FRONT_U[left], FRONT_U[right] - FRONT_U[i]);
+                    int m = previousSector(i, prevCount);
+                    boolean keep = continuing && m >= 0 && PREV_FRONT[m] == PREV_FRONT[l];
+                    if (gap >= (keep ? 1000f : 1200f) * scale && (gap > clearance
+                            || (gap == clearance && middle >= 0 && FRONT_U[i] < FRONT_U[middle]))) {
+                        middle = i;
+                        clearance = gap;
+                    }
+                }
+            }
+            // Give each contact one home. The original roots were frozen before rewriting any parent.
+            float lo = (FRONT_U[left] + FRONT_U[middle < 0 ? right : middle]) * 0.5f;
+            float hi = middle < 0 ? lo : (FRONT_U[middle] + FRONT_U[right]) * 0.5f;
+            for (int i = 0; i < count; i++) {
+                if (FRONT_ROOT[i] != root) continue;
+                SCRATCH_EZ_PARENT[i] = FRONT_U[i] <= lo ? left : FRONT_U[i] <= hi ? middle : right;
+                FRONT_KEY[i] = root + 1;
+            }
+            spare -= middle < 0 ? 1 : 2;
+        }
+    }
+
     /**
      * Spec 01 C2-INV-22: Builds 1..K data-driven Contested Engagement Zones from live FoW-visible enemy contacts and
      * engaged/closing friendly forces, preserving persistent cluster IDs across ticks so Battle Zones never blink out
@@ -3261,6 +3358,8 @@ public class OtcAI {
                 SCRATCH_EZ_PREV_X[prevCount] = ez.center.x;
                 SCRATCH_EZ_PREV_Y[prevCount] = ez.center.y;
                 SCRATCH_EZ_PREV_ID[prevCount] = ez.persistentId;
+                PREV_FRONT[prevCount] = ez.frontKey;
+                PREV_LEAD[prevCount] = ez.primaryEnemyDivision;
                 SCRATCH_EZ_PREV_TITLE[prevCount] = ez.zoneTitle;
                 SCRATCH_EZ_PREV_OBJ[prevCount] = ez.anchorObjective;
                 SCRATCH_EZ_PREV_USED[prevCount] = false;
@@ -3384,6 +3483,8 @@ public class OtcAI {
             }
         }
 
+        splitLocalFronts(myGroup, allyGroup, eCnt, prevCount, px, py, rScale);
+
         // 3. Aggregate raw spatial components (enemy CoG, primary enemy, flank score; TTA reach partitioning runs after Step 4)
         int rawClusters = 0;
         for (int i = 0; i < DivisionModel.OtcEngagementZone.MAX_ZONES; i++) {
@@ -3431,6 +3532,7 @@ public class OtcAI {
             SCRATCH_EZ_EVX_SUM[slot] += SCRATCH_EZ_EVX[i] * w;
             SCRATCH_EZ_EVY_SUM[slot] += SCRATCH_EZ_EVY[i] * w;
             DivisionModel.OtcEngagementZone ez = myGroup.engagementZones[slot];
+            ez.frontKey = FRONT_KEY[i];
             ez.addContact(SCRATCH_EZ_EDIV[i]);
             if (w > SCRATCH_EZ_BEST_ETSF[slot]) {
                 SCRATCH_EZ_BEST_ETSF[slot] = w;
@@ -3504,7 +3606,11 @@ public class OtcAI {
                     // Bias toward the cluster containing d's explicit targetEnemyDivision (any member, not just primary!)
                     boolean targetsCluster = (s == targetClusterSlot);
                     float scoreTta = targetsCluster ? Math.max(0f, tta - 2.5f) : tta;
-                    if (scoreTta < bestTta) {
+                    boolean tiedHere = bestSlot >= 0 && scoreTta == bestTta && ez.frontKey != 0
+                            && ez.frontKey == myGroup.engagementZones[bestSlot].frontKey;
+                    if (scoreTta < bestTta || (tiedHere && (targetsCluster || (bestSlot != targetClusterSlot
+                            && DivisionUiWidgets.distance(d.centroid, ez.enemyCog)
+                            < DivisionUiWidgets.distance(d.centroid, myGroup.engagementZones[bestSlot].enemyCog))))) {
                         bestTta = scoreTta;
                         bestSlot = s;
                     }
@@ -3539,8 +3645,9 @@ public class OtcAI {
                 } else if (!isDivisionHeldOrUnavailableForImmediateArrival(grp, d, bestEz.enemyCog, rScale, now)) {
                     boolean late = trueTta > 15f;
                     boolean closing = false;
-                    if (!late || (trueTta <= 30f && !isCarrier && d.effectiveEngagementLevel < 0.25f
-                            && (targetClusterSlot < 0 || targetClusterSlot == bestSlot))) {
+                    boolean approachingFront = trueTta <= 30f && !isCarrier && d.effectiveEngagementLevel < 0.25f
+                            && (targetClusterSlot < 0 || targetClusterSlot == bestSlot);
+                    if (!late || approachingFront) {
                         float arrival = tsf * arrivalDiscount(trueTta);
                         float ew = Math.max(1f, SCRATCH_EZ_SUM_EW[bestSlot]);
                         boolean diverted = targetClusterSlot >= 0 && targetClusterSlot != bestSlot
@@ -3556,7 +3663,7 @@ public class OtcAI {
                             bestEz.inboundFriendlyTsf15s += arrival;
                             bestEz.deferredFriendly += deferred;
                         }
-                        closing = arrival > 0f && deferred < arrival * 0.5f
+                        closing = approachingFront && arrival > 0f && deferred < arrival * 0.5f
                                 && (bestEz.enemyCog.x - d.centroid.x) * d.velocity.x
                                  + (bestEz.enemyCog.y - d.centroid.y) * d.velocity.y > 0f;
                     }
@@ -3565,7 +3672,11 @@ public class OtcAI {
                         if (bestEz.primaryArrivalEtaSec < 0f || trueTta < bestEz.primaryArrivalEtaSec) {
                             bestEz.primaryArrivalEtaSec = trueTta;
                             bestEz.primaryArrivalDivision = d;
-                            bestEz.closingLine = closing ? d : null;
+                        }
+                        // A nearer stationary line can own the raw ETA without offering cover.
+                        if (closing && (bestEz.closingLine == null || trueTta < bestEz.closingLineEtaSec)) {
+                            bestEz.closingLine = d;
+                            bestEz.closingLineEtaSec = trueTta;
                         }
                         if (bestEz.mainBodyArrivalEtaSec < 0f || trueTta < bestEz.mainBodyArrivalEtaSec) {
                             bestEz.mainBodyArrivalEtaSec = trueTta;
