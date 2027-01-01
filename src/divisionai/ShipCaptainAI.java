@@ -104,6 +104,8 @@ public final class ShipCaptainAI implements ShipAIPlugin {
     private ShipwideAIFlags lastKnownFlags = null;
     private ShipAIConfig lastKnownConfig = null;
     private boolean inAdvance = false;
+    private DivisionState stepDivision = null;
+    private BattleGroupState stepEnemyGroup = null;
     private int activeDispatchMask = 0;
     private boolean probingDelegation = false;
     private boolean probeReachedSelf = false;
@@ -403,12 +405,38 @@ public final class ShipCaptainAI implements ShipAIPlugin {
 
     @Override
     public void advance(float dt) {
-        if (ship == null || ship.isHulk() || !ship.isAlive() || delegate == null) {
+        ShipAIPlugin inner = xcoreBeginAdvance(dt);
+        if (inner == null) {
             return;
+        }
+        boolean finished = false;
+        try {
+            inner.advance(dt);
+            finished = true;
+        } finally {
+            if (!finished) {
+                endDelegateStep();
+            }
+        }
+        xcoreEndAdvance(dt);
+    }
+
+    /**
+     * First half of {@link #advance}: everything the Ship Captain does before the underlying ship AI thinks.
+     * Returns the AI to advance next, or {@code null} if this ship needs no step. A non-null result must be followed by
+     * {@link #xcoreEndAdvance}, even if the returned AI fails.
+     *
+     * <p>{@link #advance} calls both halves itself. The optional xCORE mod finds them by name, calls them on the game
+     * thread and advances the returned AI on a worker in between. Neither mod needs the other. Everything that touches
+     * Divisions' shared state therefore has to stay in these two methods, never in the underlying AI's step.
+     */
+    public ShipAIPlugin xcoreBeginAdvance(float dt) {
+        if (ship == null || ship.isHulk() || !ship.isAlive() || delegate == null) {
+            return null;
         }
         if (inAdvance) {
             // Hard re-entrancy guard: never recurse if an external wrapper re-invokes this ShipCaptainAI mid-step
-            return;
+            return null;
         }
         CombatEngineAPI engine = activeEngine;
         if (engine != null && OtcAI.isPlayerManuallyPiloting(engine, ship)) {
@@ -417,13 +445,15 @@ public final class ShipCaptainAI implements ShipAIPlugin {
             clearIsolatedCaptainRescue(ship, resolveShipDivision(ship));
             clearBearingHold(ship);
             ship.setShipAI(null);
-            return;
+            return null;
         }
 
         inAdvance = true;
+        boolean ready = false;
         try {
             DivisionState div = resolveShipDivision(ship);
-            BattleGroupState enemyGroup = resolveOpposingBattleGroup(ship);
+            stepDivision = div;
+            stepEnemyGroup = resolveOpposingBattleGroup(ship);
 
             // 1. Pre-AI Captaincy Posture, Combat Bearing & Engine Order Telegraph (before BasicShipAI runs)
             preAdvanceGovernedCap = -1f;
@@ -462,37 +492,70 @@ public final class ShipCaptainAI implements ShipAIPlugin {
                 clearEngineTelegraphStats(ship);
             }
 
-            // 2. Delegate to underlying ShipAIPlugin (BasicShipAI or third-party AI such as AI Tweaks).
+            // 2. Hand over to the underlying ShipAIPlugin (BasicShipAI or third-party AI such as AI Tweaks).
             // Temporarily expose `delegate` on `ship.getShipAI()` so BasicShipAI's `this.ship.getAI() == this`
             // invariant and vanilla maneuvers (`ooOo` `instanceof BasicShipAI`) execute with 100% fidelity,
             // then restore `installedOuterWrapper` (`Ship$ShipAIWrapper implements AI`, zero allocation!).
             ship.setShipAI(delegate);
-            try {
-                delegate.advance(dt);
-            } finally {
-                ShipAIPlugin afterAi = ship.getShipAI();
-                if (afterAi == delegate) {
-                    ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
-                    if (installedOuterWrapper == null) {
-                        installedOuterWrapper = ship.getShipAI();
-                    }
-                } else if (afterAi != null && afterAi != installedOuterWrapper && !(afterAi instanceof ShipCaptainAI)) {
-                    if (!delegationChainContainsSelf(afterAi)) {
-                        this.delegate = unwrapDelegate(afterAi);
-                        ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
-                        this.installedOuterWrapper = ship.getShipAI();
-                    }
-                }
+            ready = true;
+            return delegate;
+        } finally {
+            if (!ready) {
+                clearStep();
             }
+        }
+    }
+
+    /** Second half of {@link #advance}. Does nothing unless {@link #xcoreBeginAdvance} returned an AI. */
+    public void xcoreEndAdvance(float dt) {
+        if (!inAdvance) {
+            return;
+        }
+        DivisionState div = stepDivision;
+        BattleGroupState enemyGroup = stepEnemyGroup;
+        try {
+            restoreOuterAfterDelegate();
 
             // 3. Post-AI Captain's Conn (runs immediately BEFORE Ship.advance drains ship.commands!)
+            CombatEngineAPI engine = activeEngine;
             if (engine != null && div != null && dt > 0f) {
                 float now = engine.getTotalElapsedTime(false);
                 this.lastConnFrameTime = now;
                 applyCaptainConnPostAdvance(engine, ship, div, enemyGroup);
             }
         } finally {
-            inAdvance = false;
+            clearStep();
+        }
+    }
+
+    /** The underlying AI threw: put the wrapper back and skip the Captain's Conn. */
+    private void endDelegateStep() {
+        try {
+            restoreOuterAfterDelegate();
+        } finally {
+            clearStep();
+        }
+    }
+
+    private void clearStep() {
+        inAdvance = false;
+        stepDivision = null;
+        stepEnemyGroup = null;
+    }
+
+    private void restoreOuterAfterDelegate() {
+        ShipAIPlugin afterAi = ship.getShipAI();
+        if (afterAi == delegate) {
+            ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
+            if (installedOuterWrapper == null) {
+                installedOuterWrapper = ship.getShipAI();
+            }
+        } else if (afterAi != null && afterAi != installedOuterWrapper && !(afterAi instanceof ShipCaptainAI)) {
+            if (!delegationChainContainsSelf(afterAi)) {
+                this.delegate = unwrapDelegate(afterAi);
+                ship.setShipAI(installedOuterWrapper != null ? installedOuterWrapper : this);
+                this.installedOuterWrapper = ship.getShipAI();
+            }
         }
     }
 

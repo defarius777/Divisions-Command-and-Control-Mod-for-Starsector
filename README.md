@@ -119,6 +119,7 @@ During combat, press **`Tab`** to open the Command Window (Tactical Map):
 - **Compatibility Notes:**
   - **All Faction Mods, Ship Packs, Weapon Packs & Nexerelin:** 100% compatible (139 vanilla and modded factions have built-in cultural naming & fleet doctrines; unknown factions are dynamically profiled).
   - **Ship AI Mods (e.g., *AI Tweaks*):** Compatible! This mod steers divisions using vanilla `ShipwideAIFlags` and never overwrites custom `ShipAIPlugin` implementations.
+  - **xCORE:** Optional. Each mod works alone. With a version of xCORE that supports split AI, the vanilla AI inside Divisions' ships runs on several cores and Divisions' own code stays on the game thread. With older versions those ships use one core.
   - **Arma Armatura (*WingCom*):** Compatible! `VoidstrikeCoordinator` automatically skips player-piloted strikecraft and officer-assigned WingCom wings so Stage 1 Voidstrike marshalling never tethers them.
   - **RTS Assist:** Leave ships you wish to manually micro with RTS Assist in your **Unassigned Ships** pool (or assign them an explicit vanilla task-manager order) so Division AI yields control.
   - **Other Deployment Screen Overhauls (*Pre-Battle Deployment Orders*, *CustomDeployment*):** Do not enable alongside this mod's deployment organizer, as both modify the pre-battle deployment screen.
