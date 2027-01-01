@@ -3,6 +3,8 @@ package divisionai;
 import com.fs.starfarer.api.Global;
 
 import java.io.InputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +67,47 @@ public final class ObfuscatedBytecodeBridge {
     private static final Map<String, ClassBytecodeInfo> CACHE = new ConcurrentHashMap<>();
 
     private ObfuscatedBytecodeBridge() {
+    }
+
+    /**
+     * Returns the name {@code owner}'s field {@code name} has in the running game.
+     *
+     * <p>Some obfuscated members contain a dot ({@code Object.new}). Java rejects such names once a class is
+     * transformed, so Fast Rendering and xCORE's startup agent load them as {@code Object_new}. The class files this
+     * bridge reads still hold the original name. Only dotted names are looked up, and the original is kept unless the
+     * renamed member really exists, so an unmodified game behaves exactly as before.
+     */
+    public static String runtimeFieldName(ClassLoader cl, Class<?> owner, String name, String descriptor, boolean isStatic) {
+        if (owner == null || name == null || descriptor == null || name.indexOf('.') < 0) return name;
+        String renamed = name.replace('.', '_');
+        try {
+            Class<?> type = MethodType.fromMethodDescriptorString("()" + descriptor, cl).returnType();
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+            if (isStatic) lookup.findStaticGetter(owner, renamed, type);
+            else lookup.findGetter(owner, renamed, type);
+            return renamed;
+        } catch (Throwable notRenamed) {
+            return name;
+        }
+    }
+
+    /** Method counterpart of {@link #runtimeFieldName}. */
+    public static String runtimeMethodName(ClassLoader cl, Class<?> owner, String name, String descriptor, boolean isStatic) {
+        if (owner == null || name == null || descriptor == null || name.indexOf('.') < 0) return name;
+        String renamed = name.replace('.', '_');
+        try {
+            MethodType type = MethodType.fromMethodDescriptorString(descriptor, cl);
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+            if (isStatic) lookup.findStatic(owner, renamed, type);
+            else lookup.findVirtual(owner, renamed, type);
+            return renamed;
+        } catch (Throwable notRenamed) {
+            return name;
+        }
+    }
+
+    private static boolean isStatic(MemberEntry m) {
+        return (m.accessFlags & 0x0008) != 0;
     }
 
     /**
@@ -647,33 +690,34 @@ public final class ObfuscatedBytecodeBridge {
         if (cl == null || ownerClass == null || exactDescriptor == null) return preferredName;
         ClassBytecodeInfo info = readClassInfo(cl, ownerClass.getName());
         if (info == null) return preferredName;
-        String firstMatch = null;
-        String firstPublicMatch = null;
-        String indexedMatch = null;
+        MemberEntry firstMatch = null;
+        MemberEntry firstPublicMatch = null;
+        MemberEntry indexedMatch = null;
         int matchIdx = 0;
         for (int i = 0, n = info.methods.size(); i < n; i++) {
             MemberEntry m = info.methods.get(i);
             if (exactDescriptor.equals(m.descriptor)) {
                 if (preferredName != null && preferredName.equals(m.name)) {
-                    return preferredName;
+                    return runtimeMethodName(cl, ownerClass, m.name, m.descriptor, isStatic(m));
                 }
                 if (!"<init>".equals(m.name) && !"<clinit>".equals(m.name)) {
                     if (firstMatch == null) {
-                        firstMatch = m.name;
+                        firstMatch = m;
                     }
                     if (firstPublicMatch == null && (m.accessFlags & 0x0001) != 0) {
-                        firstPublicMatch = m.name;
+                        firstPublicMatch = m;
                     }
                     if (matchIdx == fallbackOccurrenceIndex) {
-                        indexedMatch = m.name;
+                        indexedMatch = m;
                     }
                     matchIdx++;
                 }
             }
         }
-        if (fallbackOccurrenceIndex == 0 && firstPublicMatch != null) return firstPublicMatch;
-        if (indexedMatch != null) return indexedMatch;
-        return (firstMatch != null) ? firstMatch : preferredName;
+        MemberEntry chosen = (fallbackOccurrenceIndex == 0 && firstPublicMatch != null) ? firstPublicMatch
+                : (indexedMatch != null) ? indexedMatch : firstMatch;
+        if (chosen == null) return preferredName;
+        return runtimeMethodName(cl, ownerClass, chosen.name, chosen.descriptor, isStatic(chosen));
     }
 
     /**
@@ -695,7 +739,7 @@ public final class ObfuscatedBytecodeBridge {
                 for (int i = 0, n = info.fields.size(); i < n; i++) {
                     MemberEntry f = info.fields.get(i);
                     if (pref.equals(f.name) && exactDescriptor.equals(f.descriptor)) {
-                        return pref;
+                        return runtimeFieldName(cl, ownerClass, f.name, f.descriptor, isStatic(f));
                     }
                 }
             }
@@ -703,7 +747,7 @@ public final class ObfuscatedBytecodeBridge {
         for (int i = 0, n = info.fields.size(); i < n; i++) {
             MemberEntry f = info.fields.get(i);
             if (exactDescriptor.equals(f.descriptor)) {
-                return f.name;
+                return runtimeFieldName(cl, ownerClass, f.name, f.descriptor, isStatic(f));
             }
         }
         return defaultName;
@@ -714,6 +758,18 @@ public final class ObfuscatedBytecodeBridge {
      * {@code StarfarerSettings$1.setBattleSize(int)} ({@code \u00d200000} in 0.98.5a-RC5, {@code new} in 0.98a-RC8).
      */
     public static String resolveStarfarerSetBattleSizeMethodName(ClassLoader cl) {
+        return runtimeMethodName(cl, starfarerSettingsClass(cl), findStarfarerSetBattleSizeMethodName(cl), "(I)V", true);
+    }
+
+    private static Class<?> starfarerSettingsClass(ClassLoader cl) {
+        try {
+            return Class.forName("com.fs.starfarer.settings.StarfarerSettings", false, cl);
+        } catch (Throwable unavailable) {
+            return null;
+        }
+    }
+
+    private static String findStarfarerSetBattleSizeMethodName(ClassLoader cl) {
         String[] target = findFirstMethodOrFieldRefInMethodBody(
                 cl,
                 "com.fs.starfarer.settings.StarfarerSettings$1",
@@ -746,6 +802,10 @@ public final class ObfuscatedBytecodeBridge {
      * ({@code \u00d3\u00d20000} in 0.98.5a-RC5, {@code "new.new"} in 0.98a-RC8).
      */
     public static String resolveStarfarerMaxShipsFieldName(ClassLoader cl) {
+        return runtimeFieldName(cl, starfarerSettingsClass(cl), findStarfarerMaxShipsFieldName(cl), "F", true);
+    }
+
+    private static String findStarfarerMaxShipsFieldName(ClassLoader cl) {
         String[] getterRef = findFirstMethodOrFieldRefInMethodBody(
                 cl,
                 "com.fs.starfarer.settings.StarfarerSettings$1",
@@ -1107,7 +1167,10 @@ public final class ObfuscatedBytecodeBridge {
                                 && !weaponsField.equals(modulesField)
                                 && !weaponsField.equals(hologramField)
                                 && !modulesField.equals(hologramField)) {
-                            return new String[]{weaponsField, modulesField, hologramField};
+                            return new String[]{
+                                    runtimeFieldName(cl, iconClass, weaponsField, "Z", false),
+                                    runtimeFieldName(cl, iconClass, modulesField, "Z", false),
+                                    runtimeFieldName(cl, iconClass, hologramField, "Z", false)};
                         }
                     }
                     pos = aDataStart + aLen;

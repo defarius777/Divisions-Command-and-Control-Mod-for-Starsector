@@ -4,6 +4,16 @@ All notable changes to **Divisions: Command and Control** are documented in this
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Optional xCORE cooperation (`ShipCaptainAI`):** the Ship Captain step is split into `xcoreBeginAdvance` and `xcoreEndAdvance`. With a version of xCORE that supports split AI, the underlying vanilla ship AI runs on several cores while all Divisions code stays on the game thread. Without xCORE, `advance` runs both halves in the original order. Neither mod requires the other.
+
+### Fixed
+- **Fast Rendering and Java 28 (`ObfuscatedBytecodeBridge`, `DivisionTacticalMapOverlay`):** Fast Rendering and xCORE's startup agent rename game members such as `Object.new` to `Object_new`. Divisions looked only for the original names, which disabled the Warroom overlay hooks, parts of the deployment screen and the fleet size override. Both names now work.
+
+---
+
 ## [v1.3] — 2026-12-16 (Starsector `0.98.5a-RC10` & `0.98a-RC8`)
 
 ### Added

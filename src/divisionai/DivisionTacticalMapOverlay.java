@@ -783,16 +783,18 @@ public class DivisionTacticalMapOverlay extends BaseCustomUIPanelPlugin {
                             String fieldTypeName = f.descriptor.substring(1, f.descriptor.length() - 1).replace('/', '.');
                             try {
                                 Class<?> fieldCls = Class.forName(fieldTypeName, false, cl);
+                                String fieldName = ObfuscatedBytecodeBridge.runtimeFieldName(
+                                        cl, arcRenCls, f.name, f.descriptor, (f.accessFlags & 0x0008) != 0);
                                 if (fieldCls.isEnum() && this.arcRendererStateGetter == null) {
-                                    this.arcRendererStateGetter = arLookup.findGetter(arcRenCls, f.name, fieldCls);
+                                    this.arcRendererStateGetter = arLookup.findGetter(arcRenCls, fieldName, fieldCls);
                                 } else if (fieldTypeName.endsWith(".BaseAnimation") && this.arcRendererAnimObjGetter == null) {
-                                    this.arcRendererAnimObjGetter = arLookup.findGetter(arcRenCls, f.name, fieldCls);
+                                    this.arcRendererAnimObjGetter = arLookup.findGetter(arcRenCls, fieldName, fieldCls);
                                     this.baseAnimGetProgressHandle = lookup.findVirtual(
                                             fieldCls, "getProgress", MethodType.methodType(float.class));
                                 } else if (com.fs.starfarer.api.combat.WeaponGroupAPI.class.isAssignableFrom(fieldCls)
                                         && !"return".equals(f.name)
                                         && this.arcRendererCurrentGroupGetter == null) {
-                                    this.arcRendererCurrentGroupGetter = arLookup.findGetter(arcRenCls, f.name, fieldCls);
+                                    this.arcRendererCurrentGroupGetter = arLookup.findGetter(arcRenCls, fieldName, fieldCls);
                                 }
                             } catch (Throwable ignoredField) {
                             }
